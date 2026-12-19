@@ -13,7 +13,7 @@
   <a href="#example">Example</a> ·
   <a href="#design">Design</a> ·
   <a href="#roadmap">Roadmap</a> ·
-  <a href="./Agent-native-NixOS-v0.4.md">Architecture v0.4</a> ·
+  <a href="./Agent-native-NixOS-v0.5.md">Architecture v0.5</a> ·
   <a href="#中文简介">中文简介</a>
 </p>
 
@@ -144,7 +144,7 @@ Later work can extend the set of capabilities, user-owned memory, service automa
 
 - [Task progress and recovery](./docs/task-progress.md) — CLI walkthrough, retry rules and storage migration (Chinese).
 - [Managed execution](./docs/managed-execution.md) — NixOS policy, local capabilities, handoff, recovery and VM checks (Chinese).
-- [Architecture v0.4](./Agent-native-NixOS-v0.4.md) — the complete design and proposed acceptance tests (Chinese).
+- [Architecture v0.5](./Agent-native-NixOS-v0.5.md) — the complete design and proposed acceptance tests (Chinese).
 - [AGENTS.md](./AGENTS.md) — engineering constraints and verification guidelines for Codex and contributors (Chinese).
 
 ## Contributing
@@ -167,4 +167,4 @@ Rust CLI 已支持记录操作意图、每次尝试的回执和核验结果、�
 
 项目采用双许可证，可任选 [MIT](./LICENSE-MIT) 或 [Apache-2.0](./LICENSE-APACHE)。
 
-[阅读中文架构草案](./Agent-native-NixOS-v0.4.md) · [开发与验证指引](./AGENTS.md) · [查看路线图](#roadmap)
+[阅读中文架构草案](./Agent-native-NixOS-v0.5.md) · [开发与验证指引](./AGENTS.md) · [查看路线图](#roadmap)

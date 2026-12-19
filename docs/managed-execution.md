@@ -100,7 +100,7 @@ pikanix action show "$build_id" probe
 
 ## 虚拟机验收
 
-以下场景已在 `x86_64-linux` 的 KVM 来宾中通过，使用 [Flake 锁定的 NixOS 26.11](../flake.lock)。范围限于本地 CLI、用户级执行器和两个固定能力。系统配置激活与回滚、桌面和远程 Agent 仍属于[架构草案](../Agent-native-NixOS-v0.4.md)中的后续目标。
+以下场景已在 `x86_64-linux` 的 KVM 来宾中通过，使用 [Flake 锁定的 NixOS 26.11](../flake.lock)。范围限于本地 CLI、用户级执行器和两个固定能力。系统配置激活与回滚、桌面和远程 Agent 仍属于[架构草案](../Agent-native-NixOS-v0.5.md)中的后续目标。
 
 下列命令构建 [NixOS 测试](../nix/vm-test.nix)所用的系统与驱动，检查 Python 脚本，不启动虚拟机。
 
