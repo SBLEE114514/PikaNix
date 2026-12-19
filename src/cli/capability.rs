@@ -1,7 +1,7 @@
 use super::{field, number, positive, string};
 use crate::domain::capability::{Capability, REGISTRY};
 use crate::{
-    application::execution::{Call, Mode},
+    application::execution::{Call, Mode, boot_ms},
     gateway,
     storage::json::Store,
 };
@@ -73,6 +73,7 @@ pub fn run(args: &ArgMatches) -> Result<()> {
         Some((op @ ("run" | "reconcile"), m)) => {
             let store = Store::local()?;
             let call = Call {
+                submitted_ms: boot_ms()?,
                 task: number(m, "task"),
                 action: string(m, "action"),
                 capability: Capability::lookup(&string(m, "name"))?,

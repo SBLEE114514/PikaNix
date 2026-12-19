@@ -325,6 +325,7 @@ impl Task {
             "invalid pause state"
         );
         let mut actions = HashSet::new();
+        let mut previous_handoff = 0;
         for (i, action) in self.actions.iter().enumerate() {
             action.validate()?;
             if let Some(execution) = &action.execution {
@@ -336,13 +337,18 @@ impl Task {
                     "managed action scope or version mismatch"
                 );
                 ensure!(
-                    execution.started.handoff <= self.handoff
+                    (previous_handoff..=self.handoff).contains(&execution.started.handoff)
                         && execution
                             .checked
                             .as_ref()
                             .is_none_or(|check| check.handoff <= self.handoff),
-                    "future execution generation"
+                    "out-of-order execution generation"
                 );
+                previous_handoff = execution
+                    .checked
+                    .as_ref()
+                    .unwrap_or(&execution.started)
+                    .handoff;
                 let results = self
                     .artifacts
                     .iter()
@@ -351,13 +357,20 @@ impl Task {
                 if let Some(check) = &action.attempts[0].verification {
                     ensure!(
                         results.len() == 1
+                            && cap.matches_result(&action.intent.baseline, &check.evidence)
                             && results[0].reference == check.evidence
                             && results[0].id == format!("result.{}", action.intent.id)
                             && results[0].version == action.intent.capability_version,
                         "managed artifact mismatch"
                     );
                 } else {
-                    ensure!(results.is_empty(), "unverified managed artifact");
+                    ensure!(
+                        results.is_empty()
+                            && self
+                                .artifact(&format!("result.{}", action.intent.id))
+                                .is_err(),
+                        "pending executor result ID is reserved"
+                    );
                     ensure!(
                         self.executor.is_some()
                             || execution.started.handoff < self.handoff

@@ -9,7 +9,27 @@ pub enum Capability {
 
 pub const REGISTRY: [Capability; 2] = [Capability::CurrentSystem, Capability::BuildProbe];
 
+/// The v1 probe pins its system, recipe, and expected output together.
+pub(crate) fn probe_baseline(system: &str, derivation: &str, output: &str) -> String {
+    format!("{system} | {derivation} -> {output}")
+}
+
 impl Capability {
+    pub(crate) fn matches_result(self, baseline: &str, reference: &str) -> bool {
+        match self {
+            Self::CurrentSystem => baseline == reference,
+            Self::BuildProbe => {
+                let Some((system, recipe)) = baseline.split_once(" | ") else {
+                    return false;
+                };
+                !system.is_empty()
+                    && recipe
+                        .split_once(" -> ")
+                        .is_some_and(|(drv, output)| !drv.is_empty() && output == reference)
+            }
+        }
+    }
+
     pub fn lookup(name: &str) -> Result<Self> {
         REGISTRY
             .into_iter()

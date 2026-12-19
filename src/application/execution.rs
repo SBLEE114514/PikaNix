@@ -17,6 +17,7 @@ pub enum Mode {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Call {
+    pub submitted_ms: u64,
     pub task: u64,
     pub action: String,
     pub capability: Capability,
@@ -25,7 +26,24 @@ pub struct Call {
     pub mode: Mode,
 }
 
+/// Linux boot time is shared between the local client and executor and
+/// includes suspend time. This input can only shorten the dispatch window.
+pub(crate) fn boot_ms() -> Result<u64> {
+    use rustix::time::{ClockId, clock_gettime};
+    let elapsed = Duration::try_from(clock_gettime(ClockId::Boottime))?;
+    Ok(elapsed.as_millis().try_into()?)
+}
+
 impl Call {
+    pub(crate) fn check_age(&self, now: u64) -> Result<()> {
+        ensure!(
+            now.checked_sub(self.submitted_ms)
+                .is_some_and(|ms| ms < 5_000),
+            "request expired before dispatch"
+        );
+        Ok(())
+    }
+
     pub fn validate(&self) -> Result<()> {
         ensure!(
             self.task > 0 && self.version == self.capability.version(),
@@ -205,6 +223,7 @@ impl<S: ExecutionStore, H: Host> Dispatch for Authorized<'_, S, H> {
 
 fn reserve(t: &mut Task, peer: u32, call: &Call, host: &impl Host) -> Result<Option<Grant>> {
     call.validate()?;
+    call.check_age(boot_ms()?)?;
     ensure!(
         t.owner == peer && t.id == call.task && t.handoff == call.handoff,
         "owner, task or handoff mismatch"
@@ -316,6 +335,7 @@ pub(crate) fn execute(
         host,
     };
     let job = dispatch.submit(|| {
+        call.check_age(boot_ms()?)?;
         host.start(
             &grant.rule,
             grant.mode,

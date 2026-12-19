@@ -278,7 +278,13 @@ impl Store {
     }
 
     fn save(&self, dir: &File, state: &Loaded) -> Result<()> {
-        let version = if state.version == MANAGED_VERSION
+        // A v2 backup beside a v2 file means an upgrade already started.
+        // Even an ordinary edit must verify that backup and finish the upgrade
+        // before changing the snapshot it describes.
+        let interrupted =
+            state.version == OWNER_VERSION && self.read_private(dir, V2_BACKUP)?.is_some();
+        let version = if interrupted
+            || state.version == MANAGED_VERSION
             || state
                 .tasks
                 .iter()

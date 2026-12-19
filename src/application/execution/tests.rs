@@ -33,6 +33,7 @@ impl Fixture {
             })
             .unwrap();
         let call = Call {
+            submitted_ms: boot_ms().unwrap(),
             task: task.id,
             action: "inspect".into(),
             capability: Capability::CurrentSystem,
@@ -66,6 +67,21 @@ impl Drop for Fixture {
     fn drop(&mut self) {
         fs::remove_dir_all(&self.root).unwrap()
     }
+}
+
+#[test]
+fn queued_calls_expire_before_reservation_and_cannot_use_future_times() {
+    let mut f = Fixture::new();
+    let host = TestHost::new(&f);
+    let original = f.task();
+    f.call.submitted_ms = 1;
+    assert!(f.call.check_age(5000).is_ok());
+    assert!(f.call.check_age(5001).is_err());
+    assert!(f.call.check_age(0).is_err());
+    f.call.submitted_ms = u64::MAX;
+    assert!(f.run(&host).is_err());
+    assert_eq!(host.calls.get(), 0);
+    assert_eq!(f.task(), original);
 }
 
 struct TestHost<'a> {
@@ -374,4 +390,58 @@ fn local_receipts_and_artifacts_cannot_close_a_pending_managed_action() {
         assert!(f.store.update(1, change).is_err());
     }
     assert_eq!(f.task(), task);
+}
+
+#[test]
+fn verified_history_binds_the_reference_to_the_original_capability_input() {
+    let f = Fixture::new();
+    f.run(&TestHost::new(&f)).unwrap();
+    let mut t = f.task();
+    t.actions[0].intent.baseline = "generation-B".into();
+    assert!(t.validate_history().is_err());
+}
+
+#[test]
+fn probe_reference_must_match_the_pinned_output_even_if_the_artifact_agrees() {
+    let f = Fixture::new();
+    f.run(&TestHost::new(&f)).unwrap();
+    let mut t = f.task();
+    let cap = Capability::BuildProbe;
+    t.request.scope = cap.resource().into();
+    let a = &mut t.actions[0];
+    a.execution.as_mut().unwrap().resource = cap.resource().into();
+    a.intent.capability = cap.name().into();
+    a.intent.baseline = "system | recipe -> generation-A".into();
+    t.validate_history().unwrap();
+    t.actions[0].intent.baseline = "system | recipe -> generation-B".into();
+    assert!(t.validate_history().is_err());
+}
+
+#[test]
+fn subsequent_execution_cannot_predate_an_earlier_check() {
+    let mut f = Fixture::new();
+    let host = TestHost::new(&f);
+    host.lost.set(true);
+    assert!(f.run(&host).is_err());
+    f.store
+        .update(
+            1,
+            Change::Control {
+                operation: Control::Handoff,
+                after: 0,
+            },
+        )
+        .unwrap();
+    host.lost.set(false);
+    f.call.handoff = 1;
+    f.call.mode = Mode::Reconcile;
+    f.run(&host).unwrap();
+    f.call.mode = Mode::Run;
+    f.call.action = "second".into();
+    f.run(&host).unwrap();
+    let mut t = f.task();
+    let second = t.actions[1].execution.as_mut().unwrap();
+    second.started.handoff = 0;
+    second.checked.as_mut().unwrap().handoff = 0;
+    assert!(t.validate_history().is_err());
 }

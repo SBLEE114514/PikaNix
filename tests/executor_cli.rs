@@ -99,6 +99,7 @@ fn request_binds_store_and_handoff_and_omits_private_task_text() {
     assert!(!frame.contains("Inspect NixOS") && !frame.contains("Store path checked"));
     let req: serde_json::Value = serde_json::from_str(&frame).unwrap();
     assert_eq!(req["protocol"], 1);
+    assert!(req["submitted_ms"].is_u64());
     assert_eq!(req["task"], 1);
     assert_eq!(req["action"], "read");
     assert_eq!(req["handoff"], 0);

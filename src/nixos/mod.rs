@@ -3,7 +3,7 @@
 mod policy;
 use crate::{
     application::execution::{Dispatch, Host, Mode, Report, Rule},
-    domain::capability::Capability,
+    domain::capability::{Capability, probe_baseline},
 };
 use anyhow::{Context, Result, ensure};
 use policy::{load_policy, system_path};
@@ -147,9 +147,10 @@ impl Host for NixOS {
                     fs::symlink_metadata(&probe.derivation)?.is_file(),
                     "missing pinned derivation"
                 );
-                Ok(format!(
-                    "{} | {} -> {}",
-                    probe.system, probe.derivation, probe.output
+                Ok(probe_baseline(
+                    &probe.system,
+                    &probe.derivation,
+                    &probe.output,
                 ))
             }
         }

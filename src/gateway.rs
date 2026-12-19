@@ -27,6 +27,7 @@ const MAX_FRAME: usize = 4096;
 #[serde(deny_unknown_fields)]
 struct Request {
     protocol: u32,
+    submitted_ms: u64,
     device: u64,
     inode: u64,
     task: u64,
@@ -91,6 +92,7 @@ pub fn submit(store: &Store, call: &Call) -> Result<String> {
     stream.set_write_timeout(Some(Duration::from_secs(3)))?;
     let request = Request {
         protocol: PROTOCOL,
+        submitted_ms: call.submitted_ms,
         device,
         inode,
         task: call.task,
@@ -112,6 +114,10 @@ pub fn submit(store: &Store, call: &Call) -> Result<String> {
     ensure!(
         reply.protocol == PROTOCOL && reply.task == call.task && reply.action == call.action,
         "executor reply mismatch"
+    );
+    ensure!(
+        reply.status != "Expired",
+        "request expired in queue before reservation; check task show before resubmitting"
     );
     ensure!(
         matches!(
@@ -139,6 +145,7 @@ fn decode(frame: &[u8]) -> Result<((u64, u64), Call)> {
     let r: Request = serde_json::from_slice(frame)?;
     ensure!(r.protocol == PROTOCOL, "unsupported executor protocol");
     let call = Call {
+        submitted_ms: r.submitted_ms,
         task: r.task,
         action: r.action,
         capability: Capability::lookup(&r.capability)?,
@@ -159,8 +166,11 @@ fn handle(mut stream: UnixStream, store: &Store, host: &impl Host) -> Result<()>
     ensure!(peer == geteuid(), "different user");
     stream.set_write_timeout(Some(Duration::from_secs(3)))?;
     let (identity, call) = decode(&read_frame(&stream, Duration::from_secs(3))?)?;
-    let status =
-        execution::execute(store, identity, peer.as_raw(), &call, host).unwrap_or("Denied");
+    let status = if call.check_age(execution::boot_ms()?).is_err() {
+        "Expired"
+    } else {
+        execution::execute(store, identity, peer.as_raw(), &call, host).unwrap_or("Denied")
+    };
     let reply = Reply {
         protocol: PROTOCOL,
         task: call.task,
@@ -224,9 +234,13 @@ mod tests {
 
     #[test]
     fn request_cannot_self_authorize_or_supply_identity_or_programs() {
-        let valid=br#"{"protocol":1,"device":1,"inode":1,"task":1,"action":"read","capability":"nixos.current-system","version":"1","handoff":0,"mode":"run"}"#;
-        assert!(decode(valid).is_ok());
-        let json = String::from_utf8_lossy(valid);
+        let json = serde_json::json!({
+            "protocol":1, "submitted_ms":execution::boot_ms().unwrap(), "device":1, "inode":1,
+            "task":1, "action":"read", "capability":"nixos.current-system",
+            "version":"1", "handoff":0, "mode":"run"
+        })
+        .to_string();
+        assert!(decode(json.as_bytes()).is_ok());
         for key in [
             "approved", "uid", "executor", "shell", "path", "policy", "url", "send", "evidence",
         ] {

@@ -28,6 +28,8 @@
   };
 
   testScript = ''
+    import json
+    import re
     import shlex
 
     def user(name: str, cmd: str) -> str:
@@ -61,12 +63,25 @@
         alice(f"task complete {task} --through read --evidence inspected")
 
     with subtest("separate build allowlist and a real fixed local derivation"):
+        # The guest's registration may include cached derivation outputs with
+        # no deriver. Start this test cold in the guest's disposable overlay.
+        recipe = json.loads(machine.succeed("cat /etc/pikanix/policy.json"))["buildProbe"]
+        drv = recipe["derivation"]
+        output = recipe["output"]
+        assert re.fullmatch(r"/nix/store/[a-z0-9]{32}-pikanix-probe-v1\.drv", drv)
+        assert re.fullmatch(r"/nix/store/[a-z0-9]{32}-pikanix-probe-v1", output)
+        assert machine.succeed(f"nix-store --query --outputs {drv}").strip() == output
+        if machine.execute(f"nix-store --check-validity {output}")[0] == 0:
+            machine.succeed(f"nix-store --delete {output}")
+        machine.fail(f"nix-store --check-validity {output}")
         bob = machine.succeed(user("bob", "pikanix " + create + "nix:probe")).strip()
         machine.fail(user("bob", f"pikanix capability run {bob} build {probe}"))
         assert "Status: Created" in machine.succeed(user("bob", f"pikanix task show {bob}"))
+        machine.fail(f"nix-store --check-validity {output}")
         build = alice(create + "nix:probe")
         assert "Verified" in alice(f"capability run {build} build {probe}")
-        assert "pikanix-probe-v1" in alice(f"artifact show {build} result.build")
+        assert output in alice(f"artifact show {build} result.build")
+        assert machine.succeed(f"nix-store --query --deriver {output}").strip() == drv
         assert machine.succeed("readlink /run/current-system").strip() == current
 
     with subtest("daemon outage cannot be repaired by replay or an owner receipt"):

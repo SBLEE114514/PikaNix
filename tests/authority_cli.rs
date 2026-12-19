@@ -231,3 +231,73 @@ fn inconsistent_v3_metadata_never_grants_or_rewrites_state() {
         assert_eq!(fs::read_to_string(s.file()).unwrap(), bytes);
     }
 }
+
+#[test]
+fn ordinary_write_finishes_interrupted_upgrade_only_with_matching_v2_backup() {
+    for matches in [true, false] {
+        let s = State::new();
+        s.ok(CREATE);
+        let original = fs::read(s.file()).unwrap();
+        let backup = s.file().with_file_name("tasks.v2.json.bak");
+        fs::copy(s.file(), &backup).unwrap();
+        if matches {
+            s.ok(CREATE);
+            let data: serde_json::Value =
+                serde_json::from_slice(&fs::read(s.file()).unwrap()).unwrap();
+            assert_eq!(data["version"], 3, "must finish the interrupted upgrade");
+            s.ok(&["task", "handoff", "1", "--after", "0"]);
+            assert_eq!(fs::read(&backup).unwrap(), original);
+        } else {
+            fs::write(&backup, b"other backup").unwrap();
+            s.fails(CREATE);
+            assert_eq!(fs::read(&backup).unwrap(), b"other backup");
+            assert_eq!(fs::read(s.file()).unwrap(), original);
+        }
+    }
+}
+
+#[test]
+fn manual_artifact_cannot_take_a_pending_executor_result_id() {
+    let s = State::new();
+    let mut state = pending_managed(&s);
+    let owner =
+        serde_json::json!({"source":"local-owner", "outcome":"succeeded","evidence":"manual"});
+    let prior = serde_json::json!({
+        "id":"manual","capability":"owner.check","capability_version":"1","baseline":"old",
+        "attempts":[{"number":1,"receipt":owner,"verification":owner}]
+    });
+    state["tasks"][0]["progress"]["actions"]
+        .as_array_mut()
+        .unwrap()
+        .insert(0, prior);
+    fs::write(s.file(), state.to_string()).unwrap();
+    let add = |id: &str| {
+        s.cli(&[
+            "artifact",
+            "add",
+            "1",
+            id,
+            "--action",
+            "manual",
+            "--attempt",
+            "1",
+            "--version",
+            "1",
+            "--reference",
+            "sample",
+            "--retain-until",
+            "2000000000",
+        ])
+        .output()
+        .unwrap()
+    };
+    assert!(add("result.unrelated").status.success());
+    let before = fs::read(s.file()).unwrap();
+    assert!(!add("result.before").status.success());
+    assert_eq!(before, fs::read(s.file()).unwrap());
+    s.ok(&["task", "handoff", "1", "--after", "0"]);
+    assert!(
+        s.ok(&["task", "show", "1"])
+            .contains("capability reconcile")
+    );
+}
