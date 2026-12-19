@@ -59,6 +59,12 @@ in
   cli = pkgs.runCommand "pikanix-cli-check" { nativeBuildInputs = [ package ]; } ''
     export XDG_STATE_HOME="$TMPDIR/state" XDG_RUNTIME_DIR="$TMPDIR/run"
     mkdir -m 700 "$XDG_RUNTIME_DIR"
+    test "$(pikanix agent list)" = "$(printf 'pika\tPika Agent\tdefault')"
+    pikanix agent show pika | grep -Fx 'Permissions: none'
+    # The unit-test planner must also be unreachable by direct lookup.
+    if pikanix agent show stand-in; then
+      exit 1
+    fi
     pikanix capability list | grep -F 'nixos.current-system'
     id=$(pikanix task create --goal inspect --scope nixos:current-system \
       --constraint local --acceptance checked)
