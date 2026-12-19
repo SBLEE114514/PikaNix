@@ -32,7 +32,7 @@ id=$("$p" task create --goal "构建当前项目" --scope "./" \
 "$p" action verify "$id" build --attempt 2 --outcome succeeded --evidence tests-18
 "$p" action show "$id" build
 "$p" artifact show "$id" report
-"$p" task complete "$id" --evidence acceptance-18
+"$p" task complete "$id" --through build --evidence acceptance-18
 "$p" task list
 ```
 
@@ -53,8 +53,10 @@ id=$("$p" task create --goal "构建当前项目" --scope "./" \
 | `NeedsReview` | 用 `action verify` 记录核对结果。 |
 | `Retryable` | 已确认未执行。用 `action retry --after N` 登记下一次尝试，保留原操作编号。 |
 | `Failed` | 核对已发生的影响。失败可能伴随部分生效，不能直接重试。 |
-| `ReadyForAcceptance` | 可记录下一步，或对照验收条件后用 `task complete --evidence` 结束。 |
+| `ReadyForAcceptance` | 可记录下一步，或对照验收条件后用 `task complete TASK --through ACTION --evidence NOTE` 结束。 |
 | `Completed`、`Cancelled` | 记录已封存，可查询历史。 |
+
+验收时，`--through` 指定你已核对的最后一个操作编号。如果另一终端先追加了新操作，旧验收请求会被拒绝，请先重新查看任务。
 
 用 `task cancel TASK` 取消未结束的任务。取消会阻止新的进度写入，保留已记录的效果与待核实项。用户仍需单独处理外部作业和恢复工作。
 
@@ -63,7 +65,7 @@ id=$("$p" task create --goal "构建当前项目" --scope "./" \
 默认文件为 `$XDG_STATE_HOME/pikanix/tasks.json`。环境变量未设置或使用相对路径时，使用 `$HOME/.local/state/pikanix/tasks.json`。目录和文件必须属于当前用户，且不能向组或其他用户开放。目录锁协调多个 CLI 进程。请勿同时用文本编辑器修改状态文件，外部程序可能绕过锁。
 
 1. P1 读取 [P0 的 v1 格式](../tests/fixtures/tasks-v1.json) 时保留原文件。首次写入前，先将 v1 原始字节备份到同目录的 `tasks.v1.json.bak` 并核对，再原子替换为 v2。新安装直接使用 v2。程序版本、存储版本和能力版本互相独立。
-2. 如果中断后仍是 v1，程序只会复用与原文件逐字节相同的备份。发现备份冲突、未知版本或无效历史时停止写入。先保存副本并查明原因。若写入命令未返回结果，先查询任务和操作，再决定是否需要补记。不要直接重发 `task create`。
+2. 如果中断后仍是 v1，程序只会复用与原文件逐字节相同的备份。发现备份冲突、主文件缺失但备份仍在、未知版本或无效历史时停止写入。先保存副本并查明原因。若写入命令未返回结果，先查询任务和操作，再决定是否需要补记。不要直接重发 `task create`。
 3. P0 无法读取 v2。回退前停止写入，完整保留当前 v2 和旧备份，在独立目录中验证 v1。下面的命令假设 `state_dir` 指向原来的 `pikanix` 状态目录，`p0` 指向旧版可执行文件。
 
 ```sh

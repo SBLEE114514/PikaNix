@@ -130,3 +130,20 @@ fn concurrent_writers_keep_every_task() {
     assert_eq!(ids, (1..=16).collect::<Vec<_>>());
     assert_eq!(s.ok(&["task", "list"]).lines().count(), 16);
 }
+
+#[test]
+fn lost_stdout_reports_committed_id_without_panicking() {
+    let s = State::new();
+    let full = fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .unwrap();
+    let out = s.cli(CREATE).stdout(full).output().unwrap();
+    assert!(!out.status.success());
+    let error = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        error.contains("task 1") && error.contains("saved") && !error.contains("panicked"),
+        "{error}"
+    );
+    assert_eq!(s.ok(&["task", "list"]), "1\tCreated\t编译项目\n");
+}

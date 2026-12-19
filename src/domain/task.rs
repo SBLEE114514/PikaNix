@@ -71,7 +71,11 @@ pub enum Change {
         value: Observation,
     },
     Attach(Artifact),
-    Close(Closure),
+    Complete {
+        through: String,
+        evidence: String,
+    },
+    Cancel,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -153,7 +157,14 @@ impl Task {
                 value,
             } => self.observe(&action, attempt, value, |t| &mut t.verification),
             Change::Attach(artifact) => self.attach(artifact),
-            Change::Close(end) => self.close(end),
+            Change::Complete { through, evidence } => {
+                ensure!(
+                    self.actions.last().is_some_and(|a| a.intent.id == through),
+                    "last action does not match --through; review task show before accepting"
+                );
+                self.close(Closure::Completed(evidence))
+            }
+            Change::Cancel => self.close(Closure::Cancelled),
         }
     }
 

@@ -60,6 +60,7 @@ struct Record {
     parent: Option<u64>,
     executor: Option<String>,
     handoff: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
     progress: Option<ProgressRecord>,
 }
 
@@ -173,6 +174,10 @@ impl Store {
 
     fn load(&self, dir: &File) -> Result<Loaded> {
         let Some(original) = self.read_private(dir, STATE)? else {
+            ensure!(
+                self.read_private(dir, BACKUP)?.is_none(),
+                "{STATE} missing but {BACKUP} exists; inspect both snapshots before continuing"
+            );
             return Ok(Loaded {
                 version: VERSION,
                 original: None,
@@ -184,6 +189,13 @@ impl Store {
             matches!(data.version, 1 | VERSION),
             "unsupported task storage version {}",
             data.version
+        );
+        // Deserialize to the typed record first to catch duplicate keys. Then
+        // reject shapes Serde would silently normalize (positional structs
+        // and missing nullable fields). Key order and whitespace don't matter.
+        ensure!(
+            serde_json::from_slice::<serde_json::Value>(&original)? == serde_json::to_value(&data)?,
+            "invalid tasks.json record shape"
         );
         let tasks = data
             .tasks

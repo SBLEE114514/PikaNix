@@ -2,7 +2,9 @@ mod action;
 mod artifact;
 mod task;
 use crate::{application::task::Tasks, storage::json::Store};
+use anyhow::Context;
 use clap::{Arg, ArgMatches, Command, value_parser};
+use std::io::{self, Write};
 
 fn positive(key: &'static str) -> Arg {
     Arg::new(key)
@@ -40,4 +42,16 @@ pub fn run() -> anyhow::Result<()> {
         Some(("artifact", args)) => artifact::run(args, tasks),
         _ => unreachable!(),
     }
+}
+
+// A broken pipe must not make an already committed operation look uncommitted.
+fn saved(id: u64, message: impl std::fmt::Display) -> anyhow::Result<()> {
+    let mut out = io::stdout().lock();
+    writeln!(out, "{message}")
+        .and_then(|_| out.flush())
+        .with_context(|| {
+            format!(
+                "task {id} saved but output failed; check pikanix task show {id} before retrying"
+            )
+        })
 }

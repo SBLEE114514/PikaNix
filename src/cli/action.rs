@@ -1,4 +1,4 @@
-use super::{field, number, positive, string};
+use super::{field, number, positive, saved, string};
 use crate::{
     application::task::{Repository, Tasks},
     domain::{
@@ -8,6 +8,7 @@ use crate::{
 };
 use anyhow::Result;
 use clap::{Arg, ArgMatches, Command};
+use std::io::{self, Write};
 
 fn sub(name: &'static str, help: &'static str) -> Command {
     Command::new(name).about(help).arg(positive("task")).arg(
@@ -59,18 +60,21 @@ pub fn command() -> Command {
 
 fn show(task: &Task, id: &str) -> Result<()> {
     let a = task.action(id)?;
-    println!(
+    let mut out = io::stdout().lock();
+    writeln!(out, "Task status: {:?}", task.status())?;
+    writeln!(
+        out,
         "Task: {}\nAction: {}\nCapability: {}\nCapability version: {}\nBaseline: {}\nSource: local owner",
         task.id, id, a.intent.capability, a.intent.capability_version, a.intent.baseline
-    );
+    )?;
     for (index, t) in a.attempts.iter().enumerate() {
         let attempt = index as u64 + 1;
-        println!("Attempt {attempt}: {:?}", t.step());
+        writeln!(out, "Attempt {attempt}: {:?}", t.step())?;
         for (label, obs) in [("Receipt", &t.receipt), ("Verification", &t.verification)] {
             if let Some(o) = obs {
-                println!("  {label}: {:?}  Evidence: {}", o.outcome, o.evidence);
+                writeln!(out, "  {label}: {:?}  Evidence: {}", o.outcome, o.evidence)?;
             } else {
-                println!("  {label}: none");
+                writeln!(out, "  {label}: none")?;
             }
         }
         for artifact in task
@@ -78,7 +82,11 @@ fn show(task: &Task, id: &str) -> Result<()> {
             .iter()
             .filter(|item| item.action == id && item.attempt == attempt)
         {
-            println!("  Artifact: {}  Version: {}", artifact.id, artifact.version);
+            writeln!(
+                out,
+                "  Artifact: {}  Version: {}",
+                artifact.id, artifact.version
+            )?;
         }
     }
     Ok(())
@@ -147,6 +155,11 @@ pub fn run(args: &ArgMatches, tasks: Tasks<impl Repository>) -> Result<()> {
     };
     let t = tasks.update(task, change)?;
     let attempt = t.action(&id)?.attempt(attempt_number)?;
-    println!("{id}\t{attempt_number}\t{:?}", attempt.step());
+    let summary = format!("{id}\t{attempt_number}\t{:?}", attempt.step());
+    if t.closure.is_some() {
+        saved(t.id, format_args!("{summary}\t{:?}", t.status()))?;
+    } else {
+        saved(t.id, summary)?;
+    }
     Ok(())
 }

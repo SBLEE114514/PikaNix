@@ -1,6 +1,8 @@
 [package]
 name = "pikanix"
 version = "0.1.0-dev.1"
+description = "Local task and action tracking for the PikaNix agent-native NixOS project"
+repository = "https://github.com/SBLEE114514/PikaNix"
 edition = "2024"
 rust-version = "1.89"
 license = "MIT OR Apache-2.0"

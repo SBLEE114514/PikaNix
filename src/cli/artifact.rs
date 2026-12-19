@@ -1,10 +1,11 @@
-use super::{field, number, positive, string};
+use super::{field, number, positive, saved, string};
 use crate::{
     application::task::{Repository, Tasks},
     domain::{artifact::Artifact, task::Change},
 };
 use anyhow::Result;
 use clap::{Arg, ArgMatches, Command};
+use std::io::{self, Write};
 
 fn sub(name: &'static str, help: &'static str) -> Command {
     Command::new(name).about(help).arg(positive("task")).arg(
@@ -49,15 +50,17 @@ pub fn run(args: &ArgMatches, tasks: Tasks<impl Repository>) -> Result<()> {
                 retain_until: number(m, "retain-until"),
             };
             tasks.update(task, Change::Attach(artifact))?;
-            println!("{id}");
+            saved(task, id)?;
         }
         "show" => {
             let t = tasks.show(task)?;
             let a = t.artifact(&id)?;
-            println!(
+            let mut out = io::stdout().lock();
+            writeln!(
+                out,
                 "Task: {task}\nArtifact: {id}\nAction: {}\nAttempt: {}\nVersion: {}\nReference: {}\nVisibility: OwnerOnly\nRetain until (Unix seconds): {}",
                 a.action, a.attempt, a.version, a.reference, a.retain_until
-            );
+            )?;
         }
         _ => unreachable!(),
     }

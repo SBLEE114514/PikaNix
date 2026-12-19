@@ -37,7 +37,7 @@ cargo build --locked
   "$p" artifact add "$id" report --action build --attempt 1 --version 1 \
     --reference report-17 --retain-until 2000000000
   "$p" action verify "$id" build --attempt 1 --outcome succeeded --evidence tests-17
-  "$p" task complete "$id" --evidence review-17
+  "$p" task complete "$id" --through build --evidence review-17
   "$p" task show "$id"
 )
 ```

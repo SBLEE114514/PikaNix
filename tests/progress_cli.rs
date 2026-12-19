@@ -16,7 +16,15 @@ const BEGIN: &[&str] = &[
 ];
 const ACTION: &[&str] = &["action", "show", "1", "build"];
 const TASK: &[&str] = &["task", "show", "1"];
-const COMPLETE: &[&str] = &["task", "complete", "1", "--evidence", "acceptance-1"];
+const COMPLETE: &[&str] = &[
+    "task",
+    "complete",
+    "1",
+    "--through",
+    "build",
+    "--evidence",
+    "acceptance-1",
+];
 const CANCEL: &[&str] = &["task", "cancel", "1"];
 const RETRY: &[&str] = &["action", "retry", "1", "build", "--after", "1"];
 const ARTIFACT: &[&str] = &[
@@ -469,4 +477,139 @@ fn actions_and_artifacts_with_the_same_names_are_scoped_by_task() {
         s.ok(&["action", "show", "2", "build"])
             .contains("different-baseline")
     );
+}
+
+#[test]
+fn missing_live_snapshot_with_a_backup_does_not_restart_task_ids() {
+    let s = legacy();
+    s.ok(BEGIN);
+    let saved = s.0.join("pikanix/tasks.v1.json.bak");
+    let old = fs::read(&saved).unwrap();
+    fs::rename(s.file(), s.0.join("detached-v2.json")).unwrap();
+    s.fails(&["task", "list"]);
+    s.fails(CREATE);
+    assert!(!s.file().exists());
+    assert_eq!(fs::read(&saved).unwrap(), old);
+}
+
+#[test]
+fn positional_arrays_cannot_substitute_for_named_records() {
+    let s = start();
+    s.ok(&observation("receipt", "1", "failed", "exit-42"));
+    let mut positional: serde_json::Value =
+        serde_json::from_slice(&fs::read(s.file()).unwrap()).unwrap();
+    positional["tasks"][0]["progress"]["actions"][0]["attempts"][0]["receipt"] =
+        serde_json::json!(["local-owner", "failed", "exit-42"]);
+    for malformed in [positional, serde_json::json!([2, []])] {
+        let original = serde_json::to_vec(&malformed).unwrap();
+        fs::write(s.file(), &original).unwrap();
+        s.fails(CREATE);
+        assert_eq!(fs::read(s.file()).unwrap(), original);
+    }
+}
+
+#[test]
+fn omitted_fields_cannot_silently_erase_cancelled_task_evidence() {
+    let s = start();
+    s.ok(&observation("receipt", "1", "failed", "exit-42"));
+    s.ok(CANCEL);
+    let mut snapshot: serde_json::Value =
+        serde_json::from_slice(&fs::read(s.file()).unwrap()).unwrap();
+    snapshot["tasks"][0]["progress"]["actions"][0]["attempts"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("receipt");
+    let original = serde_json::to_vec(&snapshot).unwrap();
+    fs::write(s.file(), &original).unwrap();
+    s.fails(CREATE);
+    assert_eq!(fs::read(s.file()).unwrap(), original);
+}
+
+#[test]
+fn a_new_verified_action_invalidates_stale_acceptance() {
+    let s = start();
+    s.ok(&observation("receipt", "1", "succeeded", "job-1"));
+    s.ok(&observation("verify", "1", "succeeded", "check-1"));
+    let mut next = BEGIN.to_vec();
+    next[3] = "test";
+    s.ok(&next);
+    for kind in ["receipt", "verify"] {
+        let mut obs = observation(kind, "1", "succeeded", "test-job");
+        obs[3] = "test";
+        s.ok(&obs);
+    }
+    let before = fs::read(s.file()).unwrap();
+    s.fails(&[
+        "task",
+        "complete",
+        "1",
+        "--through",
+        "build",
+        "--evidence",
+        "reviewed-build",
+    ]);
+    assert_eq!(fs::read(s.file()).unwrap(), before);
+    s.ok(&[
+        "task",
+        "complete",
+        "1",
+        "--through",
+        "test",
+        "--evidence",
+        "reviewed-both",
+    ]);
+    check(&s, "Completed");
+}
+
+#[test]
+fn cancelled_task_is_visible_on_old_action_queries_and_duplicates() {
+    let s = start();
+    s.ok(CANCEL);
+    let unchanged = fs::read(s.file()).unwrap();
+    assert!(s.ok(ACTION).contains("Cancelled"));
+    assert!(s.ok(BEGIN).contains("Cancelled"));
+    assert_eq!(fs::read(s.file()).unwrap(), unchanged);
+}
+
+#[test]
+fn failed_progress_output_reports_saved_state_and_queries_never_panic() {
+    let s = start();
+    for cmd in [
+        ARTIFACT,
+        &observation("receipt", "1", "unknown", "timeout"),
+        CANCEL,
+        TASK,
+        ACTION,
+        &["artifact", "show", "1", "report"],
+        &["task", "list"],
+    ] {
+        let full = fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/full")
+            .unwrap();
+        let out = s.cli(cmd).stdout(full).output().unwrap();
+        let message = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{message}");
+        assert!(!message.contains("panicked"), "{message}");
+        if cmd[1] != "show" && cmd[1] != "list" {
+            assert!(
+                message.contains("task 1") && message.contains("saved"),
+                "{message}"
+            );
+        }
+    }
+    check(&s, "Cancelled");
+    assert!(s.ok(ACTION).contains("timeout"));
+    assert!(s.ok(TASK).contains("report"));
+}
+
+#[test]
+fn duplicate_json_keys_are_rejected() {
+    let s = start();
+    let original = fs::read_to_string(s.file()).unwrap();
+    let bad = original.replace("\"baseline\":", "\"baseline\":\"other\",\"baseline\":");
+    assert_ne!(bad, original);
+    fs::write(s.file(), &bad).unwrap();
+    s.fails(CREATE);
+    assert_eq!(fs::read_to_string(s.file()).unwrap(), bad);
 }

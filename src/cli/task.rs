@@ -1,10 +1,11 @@
-use super::{field, number, positive, string};
+use super::{field, number, positive, saved, string};
 use crate::{
     application::task::{Repository, Tasks},
     domain::task::{Change, Closure, Request, Status},
 };
 use anyhow::Result;
 use clap::{Arg, ArgAction, ArgMatches, Command};
+use std::io::{self, Write};
 
 pub fn command() -> Command {
     Command::new("task")
@@ -34,6 +35,7 @@ pub fn command() -> Command {
             Command::new("complete")
                 .about("Record acceptance after all actions are verified")
                 .arg(positive("id"))
+                .arg(field("through").help("Last action ID reviewed for acceptance"))
                 .arg(field("evidence")),
         )
         .subcommand(
@@ -55,84 +57,98 @@ pub fn run(args: &ArgMatches, tasks: Tasks<impl Repository>) -> Result<()> {
                     .collect(),
                 acceptance: string(m, "acceptance"),
             })?;
-            println!("{}", task.id);
+            saved(task.id, task.id)?;
         }
         Some(("list", _)) => {
+            let mut out = io::stdout().lock();
             for t in tasks.list()? {
-                println!("{}\t{:?}\t{}", t.id, t.status(), t.request.goal);
+                writeln!(out, "{}\t{:?}\t{}", t.id, t.status(), t.request.goal)?;
             }
         }
         Some(("show", m)) => {
             let t = tasks.show(number(m, "id"))?;
+            let mut out = io::stdout().lock();
             let r = &t.request;
-            println!(
+            writeln!(
+                out,
                 "ID: {}\nOwner: {}\nStatus: {:?}\nGoal: {}\nScope: {}",
                 t.id,
                 t.owner,
                 t.status(),
                 r.goal,
                 r.scope
-            );
+            )?;
             for c in &r.constraints {
-                println!("Constraint: {c}");
+                writeln!(out, "Constraint: {c}")?;
             }
-            println!(
+            writeln!(
+                out,
                 "Acceptance: {}\nParent: {}\nExecutor: {}\nHandoff: {}\nPermissions: none",
                 r.acceptance,
                 t.parent.map_or_else(|| "none".into(), |id| id.to_string()),
                 t.executor.as_deref().unwrap_or("none"),
                 t.handoff
-            );
+            )?;
             if !t.actions.is_empty() {
-                println!("Progress source: local owner");
+                writeln!(out, "Progress source: local owner")?;
                 for action in &t.actions {
-                    println!(
+                    writeln!(
+                        out,
                         "Action: {}  Attempt {}  {:?}",
                         action.intent.id,
                         action.attempts.len(),
                         action.latest()
-                    );
+                    )?;
                 }
                 for artifact in &t.artifacts {
-                    println!(
+                    writeln!(
+                        out,
                         "Artifact: {}  Action: {}  Attempt {}",
                         artifact.id, artifact.action, artifact.attempt
-                    );
+                    )?;
                 }
             }
             match t.status() {
-                Status::InProgress => println!(
+                Status::InProgress => writeln!(
+                    out,
                     "Next: check the original job before repeating anything. Use action receipt to record its outcome or unknown."
-                ),
-                Status::NeedsReview => println!(
+                )?,
+                Status::NeedsReview => writeln!(
+                    out,
                     "Next: check the original job and use action verify to record the result."
-                ),
-                Status::Retryable => println!(
+                )?,
+                Status::Retryable => writeln!(
+                    out,
                     "Next: use action retry with --after to record another attempt if needed."
-                ),
-                Status::ReadyForAcceptance => println!(
+                )?,
+                Status::ReadyForAcceptance => writeln!(
+                    out,
                     "Next: review the acceptance criteria before task complete, or record another action."
-                ),
-                Status::Failed => println!(
+                )?,
+                Status::Failed => writeln!(
+                    out,
                     "Next: inspect action show for any effects before cancelling. Automatic retry is disabled."
-                ),
+                )?,
                 Status::Cancelled => {
-                    println!("Closed. Cancellation does not undo external effects.")
+                    writeln!(out, "Closed. Cancellation does not undo external effects.")?
                 }
                 Status::Created | Status::Completed => {}
             }
             if let Some(Closure::Completed(note)) = t.closure {
-                println!("Acceptance evidence: {note}");
+                writeln!(out, "Acceptance evidence: {note}")?;
             }
         }
         Some((op @ ("complete" | "cancel"), m)) => {
-            let end = if op == "cancel" {
-                Closure::Cancelled
+            let change = if op == "cancel" {
+                Change::Cancel
             } else {
-                Closure::Completed(string(m, "evidence"))
+                Change::Complete {
+                    through: string(m, "through"),
+                    evidence: string(m, "evidence"),
+                }
             };
-            let t = tasks.update(number(m, "id"), Change::Close(end))?;
-            println!("{:?}", t.status());
+            let t = tasks.update(number(m, "id"), change)?;
+            saved(t.id, format_args!("{:?}", t.status()))?;
         }
         _ => unreachable!(),
     }
