@@ -120,7 +120,9 @@ Later work can extend the set of capabilities, user-owned memory, service automa
 
 PikaNix is an independent, early-stage project. Architecture feedback, NixOS integration ideas, and small, testable contributions are welcome. Start with the design documents and keep proposals focused on concrete use cases.
 
-An open-source license will be selected before the public code release. No license is asserted by this README.
+## License
+
+You may use PikaNix under either the [MIT License](./LICENSE-MIT) or the [Apache License, Version 2.0](./LICENSE-APACHE), at your option (`MIT OR Apache-2.0`).
 
 ## 中文简介
 
@@ -131,5 +133,7 @@ PikaNix 是一个仅面向 NixOS 的 Agent 原生系统项目，致力于让 AI 
 首个 Rust 原型已支持在命令行创建、列出和查看任务。关闭终端后，重新运行 CLI 仍能读取原记录。参见[运行示例](#try-the-cli)。
 
 当前版本仅记录目标、范围、约束和验收条件，不授予权限或执行任务。NixOS Module 和 Flake 仍在规划中。
+
+项目采用双许可证，可任选 [MIT](./LICENSE-MIT) 或 [Apache-2.0](./LICENSE-APACHE)。
 
 [阅读中文架构草案](./Agent-native-NixOS-v0.4.md) · [开发与验证指引](./AGENTS.md) · [查看路线图](#roadmap)
