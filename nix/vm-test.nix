@@ -137,26 +137,29 @@
         assert bob_sid == sid
         assert "Tasks: none" in machine.succeed(user("bob", f"pikanix session show {bob_sid}"))
 
-    with subtest("a queued request expires before it can reserve a task"):
+    with subtest("queued requests cannot outlive policy changes or their dispatch window"):
         queued = alice(create + "nixos:current-system")
         request = f"capability run {queued} read {inspect}"
         signal = "systemctl --user kill --kill-whom=main pikanix-executor.service"
-        machine.succeed(user("alice", signal + " --signal=STOP"))
-        try:
-            start_request("pikanix-queued", request)
-            # Wait for a connection on the listening socket, then let the
-            # documented five-second dispatch window elapse in the guest.
-            machine.wait_until_succeeds(
-                f"ss -xlnH | awk -v path={socket} "
-                "'$5 == path && $3 > 0 { queued = 1 } END { exit !queued }'",
-                timeout=timedelta(seconds=20),
-            )
-            machine.succeed("sleep 6")
-        finally:
-            machine.succeed(user("alice", signal + " --signal=CONT"))
-        expect_rejection("pikanix-queued", "expired in queue")
-        assert "Status: Created" in alice(f"task show {queued}")
-        machine.fail(user("alice", f"pikanix action show {queued} read"))
+        for unit, expire in [("pikanix-stale", False), ("pikanix-queued", True)]:
+            machine.succeed(user("alice", signal + " --signal=STOP"))
+            try:
+                start_request(unit, request)
+                machine.wait_until_succeeds(
+                    f"ss -xlnH | awk -v path={socket} "
+                    "'$5 == path && $3 > 0 { queued = 1 } END { exit !queued }'",
+                    timeout=timedelta(seconds=20),
+                )
+                if expire:
+                    machine.succeed("sleep 6")
+                else:
+                    alice(f"policy set {read} --decision deny")
+                    alice(f"policy set {read} --decision allow")
+            finally:
+                machine.succeed(user("alice", signal + " --signal=CONT"))
+            expect_rejection(unit, "expired in queue" if expire else "executor declined")
+            assert "Status: Created" in alice(f"task show {queued}")
+            machine.fail(user("alice", f"pikanix action show {queued} read"))
         assert "Verified" in alice(request)
 
     with subtest("separate build allowlist and a real fixed local derivation"):

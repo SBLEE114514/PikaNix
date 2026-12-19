@@ -86,6 +86,15 @@ fn local_client_has_no_fallback_when_the_executor_is_missing() {
 #[test]
 fn request_binds_store_and_handoff_and_omits_private_task_text() {
     let s = local();
+    s.ok(&[
+        "policy",
+        "set",
+        "nixos.current-system",
+        "--version",
+        "1",
+        "--decision",
+        "allow",
+    ]);
     let listener = UnixListener::bind(s.0.join("pikanix-executor.sock")).unwrap();
     let child = s
         .cli(RUN)
@@ -99,6 +108,7 @@ fn request_binds_store_and_handoff_and_omits_private_task_text() {
     assert!(!frame.contains("Inspect NixOS") && !frame.contains("Store path checked"));
     let req: serde_json::Value = serde_json::from_str(&frame).unwrap();
     assert_eq!(req["protocol"], 2);
+    assert_eq!(req["policy_revision"], 1);
     assert!(req["submitted_ms"].is_u64());
     assert_eq!(req["task"], 1);
     assert_eq!(req["action"], "read");
@@ -112,6 +122,10 @@ fn request_binds_store_and_handoff_and_omits_private_task_text() {
     drop(stream);
     let out = child.wait_with_output().unwrap();
     assert!(!out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("executor reply mismatch"),
+        "{out:?}"
+    );
     assert!(s.ok(&["task", "show", "1"]).contains("Status: Created"));
 }
 

@@ -79,10 +79,15 @@ impl Fixture {
     }
 
     fn run(&self, r: &TestHost<'_>) -> Result<&'static str> {
+        self.run_at(self.task().authority.revision, r)
+    }
+
+    fn run_at(&self, revision: u64, r: &TestHost<'_>) -> Result<&'static str> {
         execute(
             &self.store,
             self.store.identity()?,
             self.actor,
+            revision,
             &self.call,
             r,
         )
@@ -225,12 +230,23 @@ fn wrong_peer_scope_generation_version_policy_or_directory_blocks_even_the_first
     let original = f.task();
     let call = f.call.clone();
     let identity = f.store.identity().unwrap();
-    assert!(execute(&f.store, identity, f.actor ^ 1, &call, &host).is_err());
+    assert!(
+        execute(
+            &f.store,
+            identity,
+            f.actor ^ 1,
+            original.authority.revision,
+            &call,
+            &host
+        )
+        .is_err()
+    );
     assert!(
         execute(
             &f.store,
             (identity.0, identity.1 + 1),
             f.actor,
+            original.authority.revision,
             &call,
             &host
         )
@@ -678,4 +694,37 @@ fn owner_approval_cannot_be_retargeted_and_rule_edits_do_not_resurrect_it() {
     f.store.update(1, Change::Cancel).unwrap();
     assert!(f.task().authority.approval.is_none());
     assert_eq!(host.calls.get(), 0);
+}
+
+#[test]
+fn a_queued_request_cannot_use_a_later_approval_or_a_restored_rule() {
+    for initial_allow in [true, false] {
+        let f = if initial_allow {
+            Fixture::new()
+        } else {
+            Fixture::fresh(false)
+        };
+        let host = TestHost::new(&f);
+        let revision = f.task().authority.revision;
+        let cap = f.call.capability;
+        if initial_allow {
+            f.store.set_rule(cap, None, Some(Decision::Deny)).unwrap();
+            f.store.set_rule(cap, None, Some(Decision::Allow)).unwrap();
+        } else {
+            f.approve(1, 0, cap, &host).unwrap();
+        }
+        assert!(
+            f.run_at(revision, &host).is_err(),
+            "initial allow = {initial_allow}"
+        );
+        assert!(f.task().actions.is_empty());
+        assert_eq!(host.calls.get(), 0);
+        let fresh = f.task().authority.revision;
+        if initial_allow {
+            f.store.set_rule(cap, None, Some(Decision::Allow)).unwrap();
+        } else {
+            f.approve(1, 0, cap, &host).unwrap();
+        }
+        assert_eq!(f.run_at(fresh, &host).unwrap(), "Verified");
+    }
 }

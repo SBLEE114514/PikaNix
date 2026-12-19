@@ -28,6 +28,7 @@ const MAX_FRAME: usize = 4096;
 struct Request {
     protocol: u32,
     submitted_ms: u64,
+    policy_revision: u64,
     device: u64,
     inode: u64,
     task: u64,
@@ -83,6 +84,9 @@ fn read_frame(mut stream: &UnixStream, budget: Duration) -> Result<Vec<u8>> {
 pub fn submit(store: &Store, call: &Call) -> Result<String> {
     call.validate()?;
     let (device, inode) = store.identity()?;
+    let policy_revision = store.guarded((device, inode), call.task, |task, _| {
+        Ok(task.authority.revision)
+    })?;
     let mut stream =
         UnixStream::connect(socket()?).context("executor unavailable; no local fallback")?;
     ensure!(
@@ -93,6 +97,7 @@ pub fn submit(store: &Store, call: &Call) -> Result<String> {
     let request = Request {
         protocol: PROTOCOL,
         submitted_ms: call.submitted_ms,
+        policy_revision,
         device,
         inode,
         task: call.task,
@@ -148,7 +153,7 @@ pub fn submit(store: &Store, call: &Call) -> Result<String> {
     Ok(reply.status)
 }
 
-fn decode(frame: &[u8]) -> Result<((u64, u64), Call)> {
+fn decode(frame: &[u8]) -> Result<((u64, u64), u64, Call)> {
     let r: Request = serde_json::from_slice(frame)?;
     ensure!(r.protocol == PROTOCOL, "unsupported executor protocol");
     let call = Call {
@@ -165,18 +170,18 @@ fn decode(frame: &[u8]) -> Result<((u64, u64), Call)> {
         },
     };
     call.validate()?;
-    Ok(((r.device, r.inode), call))
+    Ok(((r.device, r.inode), r.policy_revision, call))
 }
 
 fn handle(mut stream: UnixStream, store: &Store, host: &impl Host) -> Result<()> {
     let peer = socket_peercred(&stream)?.uid;
     ensure!(peer == geteuid(), "different user");
     stream.set_write_timeout(Some(Duration::from_secs(3)))?;
-    let (identity, call) = decode(&read_frame(&stream, Duration::from_secs(3))?)?;
+    let (identity, policy_revision, call) = decode(&read_frame(&stream, Duration::from_secs(3))?)?;
     let status = if call.check_age(execution::boot_ms()?).is_err() {
         "Expired"
     } else {
-        match execution::execute(store, identity, peer.as_raw(), &call, host) {
+        match execution::execute(store, identity, peer.as_raw(), policy_revision, &call, host) {
             Ok(status) => status,
             Err(e) if e.is::<execution::ApprovalRequired>() => "ApprovalRequired",
             Err(_) => "Denied",
@@ -246,7 +251,7 @@ mod tests {
     #[test]
     fn request_cannot_self_authorize_or_supply_identity_or_programs() {
         let json = serde_json::json!({
-            "protocol":2, "submitted_ms":execution::boot_ms().unwrap(), "device":1, "inode":1,
+            "protocol":2,"policy_revision":0, "submitted_ms":execution::boot_ms().unwrap(), "device":1, "inode":1,
             "task":1, "action":"read", "capability":"nixos.current-system",
             "version":"1", "handoff":0, "mode":"run"
         })

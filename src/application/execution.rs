@@ -260,10 +260,14 @@ pub(crate) fn approve(
         "approval requires an ask decision"
     );
     let rule = system_rule(host, t.owner, cap)?;
-    t.authority.approval = Some(Approval {
-        capability: cap,
-        baseline: host.baseline(&rule)?,
-    });
+    let baseline = host.baseline(&rule)?;
+    if !t.authority.approved(cap, &baseline) {
+        t.authority.invalidate()?;
+        t.authority.approval = Some(Approval {
+            capability: cap,
+            baseline,
+        });
+    }
     Ok(())
 }
 
@@ -372,10 +376,17 @@ pub(crate) fn execute(
     store: &impl ExecutionStore,
     identity: (u64, u64),
     peer: u32,
+    policy_revision: u64,
     call: &Call,
     host: &impl Host,
 ) -> Result<&'static str> {
     let Some(grant) = store.guarded(identity, call.task, |t, rules| {
+        // A caller can only narrow eligibility. Always re-evaluate the live
+        // policy below, even when the submitted revision matches.
+        ensure!(
+            policy_revision == t.authority.revision,
+            "policy changed in queue"
+        );
         reserve(t, rules, peer, call, host)
     })?
     else {
