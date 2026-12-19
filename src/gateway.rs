@@ -20,7 +20,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const PROTOCOL: u32 = 1;
+const PROTOCOL: u32 = 2;
 const MAX_FRAME: usize = 4096;
 
 #[derive(Serialize, Deserialize)]
@@ -116,6 +116,13 @@ pub fn submit(store: &Store, call: &Call) -> Result<String> {
         "executor reply mismatch"
     );
     ensure!(
+        reply.status != "ApprovalRequired",
+        "task approval required; inspect pikanix policy explain {} {} --version {}",
+        call.task,
+        call.capability.name(),
+        call.version
+    );
+    ensure!(
         reply.status != "Expired",
         "request expired in queue before reservation; check task show before resubmitting"
     );
@@ -126,7 +133,7 @@ pub fn submit(store: &Store, call: &Call) -> Result<String> {
         ),
         "executor declined or outcome uncertain; check task show and executor policy"
     );
-    store.guarded((device, inode), call.task, |task| {
+    store.guarded((device, inode), call.task, |task, _| {
         let action = task.action(&call.action)?;
         ensure!(
             action.execution.is_some()
@@ -169,7 +176,11 @@ fn handle(mut stream: UnixStream, store: &Store, host: &impl Host) -> Result<()>
     let status = if call.check_age(execution::boot_ms()?).is_err() {
         "Expired"
     } else {
-        execution::execute(store, identity, peer.as_raw(), &call, host).unwrap_or("Denied")
+        match execution::execute(store, identity, peer.as_raw(), &call, host) {
+            Ok(status) => status,
+            Err(e) if e.is::<execution::ApprovalRequired>() => "ApprovalRequired",
+            Err(_) => "Denied",
+        }
     };
     let reply = Reply {
         protocol: PROTOCOL,
@@ -235,20 +246,21 @@ mod tests {
     #[test]
     fn request_cannot_self_authorize_or_supply_identity_or_programs() {
         let json = serde_json::json!({
-            "protocol":1, "submitted_ms":execution::boot_ms().unwrap(), "device":1, "inode":1,
+            "protocol":2, "submitted_ms":execution::boot_ms().unwrap(), "device":1, "inode":1,
             "task":1, "action":"read", "capability":"nixos.current-system",
             "version":"1", "handoff":0, "mode":"run"
         })
         .to_string();
         assert!(decode(json.as_bytes()).is_ok());
         for key in [
-            "approved", "uid", "executor", "shell", "path", "policy", "url", "send", "evidence",
+            "approved", "agent", "decision", "uid", "executor", "shell", "path", "policy", "url",
+            "send", "evidence",
         ] {
             let extra = format!(r#"{{"{key}":true,{}"#, &json[1..]);
             assert!(decode(extra.as_bytes()).is_err(), "{key}");
         }
         for (before, after) in [
-            ("protocol\":1", "protocol\":2"),
+            ("protocol\":2", "protocol\":1"),
             ("current-system", "switch"),
             ("\"run\"", "\"export\""),
             ("\"read\"", "\"../file\""),

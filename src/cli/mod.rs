@@ -2,6 +2,7 @@ mod action;
 mod agent;
 mod artifact;
 mod capability;
+mod policy;
 mod session;
 mod task;
 use crate::{application::task::Tasks, storage::json::Store};
@@ -46,6 +47,7 @@ pub fn run() -> anyhow::Result<()> {
         .subcommand(agent::command())
         .subcommand(session::command())
         .subcommand(capability::command())
+        .subcommand(policy::command())
         .subcommand(task::command())
         .subcommand(action::command())
         .subcommand(artifact::command())
@@ -55,6 +57,9 @@ pub fn run() -> anyhow::Result<()> {
     }
     if let Some(args) = args.subcommand_matches("session") {
         return session::run(args, Store::local()?);
+    }
+    if let Some(args) = args.subcommand_matches("policy") {
+        return policy::run(args, Store::local()?);
     }
     if let Some(args) = args.subcommand_matches("capability") {
         return capability::run(args);

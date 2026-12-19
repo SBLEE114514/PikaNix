@@ -23,6 +23,13 @@ impl Fixture {
     }
 
     fn with_context(linked: bool) -> Self {
+        let f = Self::fresh(linked);
+        f.store
+            .set_rule(f.call.capability, None, Some(Decision::Allow))
+            .unwrap();
+        f
+    }
+    fn fresh(linked: bool) -> Self {
         let root = std::env::temp_dir().join(format!(
             "pikanix-executor-{}-{}",
             std::process::id(),
@@ -63,6 +70,12 @@ impl Fixture {
             call,
             actor: task.owner,
         }
+    }
+
+    fn approve(&self, id: u64, handoff: u64, cap: Capability, host: &impl Host) -> Result<()> {
+        self.store.guarded(self.store.identity()?, id, |t, rules| {
+            approve(t, rules, handoff, cap, host)
+        })
     }
 
     fn run(&self, r: &TestHost<'_>) -> Result<&'static str> {
@@ -321,8 +334,10 @@ fn changed_policy_deadline_or_input_prevents_final_commit() {
         let mut host = TestHost::new(&f);
         // Test the exact boundaries separately from the waiting adapter.
         let mut t = f.task();
-        let grant = reserve(&mut t, f.actor, &f.call, &host).unwrap().unwrap();
-        assert!(grant.check(&t, &host).is_ok());
+        let grant = reserve(&mut t, &f.store.rules().unwrap(), f.actor, &f.call, &host)
+            .unwrap()
+            .unwrap();
+        assert!(grant.check(&t, &f.store.rules().unwrap(), &host).is_ok());
         match fault {
             "expired" => host.time.set(40),
             "backwards" => host.time.set(9),
@@ -330,7 +345,10 @@ fn changed_policy_deadline_or_input_prevents_final_commit() {
             "generation" => host.baseline.set("generation-B"),
             _ => unreachable!(),
         }
-        assert!(grant.check(&t, &host).is_err(), "{fault}");
+        assert!(
+            grant.check(&t, &f.store.rules().unwrap(), &host).is_err(),
+            "{fault}"
+        );
         assert!(t.artifacts.is_empty());
         host.owner = f.actor ^ 1;
         assert!(f.run(&host).is_err());
@@ -342,9 +360,15 @@ fn input_or_authority_cannot_be_swapped_behind_a_grant() {
     let f = Fixture::new();
     let host = TestHost::new(&f);
     let mut task = f.task();
-    let grant = reserve(&mut task, f.actor, &f.call, &host)
-        .unwrap()
-        .unwrap();
+    let grant = reserve(
+        &mut task,
+        &f.store.rules().unwrap(),
+        f.actor,
+        &f.call,
+        &host,
+    )
+    .unwrap()
+    .unwrap();
     for change in [
         "owner", "id", "goal", "scope", "action", "worker", "handoff",
     ] {
@@ -359,7 +383,10 @@ fn input_or_authority_cannot_be_swapped_behind_a_grant() {
             "handoff" => t.handoff += 1,
             _ => unreachable!(),
         }
-        assert!(grant.check(&t, &host).is_err(), "{change}");
+        assert!(
+            grant.check(&t, &f.store.rules().unwrap(), &host).is_err(),
+            "{change}"
+        );
     }
 }
 
@@ -535,4 +562,120 @@ fn another_agent_must_reconcile_a_fenced_job_and_cannot_repeat_it() {
         t.actions[0].attempts[0].receipt.as_ref().unwrap().outcome,
         Outcome::Unknown
     );
+}
+
+#[test]
+fn default_ask_creates_no_intent_and_an_approval_is_bound_to_the_task_and_generation() {
+    let mut f = Fixture::fresh(true);
+    let host = TestHost::new(&f);
+    assert!(f.run(&host).is_err());
+    assert!(f.task().actions.is_empty());
+    assert_eq!(host.calls.get(), 0);
+    let cap = f.call.capability;
+    host.allowed.set(false);
+    assert!(f.approve(1, 0, cap, &host).is_err());
+    host.allowed.set(true);
+    assert!(f.approve(1, 1, cap, &host).is_err());
+    assert!(f.approve(1, 0, Capability::BuildProbe, &host).is_err());
+    f.approve(1, 0, cap, &host).unwrap();
+    host.baseline.set("generation-B");
+    assert!(f.run(&host).is_err());
+    host.baseline.set("generation-A");
+    f.store.set_closed(1, true).unwrap();
+    assert_eq!(f.run(&host).unwrap(), "Verified");
+    let other = f
+        .store
+        .insert(f.task().request, TaskContext::default())
+        .unwrap();
+    f.call.task = other.id;
+    assert!(f.run(&host).is_err());
+    f.call.task = 1;
+    f.store
+        .update(
+            1,
+            Change::Control {
+                operation: Control::Handoff(Some(Agent::Pika)),
+                after: 0,
+            },
+        )
+        .unwrap();
+    f.call.handoff = 1;
+    f.call.action = "again".into();
+    assert!(f.run(&host).is_err());
+    assert_eq!(host.calls.get(), 1);
+}
+
+#[test]
+fn changing_a_matching_rule_fences_late_work_even_if_restored() {
+    for cap in [Capability::CurrentSystem, Capability::BuildProbe] {
+        let f = Fixture::new();
+        let mut host = TestHost::new(&f);
+        host.after_start = Some(Box::new(|| {
+            f.store.set_rule(cap, None, Some(Decision::Deny)).unwrap();
+            f.store.set_rule(cap, None, Some(Decision::Allow)).unwrap();
+        }));
+        let affected = cap == f.call.capability;
+        assert_eq!(f.run(&host).is_err(), affected);
+        assert_eq!(host.postchecks.get(), u32::from(!affected));
+        assert_eq!(f.task().artifacts.is_empty(), affected);
+        assert_eq!(host.calls.get(), 1);
+    }
+}
+
+#[test]
+fn owner_approval_cannot_be_retargeted_and_rule_edits_do_not_resurrect_it() {
+    let f = Fixture::fresh(true);
+    let host = TestHost::new(&f);
+    let cap = f.call.capability;
+    f.approve(1, 0, cap, &host).unwrap();
+    let file = f.root.join("tasks.json");
+    let original = fs::read(&file).unwrap();
+    for (field, value) in [
+        ("task", serde_json::json!(2)),
+        ("handoff", serde_json::json!(1)),
+        ("agent", serde_json::Value::Null),
+        ("version", "2".into()),
+        ("resource", "nix:probe".into()),
+        ("capability", "nix.build-probe".into()),
+        ("baseline", "".into()),
+    ] {
+        let mut data: serde_json::Value = serde_json::from_slice(&original).unwrap();
+        data["tasks"][0]["authority"]["approval"][field] = value;
+        fs::write(&file, serde_json::to_vec(&data).unwrap()).unwrap();
+        assert!(f.store.list().is_err(), "{field}");
+    }
+    fs::write(&file, original).unwrap();
+    f.store
+        .set_rule(cap, Some(Agent::StandIn), Some(Decision::Allow))
+        .unwrap();
+    assert!(f.task().authority.approval.is_some());
+    f.store.set_rule(cap, None, Some(Decision::Deny)).unwrap();
+    assert!(f.approve(1, 0, cap, &host).is_err());
+    f.store.set_rule(cap, None, None).unwrap();
+    assert!(f.run(&host).unwrap_err().is::<ApprovalRequired>());
+    f.approve(1, 0, cap, &host).unwrap();
+    f.store
+        .update(
+            1,
+            Change::Control {
+                operation: Control::Revoke,
+                after: 0,
+            },
+        )
+        .unwrap();
+    assert!(f.task().authority.approval.is_none());
+    assert!(f.approve(1, 1, cap, &host).is_err());
+    f.store
+        .update(
+            1,
+            Change::Control {
+                operation: Control::Resume,
+                after: 1,
+            },
+        )
+        .unwrap();
+    f.approve(1, 2, cap, &host).unwrap();
+    f.store.update(1, Change::Cancel).unwrap();
+    assert!(f.task().authority.approval.is_none());
+    assert_eq!(host.calls.get(), 0);
 }

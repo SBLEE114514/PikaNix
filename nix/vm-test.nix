@@ -80,6 +80,21 @@
         machine.succeed(user("alice", "systemctl --user start pikanix-executor.service"))
         ready()
 
+    with subtest("default ask is scoped to the current task and handoff"):
+        read = "nixos.current-system --version 1"
+        assert "Authorization: approval required" in alice(f"policy explain {task} {read}")
+        code, error = machine.execute(user("alice", f"pikanix capability run {task} read {inspect} 2>&1"))
+        assert code != 0 and "task approval required" in error
+        machine.fail(user("alice", f"pikanix action show {task} read"))
+        alice(f"policy approve {task} {inspect}")
+        assert "Task approval: current" in alice(f"policy explain {task} {read}")
+        other = alice(create + "nixos:current-system")
+        machine.fail(user("alice", f"pikanix capability run {other} read {inspect}"))
+        alice(f"policy approve {other} {inspect}")
+        alice(f"task handoff {other} --after 0 --to pika")
+        machine.fail(user("alice", f"pikanix policy approve {other} {inspect}"))
+        machine.fail(user("alice", f"pikanix capability run {other} read {read} --handoff 1"))
+
     with subtest("two readers with private state and independent task IDs"):
         current = machine.succeed("readlink /run/current-system").strip()
         assert "Verified" in alice(f"capability run {task} read {inspect}")
@@ -92,6 +107,7 @@
         machine.fail(user("bob", f"test -w {socket}"))
         reader = machine.succeed(user("bob", "pikanix " + create + "nixos:current-system")).strip()
         assert reader == task
+        machine.succeed(user("bob", f"pikanix policy set {read} --decision allow"))
         assert "Verified" in machine.succeed(user("bob", f"pikanix capability run {reader} read {inspect}"))
         assert "Owner: 1001" in machine.succeed(user("bob", f"pikanix task show {reader}"))
         machine.fail(user("alice", f"pikanix capability run {task} wrong {probe}"))
@@ -104,10 +120,18 @@
         machine.fail(user("bob", f"pikanix session show {sid}"))
         linked = alice(create + f"nixos:current-system --agent pika --session {sid}")
         alice(f"session close {sid}")
+        alice(f"policy set {read} --decision allow --agent pika")
+        alice(f"policy set {read} --decision deny")
+        assert "User decision: deny" in alice(f"policy explain {linked} {read}")
+        machine.fail(user("alice", f"pikanix policy approve {linked} {inspect}"))
+        machine.fail(user("alice", f"pikanix capability run {linked} read {inspect}"))
+        alice(f"policy remove {read}")
         assert "Verified" in alice(f"capability run {linked} read {inspect}")
         alice(f"task handoff {linked} --after 0")
         machine.fail(user("alice", f"pikanix capability run {linked} read {inspect}"))
         assert "Agent: none" in alice(f"task show {linked}")
+        assert "User decision: ask" in alice(f"policy explain {linked} {read}")
+        alice(f"policy set {read} --decision allow")
         assert "Recorded" in alice(f"capability run {linked} read nixos.current-system --version 1 --handoff 1")
         bob_sid = machine.succeed(user("bob", "pikanix session create")).strip()
         assert bob_sid == sid
@@ -149,9 +173,14 @@
         machine.fail(f"nix-store --check-validity {output}")
         bob = machine.succeed(user("bob", "pikanix " + create +
                                    f"nix:probe --agent pika --session {bob_sid}")).strip()
+        build_rule = "nix.build-probe --version 1"
+        machine.fail(user("bob", f"pikanix policy approve {bob} {probe}"))
+        machine.succeed(user("bob", f"pikanix policy set {build_rule} --decision allow"))
+        assert "System: blocked" in machine.succeed(user("bob", f"pikanix policy explain {bob} {build_rule}"))
         machine.fail(user("bob", f"pikanix capability run {bob} build {probe}"))
         assert "Status: Created" in machine.succeed(user("bob", f"pikanix task show {bob}"))
         machine.fail(f"nix-store --check-validity {output}")
+        alice(f"policy set {build_rule} --decision allow")
         build = alice(create + "nix:probe")
         assert "Verified" in alice(f"capability run {build} build {probe}")
         assert output in alice(f"artifact show {build} result.build")
@@ -195,6 +224,24 @@
         assert "Status: Paused" in alice(f"task show {held}")
         assert "Receipt: none" in alice(f"action show {held} inflight")
         machine.fail(user("alice", f"pikanix artifact show {held} result.inflight"))
+
+    with subtest("changing and restoring a rule fences a running build"):
+        transient = alice(create + "nix:probe")
+        machine.succeed("systemctl kill --kill-whom=main --signal=STOP nix-daemon.service")
+        try:
+            start_request("pikanix-changed", f"capability run {transient} changed {probe}")
+            machine.wait_until_succeeds(
+                f"pgrep -u 1000 -f '[/]sw/bin/nix-store --realise {re.escape(drv)}$'",
+                timeout=timedelta(seconds=20),
+            )
+            alice(f"policy set {build_rule} --decision deny")
+            alice(f"policy set {build_rule} --decision allow")
+        finally:
+            machine.succeed("systemctl kill --kill-whom=main --signal=CONT nix-daemon.service")
+        expect_rejection("pikanix-changed", "executor declined")
+        assert "Receipt: none" in alice(f"action show {transient} changed")
+        machine.fail(user("alice", f"pikanix artifact show {transient} result.changed"))
+        alice(f"task cancel {transient}")
 
     with subtest("later evidence cannot turn an unknown receipt into success"):
         # A different task has now produced verifiable evidence.

@@ -1,0 +1,188 @@
+//! Owner commands are deliberately absent from the executor protocol.
+use super::{field, number, positive, string};
+use crate::{
+    application::execution::{
+        ApprovalRequired, ExecutionStore, Host, approve, authorize, system_rule,
+    },
+    domain::{
+        agent::Agent,
+        capability::Capability,
+        policy::{Decision, Preference, check_scope, decide},
+        task::Task,
+    },
+    nixos::NixOS,
+    storage::json::Store,
+};
+use anyhow::{Result, ensure};
+use clap::{Arg, ArgMatches, Command};
+use std::io::{self, Write};
+
+pub fn command() -> Command {
+    let target = |name: &'static str| {
+        Command::new(name)
+            .arg(
+                Arg::new("name")
+                    .required(true)
+                    .help("Capability with a fixed resource"),
+            )
+            .arg(field("version").help("Exact capability version"))
+    };
+    let selector = |name| {
+        target(name).arg(
+            Arg::new("agent")
+                .long("agent")
+                .help("Match this task planner only (default includes manual tasks)"),
+        )
+    };
+    let request = |name| {
+        target(name)
+            .mut_arg("name", |a| a.index(2))
+            .arg(positive("task").index(1))
+    };
+    Command::new("policy")
+        .about("Manage local owner decisions within NixOS limits")
+        .subcommand_required(true)
+        .arg_required_else_help(true)
+        .subcommand(Command::new("list").about("List long-term rules"))
+        .subcommand(
+            selector("set")
+                .about("Replace one exact rule")
+                .arg(field("decision").value_parser(["allow", "ask", "deny"])),
+        )
+        .subcommand(selector("remove").about("Forget one exact rule"))
+        .subcommand(request("explain").about("Preview scope, matching rules and required approval"))
+        .subcommand(
+            request("approve")
+                .about("Approve this task and handoff for the current baseline")
+                .arg(field("handoff").value_parser(clap::value_parser!(u64))),
+        )
+}
+
+fn describe(r: &Preference) -> String {
+    format!(
+        "{}@{} {} agent={} {}",
+        r.capability.name(),
+        r.capability.version(),
+        r.capability.resource(),
+        r.agent.map_or("any", Agent::id),
+        r.decision.name()
+    )
+}
+
+pub fn run(args: &ArgMatches, store: Store) -> Result<()> {
+    let (op, m) = args.subcommand().expect("required policy command");
+    let mut out = io::stdout().lock();
+    if op == "list" {
+        writeln!(out, "Default: ask")?;
+        for r in store.rules()? {
+            writeln!(out, "{}", describe(&r))?;
+        }
+        return Ok(());
+    }
+    let cap = Capability::lookup(&string(m, "name"))?;
+    ensure!(
+        cap.version() == string(m, "version"),
+        "unknown capability version"
+    );
+    match op {
+        "set" | "remove" => {
+            let agent = m
+                .get_one::<String>("agent")
+                .map(|s| Agent::lookup(s))
+                .transpose()?;
+            let decision = if op == "set" {
+                Some(Decision::parse(&string(m, "decision"))?)
+            } else {
+                None
+            };
+            store.set_rule(cap, agent, decision)?;
+        }
+        "approve" => {
+            let id = number(m, "task");
+            store.guarded(store.identity()?, id, |t, rules| {
+                approve(t, rules, number(m, "handoff"), cap, &NixOS)
+            })?;
+            return super::saved(
+                id,
+                format!("Approved {}@{} for task {id}", cap.name(), cap.version()),
+            );
+        }
+        "explain" => {
+            let (task, rules) =
+                store.guarded(store.identity()?, number(m, "task"), |t, rules| {
+                    Ok((t.clone(), rules.to_vec()))
+                })?;
+            explain(&mut out, &task, &rules, cap)?;
+        }
+        _ => unreachable!(),
+    }
+    Ok(())
+}
+
+fn explain(out: &mut impl Write, t: &Task, rules: &[Preference], cap: Capability) -> Result<()> {
+    writeln!(
+        out,
+        "Task: {}\nOwner: {}\nHandoff: {}\nAgent: {}\nTask scope: {}",
+        t.id,
+        t.owner,
+        t.handoff,
+        t.context.agent.map_or("none", Agent::id),
+        t.request.scope
+    )?;
+    writeln!(
+        out,
+        "Requested scope: {}@{} on {} for task {}, handoff {}\nEffect: {}",
+        cap.name(),
+        cap.version(),
+        cap.resource(),
+        t.id,
+        t.handoff,
+        cap.description()
+    )?;
+    let mut matched = false;
+    for r in rules.iter().filter(|r| r.matches(t, cap)) {
+        writeln!(out, "Match: {}", describe(r))?;
+        matched = true;
+    }
+    if !matched {
+        writeln!(out, "Match: default ask")?;
+    }
+    let decision = decide(rules, t, cap);
+    writeln!(out, "User decision: {}", decision.name())?;
+    let system = system_rule(&NixOS, t.owner, cap).and_then(|rule| NixOS.baseline(&rule));
+    match &system {
+        Ok(_) => writeln!(out, "System: eligible")?,
+        Err(e) => writeln!(out, "System: blocked ({e})")?,
+    }
+    let approved = system.as_ref().is_ok_and(|b| t.authority.approved(cap, b));
+    writeln!(
+        out,
+        "Task approval: {}",
+        if approved {
+            "current"
+        } else if t.authority.approval.is_some() {
+            "not applicable"
+        } else {
+            "none"
+        }
+    )?;
+    if let Err(e) = check_scope(t, cap) {
+        writeln!(out, "Authorization: blocked ({e})")?;
+    } else if let Ok(baseline) = system {
+        match authorize(t, rules, cap, &baseline) {
+            Ok(()) => writeln!(out, "Authorization: eligible for executor checks")?,
+            Err(e) if e.is::<ApprovalRequired>() => writeln!(
+                out,
+                "Authorization: approval required\nApprove: pikanix policy approve {} {} --version {} --handoff {}",
+                t.id,
+                cap.name(),
+                cap.version(),
+                t.handoff
+            )?,
+            Err(e) => writeln!(out, "Authorization: blocked ({e})")?,
+        }
+    } else {
+        writeln!(out, "Authorization: blocked")?;
+    }
+    Ok(())
+}

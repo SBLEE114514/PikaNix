@@ -45,7 +45,7 @@ cargo build --locked
 
 Use `task list`, `action show TASK ACTION` and `artifact show TASK ARTIFACT` to inspect progress. For manual actions, only verified non-execution permits a retry. Task and artifact IDs confer no permissions. Keep secrets out of command arguments and evidence.
 
-State lives in `$XDG_STATE_HOME/pikanix/tasks.json` or `~/.local/state/pikanix/tasks.json` when the variable is unset or relative. Managed operations use v3 or newer. Creating a session or assigning an agent upgrades the store to v4. A byte-for-byte backup preserves the previous version. See the [CLI and recovery guide (中文)](./docs/task-progress.md) for upgrade and rollback instructions.
+State lives in `$XDG_STATE_HOME/pikanix/tasks.json` or `~/.local/state/pikanix/tasks.json` when the variable is unset or relative. Managed operations use v3 or newer. Creating a session or assigning an agent requires at least v4. Saving a user rule or task approval upgrades the store to v5. A byte-for-byte backup preserves the previous version. See the [CLI and recovery guide (中文)](./docs/task-progress.md) for upgrade and rollback instructions.
 
 Run `cargo test --workspace --locked` to exercise the CLI in temporary directories.
 
@@ -65,6 +65,8 @@ From this checkout on `x86_64-linux` with flakes enabled, run `nix run .# -- cap
 | `nix.build-probe` v1 | `nix:probe` | A fixed local derivation, its registered output, deriver and exact contents. |
 
 The [NixOS module](./nix/module.nix) is disabled by default. An administrator selects local user IDs separately for each operation. The per-user executor checks the task, caller, scope, handoff, deadline and installed policy before dispatch and commit. It accepts no caller-supplied commands, projects or flake URLs. Processes sharing a UID are in the same trust domain.
+
+Managed calls ask by default. Run `pikanix policy explain TASK nixos.current-system --version 1` to see the requested scope, matching rules and approval needed. A local owner can approve that task for its current handoff and baseline, or set a standing rule for an exact capability and optionally a planner. Deny takes precedence over ask, then allow. Update the CLI and executor together for protocol v2.
 
 When a receipt is missing, inspect the original operation and follow `task show`. The executor can recheck existing state after a handoff without resubmitting a build. See the [managed execution guide (中文)](./docs/managed-execution.md) for examples. On a builder with the `kvm` and `nixos-test` features, run `nix build .#vm-test --no-link -L` separately from `nix flake check`.
 
@@ -173,6 +175,8 @@ PikaNix 是一个仅面向 NixOS 的 Agent 原生系统项目，致力于让 AI 
 Rust CLI 已支持记录操作意图、每次尝试的回执和核验结果、产物来源，以及任务验收与取消。重新打开终端后，可以按原编号核对进度。参见[运行示例](#try-the-cli)和[任务进度与恢复指南](./docs/task-progress.md)。
 
 系统只内置 Pika Agent（`pika`）。当前版本支持记录任务归属、会话和显式移交，尚未接入模型推理。关闭会话不会取消任务。
+
+受管操作默认询问。用 `pikanix policy explain 1 nixos.current-system --version 1` 查看任务 1 的申请范围、匹配规则与批准状态。用户可按任务批准，或按能力和规划归属设置长期规则。禁止优先于询问，询问优先于自动允许。请同时升级 CLI 与执行器。
 
 手工记录仍可独立使用。启用 NixOS 模块并配置用户权限后，本地执行器可核对当前系统路径、构建和核验固定探针。执行器不接收任意项目或命令。已在 x86_64-linux 的 NixOS 虚拟机中验证用户服务、跨用户隔离、构建期间撤销授权和重启恢复。参见[受管执行与恢复](./docs/managed-execution.md)。
 

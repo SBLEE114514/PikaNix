@@ -45,13 +45,33 @@ nix flake check
 - 服务只接受同一 UID、同一状态目录的调用。CLI 和服务应使用相同的 `XDG_RUNTIME_DIR` 与状态目录。目录必须由当前用户私有。排查连接问题可运行 `systemctl --user status pikanix-executor.service`。连接失败时 CLI 不会自行执行操作。
 - 用户可修改自己的状态文件。这里的执行器与 CLI 共享同一 UID 的信任边界，历史记录没有防篡改保证。不要把不可信 Agent 置于同一账号后依赖这些记录隔离它。当前版本没有远程 Agent 入口、通用 Shell 或特权执行接口。
 
+## 长期规则与任务批准
+
+NixOS 的 UID 名单是权限上限。用户还可以为每项能力设置长期规则。每条规则固定能力名、版本和注册表中唯一对应的资源。加上 `--agent pika` 只匹配规划归属为 Pika Agent 的任务，省略时也匹配手工任务。执行器从任务读取归属，套接字请求不能自报 Agent、确认结果或策略。
+
+- 同一选择条件再次设置会替换原决定。多个条件同时命中时，`deny` 优先于 `ask`，`ask` 优先于 `allow`。无匹配时询问。管理员未允许、策略不可用或规则语义未知时拒绝执行。
+- `ask` 需要所有者在本地批准。批准覆盖该任务在当前交接序号和输入基线下对这一能力的调用，包括不同操作编号。每次仍单独签发短期授权。换代际、换探针时原批准不匹配。移交、暂停、结束任务或更改匹配规则会清除批准。单独关闭会话不影响任务。
+- `allow` 省去逐个任务的确认。自动允许仍受任务范围和系统策略约束。修改匹配规则会阻止在途调用继续派发或提交，即使立刻改回原值。重复写入相同决定不影响在途调用。
+- `policy explain` 只读展示任务范围、本次申请的能力与资源、匹配规则、系统限制和任务批准状态。它不预留执行资格。每个任务只有一个固定资源，跨范围申请会显示 `outside task scope`。确需另一资源时另建任务，单独检查和授权。
+
+例如，若希望自动允许 Pika Agent 核对当前系统，可先运行 `pikanix policy list` 查看现有规则。确认希望替换该选择条件后运行以下命令。
+
+```sh
+pikanix policy set nixos.current-system --version 1 --agent pika --decision allow
+pikanix policy list
+```
+
+用 `pikanix policy remove nixos.current-system --version 1 --agent pika` 移除该条规则，剩余匹配规则仍然有效。需要禁止时用 `--decision deny`。需要暂停单个任务时用 `task revoke`。
+
 ## 在启用了模块的隔离系统中操作
 
-用有读取权限的普通用户运行。这里的 `task create` 每次都会创建新任务，已有任务请先用 `task list` 查找原编号。
+下例假定没有匹配的长期规则。先阅读 `policy explain` 的结果，确认需要该能力时再执行 `policy approve`。若已自动允许则跳过批准，若被禁止则停止。用有读取权限的普通用户运行。这里的 `task create` 每次都会创建新任务，已有任务请先用 `task list` 查找原编号。
 
 ```sh
 read_id=$(pikanix task create --goal "核对当前系统" --scope nixos:current-system \
   --constraint "仅本机" --acceptance "路径与当前系统一致")
+pikanix policy explain "$read_id" nixos.current-system --version 1
+pikanix policy approve "$read_id" nixos.current-system --version 1 --handoff 0
 pikanix capability run "$read_id" read nixos.current-system --version 1 --handoff 0
 pikanix artifact show "$read_id" result.read
 pikanix task show "$read_id"
@@ -62,6 +82,8 @@ pikanix task show "$read_id"
 ```sh
 build_id=$(pikanix task create --goal "验证本机 Nix 构建" --scope nix:probe \
   --constraint "固定离线探针" --acceptance "派生和内容均通过核验")
+pikanix policy explain "$build_id" nix.build-probe --version 1
+pikanix policy approve "$build_id" nix.build-probe --version 1 --handoff 0
 pikanix capability run "$build_id" probe nix.build-probe --version 1 --handoff 0
 pikanix capability run "$build_id" probe nix.build-probe --version 1 --handoff 0
 pikanix action show "$build_id" probe
@@ -87,6 +109,8 @@ pikanix artifact show "$build_id" result.probe
 显式交接保留任务和操作编号。不带 `--to` 时由用户手工接管，追加 `--to pika` 时将规划归属设为 Pika Agent。两种操作都不会启动模型或签发授权。假设原探针任务编号为 `$build_id`，操作为 `probe`，当前交接序号为 0，且已确认原执行器无法继续。先运行 `pikanix task handoff "$build_id" --after 0`，使旧实例失去提交资格。若已完成交接，直接使用 `task show` 中的当前序号。序号为 1 时执行以下命令。
 
 ```sh
+pikanix policy explain "$build_id" nix.build-probe --version 1
+pikanix policy approve "$build_id" nix.build-probe --version 1 --handoff 1
 pikanix capability reconcile "$build_id" probe nix.build-probe --version 1 --handoff 1
 pikanix action show "$build_id" probe
 ```
@@ -96,7 +120,7 @@ pikanix action show "$build_id" probe
 - `task revoke TASK --after N` 暂停任务并增加交接序号。`task resume TASK --after N` 需要暂停后的当前序号，恢复时序号再次增加，旧授权不会恢复。不能通过重发旧请求继续工作。
 - `task cancel TASK` 封存任务，保留已记录的结果和未决意图。撤销、超时与取消都会阻止后续派发和迟到的成功写入。已交给 Nix daemon 的作业可能继续，系统不会自动撤回它的效果。
 - 受管结果引用名为 `result.操作编号`，归任务所有者，保留期元数据设为本次核验授权签发后 24 小时。当前不自动清理，也不创建 Store GC root。元数据可见性不改变 Nix Store 本身的访问规则。
-- 协议和策略模式版本均为 1，任务存储支持 v3 的受管记录和 v4 的会话关联。遇到未知字段、版本或相互矛盾的记录会停止处理。备份和独立回退见[升级说明](./task-progress.md)。
+- CLI 与执行器同时升级到协议 2，双方拒绝协议 1，避免旧服务跳过用户确认。系统策略和用户策略各自采用格式 1。任务存储从 v3 支持受管记录，v4 增加会话关联，v5 增加用户规则和任务批准。遇到未知字段、版本或相互矛盾的记录会停止处理。备份和独立回退见[升级说明](./task-progress.md)。
 
 ## 虚拟机验收
 
@@ -121,9 +145,10 @@ nix build .#vm-test --no-link -L
 | 场景 | 验收条件 |
 | --- | --- |
 | 停止执行器 | 手工创建和查询任务仍可用。受管调用失败，任务保持 `Created`，重启服务后可继续。 |
+| 默认询问与长期规则 | 未批准时没有操作意图。批准不能跨任务或交接复用。通用禁止覆盖 Pika 的自动允许，移除禁止后重新按匹配规则决定。Bob 的允许规则不能突破构建名单。 |
 | 两位普通用户 | 两人都能检查当前系统，即使任务编号相同也各自保存状态。Bob 无法读取 Alice 的任务文件、写入她的套接字或通过执行器构建探针。Alice 可构建，产物的来源派生与策略一致。 |
 | 会话与归属 | 仅内置 `pika`。关闭会话后可核验原任务，移交后拒绝旧序号。重启保留会话状态和规划归属，重开会话不改变任务的交接序号。Bob 指定 `pika` 也不能取得构建权限。 |
 | 请求排队 | 确认请求进入套接字队列后等待超过 5 秒。执行器拒绝过期请求，未登记操作。重新提交的新请求可通过。 |
 | Nix daemon 中断 | 原操作进入 `NeedsReview`，重发和手工补写成功回执均失败。产物缺失时只读核对失败，Store 中仍无产物。 |
-| 执行期间撤销 | 在 `nix-store --realise` 已启动时撤销授权。Nix 随后完成构建，旧执行器仍不能写入成功回执或产物引用。 |
+| 执行期间撤销 | 在 `nix-store --realise` 已启动时分别测试暂停任务和把规则改为禁止再恢复允许。Nix 随后完成构建，旧执行器仍不能写入成功回执或产物引用。 |
 | 交接与重启 | 已核验的操作在 daemon 停止时仍可返回 `Recorded`。暂停状态跨重启保留，恢复后旧交接序号失效。新执行者只读核对通过后，原回执仍为 `Unknown`，核验为 `Succeeded`，尝试次数仍为 1。 |

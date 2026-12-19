@@ -68,6 +68,12 @@ in
     pikanix capability list | grep -F 'nixos.current-system'
     id=$(pikanix task create --goal inspect --scope nixos:current-system \
       --constraint local --acceptance checked)
+    pikanix policy explain "$id" nixos.current-system --version 1 | grep -Fx 'User decision: ask'
+    pikanix policy set nixos.current-system --version 1 --decision allow
+    pikanix policy explain "$id" nixos.current-system --version 1 | grep -Fx 'Authorization: blocked'
+    if pikanix policy approve "$id" nixos.current-system --version 1 --handoff 0; then
+      exit 1
+    fi
     if pikanix capability run "$id" read nixos.current-system --version 1 --handoff 0; then
       exit 1
     fi

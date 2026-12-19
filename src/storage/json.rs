@@ -1,10 +1,14 @@
 use super::{
     context::{ContextRecord, Sessions},
+    policy::{AuthorityRecord, PolicyRecord},
     progress::ProgressRecord,
 };
 use crate::{
     application::task::Repository,
     domain::{
+        agent::Agent,
+        capability::Capability,
+        policy::{Decision, Preference},
         session::Session,
         task::{Change, Request, Status, Task, TaskContext},
     },
@@ -26,6 +30,8 @@ use std::{
 const OWNER_VERSION: u32 = 2;
 const MANAGED_VERSION: u32 = 3;
 const CONTEXT_VERSION: u32 = 4;
+const POLICY_VERSION: u32 = 5;
+const V4_BACKUP: &str = "tasks.v4.json.bak";
 const V3_BACKUP: &str = "tasks.v3.json.bak";
 const STATE: &str = "tasks.json";
 const V1_BACKUP: &str = "tasks.v1.json.bak";
@@ -36,6 +42,7 @@ struct Loaded {
     original: Option<Vec<u8>>,
     tasks: Vec<Task>,
     sessions: Vec<Session>,
+    rules: Vec<Preference>,
 }
 
 fn status_name(status: Status) -> &'static str {
@@ -59,6 +66,8 @@ struct Snapshot {
     tasks: Vec<Record>,
     #[serde(skip_serializing_if = "Option::is_none")]
     sessions: Option<Sessions>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    policy: Option<PolicyRecord>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -80,6 +89,8 @@ struct Record {
     paused: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     context: Option<ContextRecord>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    authority: Option<AuthorityRecord>,
 }
 
 impl Record {
@@ -95,7 +106,8 @@ impl Record {
             status: status_name(t.status()).into(),
             progress: Some(ProgressRecord::from(t)),
             paused: (version >= MANAGED_VERSION).then_some(t.paused),
-            context: (version == CONTEXT_VERSION).then(|| t.context.into()),
+            authority: (version == POLICY_VERSION).then(|| AuthorityRecord::encode(t)),
+            context: (version >= CONTEXT_VERSION).then(|| t.context.into()),
             parent: t.parent,
             executor: t.executor.clone(),
             handoff: t.handoff,
@@ -104,7 +116,13 @@ impl Record {
 }
 
 impl Record {
-    fn into_task(self, owner: u32, version: u32, session_count: usize) -> Result<Task> {
+    fn into_task(
+        self,
+        owner: u32,
+        version: u32,
+        session_count: usize,
+        rules: &[Preference],
+    ) -> Result<Task> {
         ensure!(self.owner == owner, "task owner mismatch");
         ensure!(
             self.parent.is_none()
@@ -126,7 +144,7 @@ impl Record {
             },
         )?;
         ensure!(
-            self.context.is_some() == (version == CONTEXT_VERSION),
+            self.context.is_some() == (version >= CONTEXT_VERSION),
             "task context does not match storage version"
         );
         if let Some(context) = self.context {
@@ -137,9 +155,10 @@ impl Record {
         task.executor = self.executor;
         match (version, self.progress) {
             (1, None) => {}
-            (OWNER_VERSION | MANAGED_VERSION | CONTEXT_VERSION, Some(progress)) => {
-                progress.restore(&mut task, &self.status)?
-            }
+            (
+                OWNER_VERSION | MANAGED_VERSION | CONTEXT_VERSION | POLICY_VERSION,
+                Some(progress),
+            ) => progress.restore(&mut task, &self.status)?,
             _ => anyhow::bail!("progress does not match storage version"),
         }
         ensure!(
@@ -150,6 +169,13 @@ impl Record {
             self.status == status_name(task.status()),
             "unsupported task state"
         );
+        ensure!(
+            self.authority.is_some() == (version == POLICY_VERSION),
+            "task authority does not match storage version"
+        );
+        if let Some(record) = self.authority {
+            task.authority = record.decode(&task, rules)?;
+        }
         Ok(task)
     }
 }
@@ -169,13 +195,13 @@ impl Store {
 }
 
 impl crate::application::execution::ExecutionStore for Store {
-    // Used only by the local authority. The directory and task are reloaded
+    // The directory, policy and task are reloaded
     // under the same lock at reservation, submission and receipt commit.
     fn guarded<R>(
         &self,
         identity: (u64, u64),
         id: u64,
-        edit: impl FnOnce(&mut Task) -> Result<R>,
+        edit: impl FnOnce(&mut Task, &[Preference]) -> Result<R>,
     ) -> Result<R> {
         let dir = self.lock()?;
         let meta = dir.metadata()?;
@@ -187,7 +213,7 @@ impl crate::application::execution::ExecutionStore for Store {
             .find(|t| t.id == id)
             .context("task not found")?;
         let original = task.clone();
-        let result = edit(task)?;
+        let result = edit(task, &state.rules)?;
         if task != &original {
             task.validate_history()?;
             self.save(&dir, &state)?;
@@ -196,6 +222,46 @@ impl crate::application::execution::ExecutionStore for Store {
     }
 }
 impl Store {
+    pub(crate) fn rules(&self) -> Result<Vec<Preference>> {
+        Ok(self.load(&self.lock()?)?.rules)
+    }
+
+    pub(crate) fn set_rule(
+        &self,
+        capability: Capability,
+        agent: Option<Agent>,
+        decision: Option<Decision>,
+    ) -> Result<()> {
+        let dir = self.lock()?;
+        let mut state = self.load(&dir)?;
+        let pos = state
+            .rules
+            .iter()
+            .position(|r| r.capability == capability && r.agent == agent);
+        if pos.map(|i| state.rules[i].decision) == decision {
+            return Ok(());
+        }
+        if let Some(i) = pos {
+            state.rules.remove(i);
+        }
+        if let Some(decision) = decision {
+            state.rules.push(Preference {
+                capability,
+                agent,
+                decision,
+            });
+        }
+        for t in &mut state.tasks {
+            if t.closure.is_none()
+                && t.request.scope == capability.resource()
+                && (agent.is_none() || t.context.agent == agent)
+            {
+                t.authority.invalidate()?;
+            }
+        }
+        self.save(&dir, &state)
+    }
+
     pub fn local() -> Result<Self> {
         let root = env::var_os("XDG_STATE_HOME")
             .map(PathBuf::from)
@@ -261,7 +327,8 @@ impl Store {
             ensure!(
                 self.read_private(dir, V1_BACKUP)?.is_none()
                     && self.read_private(dir, V2_BACKUP)?.is_none()
-                    && self.read_private(dir, V3_BACKUP)?.is_none(),
+                    && self.read_private(dir, V3_BACKUP)?.is_none()
+                    && self.read_private(dir, V4_BACKUP)?.is_none(),
                 "{STATE} missing but a backup exists; inspect snapshots before continuing"
             );
             return Ok(Loaded {
@@ -269,13 +336,14 @@ impl Store {
                 original: None,
                 tasks: vec![],
                 sessions: vec![],
+                rules: vec![],
             });
         };
         let data: Snapshot = serde_json::from_slice(&original).context("invalid tasks.json")?;
         ensure!(
             matches!(
                 data.version,
-                1 | OWNER_VERSION | MANAGED_VERSION | CONTEXT_VERSION
+                1 | OWNER_VERSION | MANAGED_VERSION | CONTEXT_VERSION | POLICY_VERSION
             ),
             "unsupported task storage version {}",
             data.version
@@ -288,9 +356,18 @@ impl Store {
             "invalid tasks.json record shape"
         );
         ensure!(
-            data.sessions.is_some() == (data.version == CONTEXT_VERSION),
+            data.sessions.is_some() == (data.version >= CONTEXT_VERSION),
             "sessions do not match storage version"
         );
+        ensure!(
+            data.policy.is_some() == (data.version == POLICY_VERSION),
+            "policy does not match storage version"
+        );
+        let rules = data
+            .policy
+            .map(|p| p.decode(self.owner))
+            .transpose()?
+            .unwrap_or_default();
         let sessions = data
             .sessions
             .map(|s| s.decode(self.owner))
@@ -302,12 +379,13 @@ impl Store {
             .enumerate()
             .map(|(index, r)| {
                 ensure!(r.id == index as u64 + 1, "invalid task ID sequence");
-                r.into_task(self.owner, data.version, sessions.len())
+                r.into_task(self.owner, data.version, sessions.len(), &rules)
             })
             .collect::<Result<Vec<_>>>()?;
         Ok(Loaded {
             version: data.version,
             original: Some(original),
+            rules,
             sessions,
             tasks,
         })
@@ -316,7 +394,13 @@ impl Store {
     fn save(&self, dir: &File, state: &Loaded) -> Result<()> {
         // A matching source-version backup means migration was interrupted.
         // Finish it on the next edit, even if that edit needs no new fields.
-        let version = if state.version == CONTEXT_VERSION
+        let version = if state.version == POLICY_VERSION
+            || !state.rules.is_empty()
+            || state.tasks.iter().any(|t| t.authority.approval.is_some())
+            || (state.version == CONTEXT_VERSION && self.read_private(dir, V4_BACKUP)?.is_some())
+        {
+            POLICY_VERSION
+        } else if state.version >= CONTEXT_VERSION
             || !state.sessions.is_empty()
             || state.tasks.iter().any(|t| t.context.agent.is_some())
             || (state.version == MANAGED_VERSION && self.read_private(dir, V3_BACKUP)?.is_some())
@@ -342,6 +426,7 @@ impl Store {
                 1 => V1_BACKUP,
                 OWNER_VERSION => V2_BACKUP,
                 MANAGED_VERSION => V3_BACKUP,
+                CONTEXT_VERSION => V4_BACKUP,
                 _ => anyhow::bail!("unsupported upgrade"),
             };
             if self.read_private(dir, backup)?.is_none() {
@@ -354,7 +439,9 @@ impl Store {
         }
         let data = Snapshot {
             version,
-            sessions: (version == CONTEXT_VERSION).then(|| Sessions::encode(&state.sessions)),
+            policy: (version == POLICY_VERSION)
+                .then(|| PolicyRecord::encode(self.owner, &state.rules)),
+            sessions: (version >= CONTEXT_VERSION).then(|| Sessions::encode(&state.sessions)),
             tasks: state
                 .tasks
                 .iter()

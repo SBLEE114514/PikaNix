@@ -98,7 +98,7 @@ fn request_binds_store_and_handoff_and_omits_private_task_text() {
     stream.read_to_string(&mut frame).unwrap();
     assert!(!frame.contains("Inspect NixOS") && !frame.contains("Store path checked"));
     let req: serde_json::Value = serde_json::from_str(&frame).unwrap();
-    assert_eq!(req["protocol"], 1);
+    assert_eq!(req["protocol"], 2);
     assert!(req["submitted_ms"].is_u64());
     assert_eq!(req["task"], 1);
     assert_eq!(req["action"], "read");
@@ -107,7 +107,7 @@ fn request_binds_store_and_handoff_and_omits_private_task_text() {
     assert!(req["device"].is_u64());
     // A protocol mismatch cannot manufacture a result.
     stream
-        .write_all(br#"{"protocol":2,"status":"success"}"#)
+        .write_all(br#"{"protocol":1,"task":1,"action":"read","status":"Verified"}"#)
         .unwrap();
     drop(stream);
     let out = child.wait_with_output().unwrap();
@@ -140,7 +140,7 @@ fn a_socket_reply_alone_cannot_prove_execution() {
     let mut request = Vec::new();
     stream.read_to_end(&mut request).unwrap();
     stream
-        .write_all(br#"{"protocol":1,"task":1,"action":"read","status":"Verified"}"#)
+        .write_all(br#"{"protocol":2,"task":1,"action":"read","status":"Verified"}"#)
         .unwrap();
     drop(stream);
     let out = child.wait_with_output().unwrap();

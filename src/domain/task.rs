@@ -2,6 +2,7 @@ use super::{
     action::{Action, Attempt, Intent, Observation, Step},
     agent::Agent,
     artifact::Artifact,
+    policy::Authority,
     text,
 };
 use anyhow::{Context, Result, ensure};
@@ -100,6 +101,7 @@ pub struct TaskContext {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Task {
     pub context: TaskContext,
+    pub authority: Authority,
     pub id: u64,
     pub owner: u32,
     pub request: Request,
@@ -118,6 +120,7 @@ impl Task {
         request.validate()?;
         Ok(Self {
             context: TaskContext::default(),
+            authority: Authority::default(),
             id,
             owner,
             request,
@@ -209,6 +212,7 @@ impl Task {
                 }
                 self.paused = operation == Control::Revoke;
                 self.executor = None;
+                self.authority.approval = None;
                 Ok(())
             }
             Change::Begin(intent) => self.begin(intent),
@@ -326,6 +330,7 @@ impl Task {
             );
         }
         self.executor = None;
+        self.authority.approval = None;
         self.paused = false;
         self.closure = Some(closure);
         Ok(())

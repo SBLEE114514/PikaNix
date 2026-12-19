@@ -139,12 +139,22 @@ pub fn run(args: &ArgMatches, tasks: Tasks<impl Repository>) -> Result<()> {
             }
             writeln!(
                 out,
-                "Acceptance: {}\nParent: {}\nExecutor: {}\nHandoff: {}\nPermissions: none",
+                "Acceptance: {}\nParent: {}\nExecutor: {}\nHandoff: {}",
                 r.acceptance,
                 t.parent.map_or_else(|| "none".into(), |id| id.to_string()),
                 t.executor.as_deref().unwrap_or("none"),
                 t.handoff
             )?;
+            if let Some(a) = &t.authority.approval {
+                writeln!(
+                    out,
+                    "Permissions: approval recorded for {}@{} (check policy explain)",
+                    a.capability.name(),
+                    a.capability.version()
+                )?;
+            } else {
+                writeln!(out, "Permissions: none")?;
+            }
             if !t.actions.is_empty() {
                 for action in &t.actions {
                     writeln!(

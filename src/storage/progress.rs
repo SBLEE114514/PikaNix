@@ -1,4 +1,4 @@
-//! On-disk progress shared by v2 through v4. Attempt numbers are one-based; order is significant.
+//! On-disk progress shared by v2 through v5. Attempt numbers are one-based; order is significant.
 use crate::domain::{
     action::{Action, Attempt, Execution, Intent, Observation, Outcome, Stamp},
     artifact::Artifact,

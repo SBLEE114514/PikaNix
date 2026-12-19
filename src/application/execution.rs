@@ -4,6 +4,7 @@ use crate::domain::{
     action::{Action, Attempt, Execution, Intent, Observation, Outcome, Stamp, Step, managed_id},
     artifact::Artifact,
     capability::Capability,
+    policy::{Approval, Decision, Preference, check_scope, decide},
     task::{Status, Task},
 };
 use anyhow::{Context, Result, ensure};
@@ -58,7 +59,7 @@ pub(crate) trait ExecutionStore {
         &self,
         identity: (u64, u64),
         id: u64,
-        edit: impl FnOnce(&mut Task) -> Result<R>,
+        edit: impl FnOnce(&mut Task, &[Preference]) -> Result<R>,
     ) -> Result<R>;
 }
 
@@ -134,7 +135,7 @@ struct Grant {
 }
 
 impl Grant {
-    fn check(&self, t: &Task, host: &impl Host) -> Result<()> {
+    fn check(&self, t: &Task, rules: &[Preference], host: &impl Host) -> Result<()> {
         ensure!(
             t == &self.reserved
                 && t.executor.as_ref() == Some(&self.stamp.instance)
@@ -144,13 +145,14 @@ impl Grant {
             "task changed or executor fenced"
         );
         ensure!(
-            host.rule(self.rule.capability)? == self.rule,
+            system_rule(host, t.owner, self.rule.capability)? == self.rule,
             "policy changed"
         );
         ensure!(
             host.baseline(&self.rule)? == self.intent.baseline,
             "input baseline changed"
         );
+        authorize(t, rules, self.rule.capability, &self.intent.baseline)?;
         let now = host.now()?;
         ensure!(
             (self.issued..self.stamp.expires).contains(&now) && Instant::now() < self.deadline,
@@ -214,37 +216,87 @@ struct Authorized<'a, S, H> {
 impl<S: ExecutionStore, H: Host> Dispatch for Authorized<'_, S, H> {
     fn submit<T>(&self, step: impl FnOnce() -> Result<T>) -> Result<T> {
         self.store
-            .guarded(self.identity, self.grant.reserved.id, |task| {
-                self.grant.check(task, self.host)?;
+            .guarded(self.identity, self.grant.reserved.id, |task, rules| {
+                self.grant.check(task, rules, self.host)?;
                 step()
             })
     }
 }
 
-fn reserve(t: &mut Task, peer: u32, call: &Call, host: &impl Host) -> Result<Option<Grant>> {
+pub(crate) fn system_rule(host: &impl Host, peer: u32, capability: Capability) -> Result<Rule> {
+    let rule = host.rule(capability)?;
+    ensure!(
+        rule.capability == capability
+            && rule.version == capability.version()
+            && rule.users.contains(&peer)
+            && (1..=120).contains(&rule.ttl),
+        "system policy denies request"
+    );
+    Ok(rule)
+}
+
+#[derive(Debug)]
+pub(crate) struct ApprovalRequired;
+
+impl std::fmt::Display for ApprovalRequired {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("task approval required")
+    }
+}
+impl std::error::Error for ApprovalRequired {}
+
+// Called only through the local owner interface, never via the agent gateway.
+pub(crate) fn approve(
+    t: &mut Task,
+    rules: &[Preference],
+    handoff: u64,
+    cap: Capability,
+    host: &impl Host,
+) -> Result<()> {
+    ensure!(t.handoff == handoff, "stale handoff sequence");
+    check_scope(t, cap)?;
+    ensure!(
+        decide(rules, t, cap) == Decision::Ask,
+        "approval requires an ask decision"
+    );
+    let rule = system_rule(host, t.owner, cap)?;
+    t.authority.approval = Some(Approval {
+        capability: cap,
+        baseline: host.baseline(&rule)?,
+    });
+    Ok(())
+}
+
+pub(crate) fn authorize(
+    t: &Task,
+    rules: &[Preference],
+    cap: Capability,
+    baseline: &str,
+) -> Result<()> {
+    match decide(rules, t, cap) {
+        Decision::Deny => anyhow::bail!("user policy denies request"),
+        Decision::Ask if !t.authority.approved(cap, baseline) => Err(ApprovalRequired.into()),
+        Decision::Ask | Decision::Allow => Ok(()),
+    }
+}
+
+fn reserve(
+    t: &mut Task,
+    rules: &[Preference],
+    peer: u32,
+    call: &Call,
+    host: &impl Host,
+) -> Result<Option<Grant>> {
     call.validate()?;
     call.check_age(boot_ms()?)?;
     ensure!(
         t.owner == peer && t.id == call.task && t.handoff == call.handoff,
         "owner, task or handoff mismatch"
     );
-    ensure!(!t.paused && t.closure.is_none(), "task not active");
-    ensure!(
-        t.request.scope == call.capability.resource(),
-        "task scope mismatch"
-    );
-    let rule = host.rule(call.capability)?;
-    ensure!(
-        rule.capability == call.capability
-            && rule.version == call.version
-            && rule.users.contains(&peer)
-            && (1..=120).contains(&rule.ttl),
-        "policy denies request"
-    );
-    ensure!(
-        t.executor.is_none(),
-        "outstanding operation; inspect before handoff"
-    );
+    check_scope(t, call.capability)?;
+    let rule = system_rule(host, peer, call.capability)?;
+    let baseline = host.baseline(&rule)?;
+    authorize(t, rules, call.capability, &baseline)?;
     let existing = t.actions.iter().find(|a| a.intent.id == call.action);
     if let Some(action) = existing {
         let execution = action
@@ -286,7 +338,7 @@ fn reserve(t: &mut Task, peer: u32, call: &Call, host: &impl Host) -> Result<Opt
         id: call.action.clone(),
         capability: call.capability.name().into(),
         capability_version: call.version.clone(),
-        baseline: host.baseline(&rule)?,
+        baseline,
     };
     if let Some(old) = existing {
         ensure!(
@@ -323,7 +375,10 @@ pub(crate) fn execute(
     call: &Call,
     host: &impl Host,
 ) -> Result<&'static str> {
-    let Some(grant) = store.guarded(identity, call.task, |t| reserve(t, peer, call, host))? else {
+    let Some(grant) = store.guarded(identity, call.task, |t, rules| {
+        reserve(t, rules, peer, call, host)
+    })?
+    else {
         return Ok("Recorded");
     };
     // Intent is durable before submission. The lock excludes control changes
@@ -350,8 +405,8 @@ pub(crate) fn execute(
         grant.deadline,
         &dispatch,
     )?;
-    store.guarded(identity, call.task, |t| {
-        grant.check(t, host)?;
+    store.guarded(identity, call.task, |t, rules| {
+        grant.check(t, rules, host)?;
         grant.record(t, report)
     })?;
     Ok(match call.mode {
