@@ -16,7 +16,24 @@
 </p>
 
 > [!NOTE]
-> **Design stage.** The first prototype will target existing NixOS installations through a module and flake. There is no installable release yet.
+> **Local CLI prototype.** You can record and inspect tasks. Execution, policy enforcement, and NixOS module and flake packaging are planned.
+
+## Try the CLI
+
+With Rust 1.89 or newer and Cargo, run these commands from the project root.
+
+```sh
+cargo build --locked
+id=$(./target/debug/pikanix task create \
+  --goal "Build this project" --scope "./" \
+  --constraint "Keep source code local" --acceptance "Build succeeds")
+./target/debug/pikanix task list
+./target/debug/pikanix task show "$id"
+```
+
+Each invocation reads the same per-user task file at `$XDG_STATE_HOME/pikanix/tasks.json` or `~/.local/state/pikanix/tasks.json` if the variable is unset or relative. Use `--constraint` repeatedly for multiple requirements. Scope and constraints are recorded as text. Creating a task grants no permissions and runs no commands. Keep secrets out of task descriptions and command arguments.
+
+Run `cargo test --workspace --locked` to exercise the CLI in temporary directories.
 
 ## Example
 
@@ -86,7 +103,7 @@ For example, a long-running service can create a bounded task each night. Changi
 The first milestone is one end-to-end workflow on NixOS, with failure cases tested in an isolated environment.
 
 - [x] Project principles, architecture draft, and development guidelines.
-- [ ] Rust domain model, task persistence, and a CLI to inspect tasks.
+- [x] Rust task model, local persistence, and a CLI to create and inspect tasks.
 - [ ] Capability registry and one constrained, verifiable NixOS workflow.
 - [ ] Managed execution, task authorization, and recovery checks.
 - [ ] Replaceable agent and inference integration.
@@ -111,8 +128,8 @@ PikaNix 是一个仅面向 NixOS 的 Agent 原生系统项目，致力于让 AI 
 
 例如，用户要求在临时环境中编译项目，并禁止外传源码。即使中途关闭会话，下一位获授权的执行者也应先检查原构建和回执，避免重复启动作业。
 
-项目现处于架构设计阶段，首版计划以 NixOS Module 和 Flake 交付，先验证一个完整工作流，再逐步增加能力。
+首个 Rust 原型已支持在命令行创建、列出和查看任务。关闭终端后，重新运行 CLI 仍能读取原记录。参见[运行示例](#try-the-cli)。
 
-首个原型计划支持在命令行创建和查看任务，退出后再打开仍能查到原记录。目前尚无可安装版本。
+当前版本仅记录目标、范围、约束和验收条件，不授予权限或执行任务。NixOS Module 和 Flake 仍在规划中。
 
 [阅读中文架构草案](./Agent-native-NixOS-v0.4.md) · [开发与验证指引](./AGENTS.md) · [查看路线图](#roadmap)
