@@ -63,14 +63,43 @@ id=$("$p" task create --goal "构建当前项目" --scope "./" \
 
 用 `task cancel TASK` 取消未结束的任务。取消会阻止新的进度写入，保留已记录的效果与待核实项。用户仍需单独处理外部作业和恢复工作。
 
+## 会话与任务移交
+
+在仓库根目录运行。示例使用新的临时目录，不需要模型、网络或执行器。任务只登记目标和归属。
+
+```sh
+cargo build --locked
+(
+  set -e
+  XDG_STATE_HOME=$(mktemp -d)
+  export XDG_STATE_HOME
+  p=./target/debug/pikanix
+  "$p" agent list
+  "$p" agent show pika
+  sid=$("$p" session create)
+  id=$("$p" task create --agent pika --session "$sid" --goal "查看当前系统" \
+    --scope nixos:current-system --constraint "仅本机" --acceptance "核对运行路径")
+  "$p" session close "$sid"
+  "$p" session show "$sid"
+  "$p" task handoff "$id" --after 0
+  "$p" session reopen "$sid"
+  "$p" task handoff "$id" --to pika --after 1
+  "$p" task show "$id"
+)
+```
+
+- `pika` 是唯一内置的规划身份。省略 `--agent` 的任务由用户手工管理。`Agent` 表示规划归属，`Executor` 表示具体操作的执行实例。当前没有推理后端。
+- `--session` 可独立使用。一个会话可关联多个任务。用 `session list` 查找编号，用 `session show` 查看关联任务。会话只记录所有者、编号和开关状态，不保存对话正文。关闭后不能关联新任务，已有任务仍可独立推进。重复关闭或重开保持原状态。
+- 不带 `--to` 的移交将规划交还用户。再次指定同一 Agent 也会更新序号并冻结旧执行资格。移交不改变会话、任务范围、操作或产物编号。先核对原作业，再按 `task show` 提示[只读核对](./managed-execution.md)。会话和 Agent 标识都不授予权限。
+
 ## 升级、备份和回退
 
 默认文件为 `$XDG_STATE_HOME/pikanix/tasks.json`。环境变量未设置或使用相对路径时，使用 `$HOME/.local/state/pikanix/tasks.json`。目录和文件必须属于当前用户，且不能向组或其他用户开放。目录锁协调多个 CLI 进程。请勿同时用文本编辑器修改状态文件，外部程序可能绕过锁。
 
-1. 只读查询保留 [P0 的 v1](../tests/fixtures/tasks-v1.json) 和 [P1 的 v2](../tests/fixtures/tasks-v2.json) 原文件。新任务和普通手工操作使用 v2。首次交接、撤销或受管操作登记会把整个存储升级到 v3，加入暂停状态、执行实例和核验记录。此后继续使用 v3。程序版本、存储版本和能力版本互相独立。
-2. 升级前核对旧文件，在同一目录按原版本逐字节备份为 `tasks.v1.json.bak` 或 `tasks.v2.json.bak`，再原子替换主文件。从 v1 直接升级到 v3 只产生 v1 备份。升级保留未完成操作，不会派发历史作业。
-3. 中断后只会复用与原文件逐字节相同的备份。如果当前 v2 文件旁已有相同的 v2 备份，下次写入会接续升级到 v3，即使该写入只是创建普通任务。发现待升级的备份冲突、主文件缺失但备份仍在、未知版本或无效历史时停止写入。先保存副本并查明原因。若写入命令未返回结果，先查询任务和操作，再决定是否需要补记。不要直接重发 `task create`。
-4. P0 和 P1 无法读取 v3。回退前停止写入和执行器，完整保留当前记录和所有备份。在独立目录用对应旧版检查备份。以下示例中，`state_dir` 指向原来的 `pikanix` 目录，`p0` 指向 P0 可执行文件。验证 P1 时把两处 `tasks.v1.json.bak` 改成 `tasks.v2.json.bak`，并指定 P1 可执行文件。
+1. 只读查询保留 [v1](../tests/fixtures/tasks-v1.json)、[v2](../tests/fixtures/tasks-v2.json) 和 [v3](../tests/fixtures/tasks-v3.json) 文件。旧任务按手工管理解释，没有会话关联。新建手工任务最低需要 v2，交接、撤销和受管操作最低需要 v3。首次创建会话或指定 Agent 时升级到 v4。此后不会自动降级。
+2. v4 把会话集合（独立格式版本 1）与任务一起原子保存。任务只引用本用户的会话。遇到未知 Agent、无效引用、未知版本或不一致记录会停止写入。升级前请先核对在途作业，同步更新 CLI 和执行器。旧执行器无法提交 v4 记录，丢失回执时先核对，禁止直接重放。
+3. 升级前按原版本逐字节备份为 `tasks.v1.json.bak`、`tasks.v2.json.bak` 或 `tasks.v3.json.bak`。直接从 v1 升到 v4 只产生 v1 备份。升级不派发作业。中断后只复用与原文件完全一致的备份。若当前 v3 旁已有匹配的 v3 备份，下一次普通写入也会完成 v4 升级。v2 旁有匹配的 v2 备份时至少升到 v3。备份冲突或主文件缺失但备份仍在时停止写入。命令中断后先查 `session list` 或 `task list`，不要直接重复创建。
+4. `0.1.0-dev.2` 及更早版本不能读取 v4。回退前停止写入和执行器，完整保留当前记录和所有备份。在独立目录用对应旧版检查备份。以下示例中，`state_dir` 指向原来的 `pikanix` 目录，`p0` 指向 P0 可执行文件。检查 v2 或 v3 时替换两处备份文件名并选用支持该格式的旧程序。
 
 ```sh
 (

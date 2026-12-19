@@ -97,6 +97,22 @@
         machine.fail(user("alice", f"pikanix capability run {task} wrong {probe}"))
         alice(f"task complete {task} --through read --evidence inspected")
 
+    with subtest("only Pika is built in and sessions grant no authority"):
+        assert alice("agent list").split() == ["pika", "Pika", "Agent", "default"]
+        assert "Backend: none" in alice("agent show pika")
+        sid = alice("session create")
+        machine.fail(user("bob", f"pikanix session show {sid}"))
+        linked = alice(create + f"nixos:current-system --agent pika --session {sid}")
+        alice(f"session close {sid}")
+        assert "Verified" in alice(f"capability run {linked} read {inspect}")
+        alice(f"task handoff {linked} --after 0")
+        machine.fail(user("alice", f"pikanix capability run {linked} read {inspect}"))
+        assert "Agent: none" in alice(f"task show {linked}")
+        assert "Recorded" in alice(f"capability run {linked} read nixos.current-system --version 1 --handoff 1")
+        bob_sid = machine.succeed(user("bob", "pikanix session create")).strip()
+        assert bob_sid == sid
+        assert "Tasks: none" in machine.succeed(user("bob", f"pikanix session show {bob_sid}"))
+
     with subtest("a queued request expires before it can reserve a task"):
         queued = alice(create + "nixos:current-system")
         request = f"capability run {queued} read {inspect}"
@@ -131,7 +147,8 @@
         if machine.execute(f"nix-store --check-validity {output}")[0] == 0:
             machine.succeed(f"nix-store --delete {output}")
         machine.fail(f"nix-store --check-validity {output}")
-        bob = machine.succeed(user("bob", "pikanix " + create + "nix:probe")).strip()
+        bob = machine.succeed(user("bob", "pikanix " + create +
+                                   f"nix:probe --agent pika --session {bob_sid}")).strip()
         machine.fail(user("bob", f"pikanix capability run {bob} build {probe}"))
         assert "Status: Created" in machine.succeed(user("bob", f"pikanix task show {bob}"))
         machine.fail(f"nix-store --check-validity {output}")
@@ -181,7 +198,7 @@
 
     with subtest("later evidence cannot turn an unknown receipt into success"):
         # A different task has now produced verifiable evidence.
-        alice(f"task handoff {lost} --after 1")
+        alice(f"task handoff {lost} --after 1 --to pika")
         result = alice(f"{check} --handoff 2")
         assert "Reconciled" in result
         history = alice(f"action show {lost} uncertain")
@@ -194,6 +211,12 @@
         ready()
         assert machine.succeed("cat /proc/sys/kernel/random/boot_id") != boot
         assert "Status: Completed" in alice(f"task show {task}")
+        assert "Agent: pika" in alice(f"task show {lost}")
+        info = alice(f"session show {sid}")
+        assert "Status: Closed" in info and f"Tasks: {linked}" in info
+        alice(f"session reopen {sid}")
+        assert "Handoff: 1" in alice(f"task show {linked}")
+        assert "Attempt 2" not in alice(f"action show {linked} read")
         machine.succeed("systemctl stop nix-daemon.socket nix-daemon.service")
         assert "Recorded" in alice(f"capability run {build} build {probe}")
         machine.succeed("systemctl start nix-daemon.socket")

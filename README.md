@@ -45,9 +45,15 @@ cargo build --locked
 
 Use `task list`, `action show TASK ACTION` and `artifact show TASK ARTIFACT` to inspect progress. For manual actions, only verified non-execution permits a retry. Task and artifact IDs confer no permissions. Keep secrets out of command arguments and evidence.
 
-State lives in `$XDG_STATE_HOME/pikanix/tasks.json` or `~/.local/state/pikanix/tasks.json` when the variable is unset or relative. The first managed action, handoff or revocation upgrades the store to v3. A byte-for-byte backup preserves the previous version. See the [CLI and recovery guide (中文)](./docs/task-progress.md) for upgrade and rollback instructions.
+State lives in `$XDG_STATE_HOME/pikanix/tasks.json` or `~/.local/state/pikanix/tasks.json` when the variable is unset or relative. Managed operations use v3 or newer. Creating a session or assigning an agent upgrades the store to v4. A byte-for-byte backup preserves the previous version. See the [CLI and recovery guide (中文)](./docs/task-progress.md) for upgrade and rollback instructions.
 
 Run `cargo test --workspace --locked` to exercise the CLI in temporary directories.
+
+## Agents and sessions
+
+Pika Agent (`pika`) is the only built-in planning identity. Run `pikanix agent list` or `pikanix agent show pika` without a model or service. This preview records assignments and handoffs. It does not run inference, download a model or start a background agent.
+
+Use `pikanix session create` to get a session ID and add `--session ID --agent pika` to `task create`. Both flags are optional. Closing a session keeps its tasks accessible. A handoff changes the planner and fences the old executor without issuing new permissions. See the [session walkthrough (中文)](./docs/task-progress.md).
 
 ## NixOS prototype
 
@@ -86,6 +92,7 @@ PikaNix builds on NixOS modules, reproducible builds, and system generations. A 
 
 | Principle | Design intent |
 | --- | --- |
+| **Simplicity** | Reuse NixOS mechanisms and add interfaces where a real replacement or test needs them. |
 | **Evolvability** | Replace components, evolve interfaces, and migrate persisted state without discarding users' work. |
 | **NixOS-native** | Use NixOS concepts directly, including modules, store paths, derivations, flakes, and generations. |
 | **Deterministic capabilities** | Prefer structured and verifiable operations. Allow reusable user-owned workflows and a constrained shell. |
@@ -136,7 +143,9 @@ The first milestone is one end-to-end workflow on NixOS, with failure cases test
 - [x] Per-user executor, task authorization, revocation and read-only reconciliation.
 - [x] NixOS module and flake packaging for x86_64-linux.
 - [x] Boot the NixOS VM and verify user services, cross-user isolation and reboot recovery.
-- [ ] Replaceable agent and inference integration.
+- [x] Pika Agent identity, local sessions and explicit task handoff.
+- [ ] User rules and task-scoped approvals.
+- [ ] Agent runtime, inference backends, third-party integration and reusable workflows.
 
 Later work can extend the set of capabilities, user-owned memory, service automation, and desktop integration. The roadmap may change as the prototype validates the design.
 
@@ -162,6 +171,8 @@ PikaNix 是一个仅面向 NixOS 的 Agent 原生系统项目，致力于让 AI 
 例如，用户要求在临时环境中编译项目，并禁止外传源码。即使中途关闭会话，下一位获授权的执行者也应先检查原构建和回执，避免重复启动作业。
 
 Rust CLI 已支持记录操作意图、每次尝试的回执和核验结果、产物来源，以及任务验收与取消。重新打开终端后，可以按原编号核对进度。参见[运行示例](#try-the-cli)和[任务进度与恢复指南](./docs/task-progress.md)。
+
+系统只内置 Pika Agent（`pika`）。当前版本支持记录任务归属、会话和显式移交，尚未接入模型推理。关闭会话不会取消任务。
 
 手工记录仍可独立使用。启用 NixOS 模块并配置用户权限后，本地执行器可核对当前系统路径、构建和核验固定探针。执行器不接收任意项目或命令。已在 x86_64-linux 的 NixOS 虚拟机中验证用户服务、跨用户隔离、构建期间撤销授权和重启恢复。参见[受管执行与恢复](./docs/managed-execution.md)。
 
