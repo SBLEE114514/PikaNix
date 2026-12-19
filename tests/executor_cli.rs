@@ -1,0 +1,148 @@
+mod common;
+
+use common::State;
+use std::{
+    fs,
+    io::{Read, Write},
+    os::unix::{
+        fs::PermissionsExt,
+        net::{UnixListener, UnixStream},
+    },
+    time::Duration,
+};
+
+const RUN: &[&str] = &[
+    "capability",
+    "run",
+    "1",
+    "read",
+    "nixos.current-system",
+    "--version",
+    "1",
+    "--handoff",
+    "0",
+];
+
+fn accept(listener: &UnixListener) -> UnixStream {
+    listener.set_nonblocking(true).unwrap();
+    let (stream, _) = (0..300)
+        .find_map(|_| {
+            if let Ok(client) = listener.accept() {
+                return Some(client);
+            }
+            std::thread::sleep(Duration::from_millis(10));
+            None
+        })
+        .expect("no executor request");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    stream
+}
+
+fn local() -> State {
+    let s = State::new();
+    fs::set_permissions(&s.0, fs::Permissions::from_mode(0o700)).unwrap();
+    s.ok(&[
+        "task",
+        "create",
+        "--scope",
+        "nixos:current-system",
+        "--goal",
+        "Inspect NixOS",
+        "--constraint",
+        "local-only",
+        "--acceptance",
+        "Store path checked",
+    ]);
+    s
+}
+
+#[test]
+fn local_client_has_no_fallback_when_the_executor_is_missing() {
+    let s = local();
+    s.ok(common::CREATE);
+    s.fails(&[
+        "capability",
+        "run",
+        "1",
+        "read",
+        "shell",
+        "--version",
+        "1",
+        "--handoff",
+        "0",
+    ]);
+    let before = fs::read(s.file()).unwrap();
+    let out = s.cli(RUN).output().unwrap();
+    assert!(
+        !out.status.success()
+            && String::from_utf8_lossy(&out.stderr).contains("executor unavailable"),
+        "{out:?}"
+    );
+    assert_eq!(fs::read(s.file()).unwrap(), before);
+}
+
+#[test]
+fn request_binds_store_and_handoff_and_omits_private_task_text() {
+    let s = local();
+    let listener = UnixListener::bind(s.0.join("pikanix-executor.sock")).unwrap();
+    let child = s
+        .cli(RUN)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stream = accept(&listener);
+    let mut frame = String::new();
+    stream.read_to_string(&mut frame).unwrap();
+    assert!(!frame.contains("Inspect NixOS") && !frame.contains("Store path checked"));
+    let req: serde_json::Value = serde_json::from_str(&frame).unwrap();
+    assert_eq!(req["protocol"], 1);
+    assert_eq!(req["task"], 1);
+    assert_eq!(req["action"], "read");
+    assert_eq!(req["handoff"], 0);
+    assert!(req["inode"].is_u64());
+    assert!(req["device"].is_u64());
+    // A protocol mismatch cannot manufacture a result.
+    stream
+        .write_all(br#"{"protocol":2,"status":"success"}"#)
+        .unwrap();
+    drop(stream);
+    let out = child.wait_with_output().unwrap();
+    assert!(!out.status.success());
+    assert!(s.ok(&["task", "show", "1"]).contains("Status: Created"));
+}
+
+#[test]
+fn executor_rejects_client_policy_overrides_and_invalid_runtime_directories() {
+    let s = local();
+    let help = s.ok(&["executor", "serve", "--help"]);
+    assert!(help.contains("policy"));
+    s.fails(&["executor", "serve", "--policy", "/tmp/untrusted"]);
+    fs::set_permissions(&s.0, fs::Permissions::from_mode(0o755)).unwrap();
+    s.fails(&["executor", "serve"]);
+    s.fails(RUN);
+}
+
+#[test]
+fn a_socket_reply_alone_cannot_prove_execution() {
+    let s = local();
+    let listener = UnixListener::bind(s.0.join("pikanix-executor.sock")).unwrap();
+    let child = s
+        .cli(RUN)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stream = accept(&listener);
+    let mut request = Vec::new();
+    stream.read_to_end(&mut request).unwrap();
+    stream
+        .write_all(br#"{"protocol":1,"task":1,"action":"read","status":"Verified"}"#)
+        .unwrap();
+    drop(stream);
+    let out = child.wait_with_output().unwrap();
+    assert!(!out.status.success(), "{out:?}");
+    assert!(s.ok(&["task", "show", "1"]).contains("Status: Created"));
+}

@@ -1,0 +1,112 @@
+# NixOS 受管执行与恢复
+
+本版提供两个固定操作，供本机普通用户验证授权、执行和接续。无需模型或 AI 服务。手工任务仍可单独使用，详见[任务进度与恢复](./task-progress.md)。
+
+| 能力 | 版本 | 创建任务时的 `--scope` | 操作与核验 |
+| --- | --- | --- | --- |
+| `nixos.current-system` | 1 | `nixos:current-system` | 读取并复核 `/run/current-system` 所指的 NixOS Store 路径。只反映当前系统，不能据此推断配置源、下次启动目标或服务健康。 |
+| `nix.build-probe` | 1 | `nix:probe` | 通过本机 Nix daemon 实现模块固定的[探针派生](../nix/probe.nix)，核对派生的输出、Store 有效性、产物对应的派生及文件的完整内容。若已有有效产物，Nix 可直接复用。 |
+
+探针只用 Nix 沙箱内的 `/bin/sh` 和内置 `printf` 写入一行固定文本，不需要输入派生或下载。执行器不接收源代码、路径参数、Flake URL、命令或环境变量设置。它不会构建任意项目、激活系统、切换启动项、回滚或外传任务数据。
+
+## 构建与检查
+
+在本分支的仓库根目录运行。当前 Flake 目标为 `x86_64-linux`，需要启用 Nix 的 `nix-command` 和 `flakes`。首次获取锁定的输入、依赖和测试系统可能需要网络。
+
+```sh
+nix build .#default --no-link
+nix run .# -- capability list
+nix flake check
+```
+
+`nix flake check` 构建 Rust 包并运行测试，还会检查 CLI、模块配置和固定探针。它不启动虚拟机，也不会把模块激活到当前主机。仅查看注册表不需要执行器。
+
+## 模块配置
+
+[模块](../nix/module.nix)默认关闭。以下为测试用 NixOS 配置片段，假定上层 Flake 已把本仓库作为 `pikanix` 输入，并把 `inputs` 传入模块参数。示例中的两个数字是虚拟机用户的 UID。实际配置应核对本地账号，尤其要避免将旧 UID 的许可留给未来复用该 UID 的账号。
+
+```nix
+{ inputs, ... }:
+{
+  imports = [ inputs.pikanix.nixosModules.default ];
+  services.pikanix = {
+    enable = true;
+    readers = [ 1000 1001 ];
+    builders = [ 1000 ];
+    ttlSeconds = 60;
+  };
+}
+```
+
+- `readers` 和 `builders` 分别控制这两个操作。默认都为空，启用模块只安装 CLI 和拒绝全部调用的策略。指定用户后，其用户级 systemd 管理器会按条件启动 `pikanix-executor.service`。服务不以 root 身份运行，模块不增加 Nix 可信用户和 sudo 规则。
+- 配置构建用户时需要本机 Nix、严格沙箱、禁用沙箱回退和分布式构建。请保留默认的沙箱 shell。执行器信任管理员维护的 NixOS 配置、Store 和 daemon。模块会检查声明式选项，无法证明管理员未通过其他方式改变运行中的 daemon。
+- `ttlSeconds` 为 1 至 120 秒，默认 60 秒。授权只涵盖当前调用。用户身份由本机 Unix 套接字的对端凭据确定，任务编号、操作编号、产物引用和历史执行实例均不授予权限。
+- 服务只接受同一 UID、同一状态目录的调用。CLI 和服务应使用相同的 `XDG_RUNTIME_DIR` 与状态目录。目录必须由当前用户私有。排查连接问题可运行 `systemctl --user status pikanix-executor.service`。连接失败时 CLI 不会自行执行操作。
+- 用户可修改自己的状态文件。这里的执行器与 CLI 共享同一 UID 的信任边界，历史记录没有防篡改保证。不要把不可信 Agent 置于同一账号后依赖这些记录隔离它。当前版本没有远程 Agent 入口、通用 Shell 或特权执行接口。
+
+## 在启用了模块的隔离系统中操作
+
+用有读取权限的普通用户运行。这里的 `task create` 每次都会创建新任务，已有任务请先用 `task list` 查找原编号。
+
+```sh
+read_id=$(pikanix task create --goal "核对当前系统" --scope nixos:current-system \
+  --constraint "仅本机" --acceptance "路径与当前系统一致")
+pikanix capability run "$read_id" read nixos.current-system --version 1 --handoff 0
+pikanix artifact show "$read_id" result.read
+pikanix task show "$read_id"
+```
+
+有构建权限的普通用户可在同一终端继续。示例重复提交相同操作，第二次应显示 `Recorded`。
+
+```sh
+build_id=$(pikanix task create --goal "验证本机 Nix 构建" --scope nix:probe \
+  --constraint "固定离线探针" --acceptance "派生和内容均通过核验")
+pikanix capability run "$build_id" probe nix.build-probe --version 1 --handoff 0
+pikanix capability run "$build_id" probe nix.build-probe --version 1 --handoff 0
+pikanix action show "$build_id" probe
+pikanix artifact show "$build_id" result.probe
+```
+
+核对结果满足验收条件后，可用 `pikanix task complete "$build_id" --through probe --evidence checked` 结束任务。任务目标、自然语言约束和验收条件供人核对，执行器不会把自由文本解析为额外权限或自动验收规则。
+
+## 授权与恢复
+
+操作编号在同一任务中保持稳定，受管操作编号限 1 至 64 个 ASCII 字符，首字符为字母或数字，后续还可用点、连字符和下划线。执行器先将操作意图落盘，再按当前用户、任务、操作、版本、资源、执行实例、交接序号、输入基线、时限和策略核对资格。等待 Nix 时释放任务锁。每次启动子进程和提交结果前都重新核对资格。
+
+| 看到的结果 | 含义与下一步 |
+| --- | --- |
+| `Verified` | 执行器已记录回执和核验结果。用 `action show` 查看来源和实例。 |
+| `Recorded` | 同一逻辑操作已有核验记录。返回历史结果，没有重新执行或重新检查系统现状。确实需要新检查时使用新的操作编号。 |
+| `NeedsReview` | 可能仍在执行，也可能回执已丢失。先查服务状态和原作业，不要换编号重发。 |
+| `Reconciled` | 交接后只读核对通过。原回执保持 `Unknown`，核验结果为 `Succeeded`，仍是第一次尝试。 |
+| 请求被拒或连接中断 | 先用 `task show` 和 `action show` 查持久记录。没有操作意图时检查策略、资源、任务状态和交接序号。已有意图时按下述流程核对。 |
+
+显式交接保留任务和操作编号。假设原探针任务编号为 `$build_id`，操作为 `probe`，当前交接序号为 0，且已确认原执行器无法继续。先运行 `pikanix task handoff "$build_id" --after 0`，使旧实例失去提交资格。若已完成交接，直接使用 `task show` 中的当前序号。序号为 1 时执行以下命令。
+
+```sh
+pikanix capability reconcile "$build_id" probe nix.build-probe --version 1 --handoff 1
+pikanix action show "$build_id" probe
+```
+
+核对需要重新授权，过程中不会调用 `nix-store --realise`。如果基线已变、产物缺失或 Store 无法证明来源，保留待核实状态。失败后如仍有执行实例，先检查它，再决定是否继续交接。单独的文件、手工回执或旧授权均不能证明受管操作成功。
+
+- `task revoke TASK --after N` 暂停任务并增加交接序号。`task resume TASK --after N` 需要暂停后的当前序号，恢复时序号再次增加，旧授权不会恢复。不能通过重发旧请求继续工作。
+- `task cancel TASK` 封存任务，保留已记录的结果和未决意图。撤销、超时与取消都会阻止后续派发和迟到的成功写入。已交给 Nix daemon 的作业可能继续，系统不会自动撤回它的效果。
+- 受管结果引用名为 `result.操作编号`，归任务所有者，保留期元数据设为本次核验授权签发后 24 小时。当前不自动清理，也不创建 Store GC root。元数据可见性不改变 Nix Store 本身的访问规则。
+- 协议和策略模式版本均为 1，任务存储升级到 v3 后保留历史记录。遇到未知字段、版本或相互矛盾的记录会停止处理。备份和独立回退见[升级说明](./task-progress.md)。
+
+## 虚拟机验收
+
+下列命令构建 [NixOS 测试](../nix/vm-test.nix)所用的系统与驱动，检查 Python 脚本，不启动虚拟机。
+
+```sh
+nix build .#vm-test.driver --no-link
+```
+
+实际验收另行运行。需要能执行 NixOS VM 测试的 x86_64-linux 构建机。
+
+```sh
+nix build .#vm-test --no-link -L
+```
+
+验收应观察两个真实用户服务的启动与权限差异、固定探针构建、daemon 中断后的只读核对、重启前后启动编号变化、任务持久化、重复操作去重以及撤销后拒绝迟到请求。测试只对来宾系统操作。构建驱动或求值成功均不能替代这一步。

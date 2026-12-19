@@ -9,6 +9,7 @@
 
 <p align="center">
   <a href="#try-the-cli">Try the CLI</a> ·
+  <a href="#nixos-prototype">NixOS prototype</a> ·
   <a href="#example">Example</a> ·
   <a href="#design">Design</a> ·
   <a href="#roadmap">Roadmap</a> ·
@@ -17,7 +18,7 @@
 </p>
 
 > [!NOTE]
-> **Local CLI prototype.** Track tasks, attempts, receipts, verification and artifact references across restarts. The records come from the local user. Managed execution, policy enforcement and NixOS packaging are planned.
+> **Development preview.** The CLI records work across restarts. An opt-in NixOS module adds two managed operations for ordinary users. Guest boot and recovery tests are pending.
 
 ## Try the CLI
 
@@ -42,11 +43,24 @@ cargo build --locked
 )
 ```
 
-Use `task list`, `action show TASK ACTION` and `artifact show TASK ARTIFACT` to inspect progress. If a receipt is missing, check the original job. Only verified non-execution permits a retry. Task and artifact IDs confer no permissions. Keep secrets out of command arguments and evidence.
+Use `task list`, `action show TASK ACTION` and `artifact show TASK ARTIFACT` to inspect progress. For manual actions, only verified non-execution permits a retry. Task and artifact IDs confer no permissions. Keep secrets out of command arguments and evidence.
 
-State lives in `$XDG_STATE_HOME/pikanix/tasks.json` or `~/.local/state/pikanix/tasks.json` when the variable is unset or relative. **Upgrading from P0** automatically saves `tasks.v1.json.bak` before the first successful write to a v1 store. See the [CLI and recovery guide (中文)](./docs/task-progress.md) for failure cases and rollback.
+State lives in `$XDG_STATE_HOME/pikanix/tasks.json` or `~/.local/state/pikanix/tasks.json` when the variable is unset or relative. The first managed action, handoff or revocation upgrades the store to v3. A byte-for-byte backup preserves the previous version. See the [CLI and recovery guide (中文)](./docs/task-progress.md) for upgrade and rollback instructions.
 
 Run `cargo test --workspace --locked` to exercise the CLI in temporary directories.
+
+## NixOS prototype
+
+From this checkout on `x86_64-linux` with flakes enabled, run `nix run .# -- capability list` to inspect the registry. Discovery works without the executor. Run `nix flake check` for the package, CLI, module and fixed probe checks. These commands leave the running system configuration unchanged.
+
+| Capability | Exact task scope | What the executor checks |
+| --- | --- | --- |
+| `nixos.current-system` v1 | `nixos:current-system` | The store path of the running NixOS generation. |
+| `nix.build-probe` v1 | `nix:probe` | A fixed local derivation, its registered output, deriver and exact contents. |
+
+The [NixOS module](./nix/module.nix) is disabled by default. An administrator selects local user IDs separately for each operation. The per-user executor checks the task, caller, scope, handoff, deadline and installed policy before dispatch and commit. It accepts no caller-supplied commands, projects or flake URLs. Processes sharing a UID are in the same trust domain.
+
+When a receipt is missing, inspect the original operation and follow `task show`. The executor can recheck existing state after a handoff without resubmitting a build. See the [managed execution guide (中文)](./docs/managed-execution.md) for examples and the separate [VM test](./nix/vm-test.nix).
 
 ## Example
 
@@ -54,7 +68,7 @@ Imagine asking an agent to build a project under two constraints.
 
 > Install a compiler for this project, build the project, and keep my system configuration unchanged. Do not send my source code to a remote service.
 
-Here’s how PikaNix would handle that request.
+This example describes a future project build. The current build probe uses only a fixed test recipe.
 
 1. The agent creates a task with the requested outcome and constraints.
 2. A trusted capability prepares a temporary Nix environment with the requested toolchain.
@@ -118,16 +132,18 @@ The first milestone is one end-to-end workflow on NixOS, with failure cases test
 - [x] Project principles, architecture draft, and development guidelines.
 - [x] Rust task model, local persistence, and a CLI to create and inspect tasks.
 - [x] Local action history, owner-reported receipts and checks, artifact metadata, task acceptance and cancellation.
-- [ ] Capability registry and one constrained, verifiable NixOS workflow.
-- [ ] Managed execution, task authorization, and recovery checks.
+- [x] Versioned registry, running-system inspection and a fixed Nix build probe.
+- [x] Per-user executor, task authorization, revocation and read-only reconciliation.
+- [x] NixOS module and flake packaging for x86_64-linux.
+- [ ] Boot the NixOS VM and verify user services, cross-user isolation and reboot recovery.
 - [ ] Replaceable agent and inference integration.
-- [ ] NixOS module and flake packaging, with a reproducible VM demonstration.
 
 Later work can extend the set of capabilities, user-owned memory, service automation, and desktop integration. The roadmap may change as the prototype validates the design.
 
 ## Documentation
 
 - [Task progress and recovery](./docs/task-progress.md) — CLI walkthrough, retry rules and storage migration (Chinese).
+- [Managed execution](./docs/managed-execution.md) — NixOS policy, local capabilities, handoff, recovery and VM checks (Chinese).
 - [Architecture v0.4](./Agent-native-NixOS-v0.4.md) — the complete design and proposed acceptance tests (Chinese).
 - [AGENTS.md](./AGENTS.md) — engineering constraints and verification guidelines for Codex and contributors (Chinese).
 
@@ -147,7 +163,7 @@ PikaNix 是一个仅面向 NixOS 的 Agent 原生系统项目，致力于让 AI 
 
 Rust CLI 已支持记录操作意图、每次尝试的回执和核验结果、产物来源，以及任务验收与取消。重新打开终端后，可以按原编号核对进度。参见[运行示例](#try-the-cli)和[任务进度与恢复指南](./docs/task-progress.md)。
 
-当前版本由本地用户填写回执和核验依据，不授予权限、不执行任务，也不读取产物内容。NixOS Module 和 Flake 仍在规划中。
+手工记录仍可独立使用。启用 NixOS 模块并配置用户权限后，本地执行器可核对当前系统路径、构建和核验固定探针。执行器不接收任意项目或命令。现有 Flake 支持 x86_64-linux，虚拟机启动、跨用户隔离及重启恢复尚待虚拟机验收。参见[受管执行与恢复](./docs/managed-execution.md)。
 
 项目采用双许可证，可任选 [MIT](./LICENSE-MIT) 或 [Apache-2.0](./LICENSE-APACHE)。
 

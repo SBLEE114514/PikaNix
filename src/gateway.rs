@@ -1,0 +1,249 @@
+//! The wire request carries no paths, program text, credentials or approval.
+use crate::{
+    application::execution::{self, Call, ExecutionStore, Host, Mode},
+    domain::{action::Step, capability::Capability},
+    storage::json::Store,
+};
+use anyhow::{Context, Result, ensure};
+use rustix::{net::sockopt::socket_peercred, process::geteuid};
+use serde::{Deserialize, Serialize};
+use std::os::unix::{
+    fs::{FileTypeExt, OpenOptionsExt, PermissionsExt},
+    net::UnixListener,
+};
+use std::{
+    env, fs,
+    io::{Read, Write},
+    net::Shutdown,
+    os::unix::{fs::MetadataExt, net::UnixStream},
+    path::PathBuf,
+    time::{Duration, Instant},
+};
+
+const PROTOCOL: u32 = 1;
+const MAX_FRAME: usize = 4096;
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Request {
+    protocol: u32,
+    device: u64,
+    inode: u64,
+    task: u64,
+    action: String,
+    capability: String,
+    version: String,
+    handoff: u64,
+    mode: String,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Reply {
+    protocol: u32,
+    task: u64,
+    action: String,
+    status: String,
+}
+
+fn socket() -> Result<PathBuf> {
+    let dir = PathBuf::from(
+        env::var_os("XDG_RUNTIME_DIR").context("executor unavailable: missing XDG_RUNTIME_DIR")?,
+    );
+    let meta = fs::symlink_metadata(&dir)?;
+    ensure!(
+        dir.is_absolute()
+            && meta.is_dir()
+            && meta.uid() == geteuid().as_raw()
+            && meta.mode() & 0o077 == 0,
+        "executor requires a private XDG_RUNTIME_DIR owned by the current user"
+    );
+    Ok(dir.join("pikanix-executor.sock"))
+}
+
+fn read_frame(mut stream: &UnixStream, budget: Duration) -> Result<Vec<u8>> {
+    let deadline = Instant::now() + budget;
+    let mut buf = vec![0; MAX_FRAME + 1];
+    let mut used = 0;
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        ensure!(!remaining.is_zero(), "executor frame deadline exceeded");
+        stream.set_read_timeout(Some(remaining))?;
+        let count = stream.read(&mut buf[used..])?;
+        if count == 0 {
+            ensure!(buf[0] == b'{', "invalid executor frame");
+            buf.truncate(used);
+            return Ok(buf);
+        }
+        used += count;
+        ensure!(used <= MAX_FRAME, "oversized executor frame");
+    }
+}
+
+pub fn submit(store: &Store, call: &Call) -> Result<String> {
+    call.validate()?;
+    let (device, inode) = store.identity()?;
+    let mut stream =
+        UnixStream::connect(socket()?).context("executor unavailable; no local fallback")?;
+    ensure!(
+        socket_peercred(&stream)?.uid == geteuid(),
+        "executor owner mismatch"
+    );
+    stream.set_write_timeout(Some(Duration::from_secs(3)))?;
+    let request = Request {
+        protocol: PROTOCOL,
+        device,
+        inode,
+        task: call.task,
+        action: call.action.clone(),
+        capability: call.capability.name().into(),
+        version: call.version.clone(),
+        handoff: call.handoff,
+        mode: match call.mode {
+            Mode::Run => "run",
+            Mode::Reconcile => "reconcile",
+        }
+        .into(),
+    };
+    stream.write_all(&serde_json::to_vec(&request)?)?;
+    stream.shutdown(Shutdown::Write)?;
+    let response = read_frame(&stream, Duration::from_secs(135))
+        .context("lost executor reply; inspect the original action before retrying")?;
+    let reply: Reply = serde_json::from_slice(&response).context("invalid executor reply")?;
+    ensure!(
+        reply.protocol == PROTOCOL && reply.task == call.task && reply.action == call.action,
+        "executor reply mismatch"
+    );
+    ensure!(
+        matches!(
+            (call.mode, reply.status.as_str()),
+            (Mode::Run, "Verified") | (Mode::Reconcile, "Reconciled") | (_, "Recorded")
+        ),
+        "executor declined or outcome uncertain; check task show and executor policy"
+    );
+    store.guarded((device, inode), call.task, |task| {
+        let action = task.action(&call.action)?;
+        ensure!(
+            action.execution.is_some()
+                && action.latest() == Step::Verified
+                && action.intent.capability == call.capability.name()
+                && action.intent.capability_version == call.version
+                && task.handoff == call.handoff,
+            "executor reply does not match durable action"
+        );
+        Ok(())
+    })?;
+    Ok(reply.status)
+}
+
+fn decode(frame: &[u8]) -> Result<((u64, u64), Call)> {
+    let r: Request = serde_json::from_slice(frame)?;
+    ensure!(r.protocol == PROTOCOL, "unsupported executor protocol");
+    let call = Call {
+        task: r.task,
+        action: r.action,
+        capability: Capability::lookup(&r.capability)?,
+        version: r.version,
+        handoff: r.handoff,
+        mode: match r.mode.as_str() {
+            "run" => Mode::Run,
+            "reconcile" => Mode::Reconcile,
+            _ => anyhow::bail!("unknown mode"),
+        },
+    };
+    call.validate()?;
+    Ok(((r.device, r.inode), call))
+}
+
+fn handle(mut stream: UnixStream, store: &Store, host: &impl Host) -> Result<()> {
+    let peer = socket_peercred(&stream)?.uid;
+    ensure!(peer == geteuid(), "different user");
+    stream.set_write_timeout(Some(Duration::from_secs(3)))?;
+    let (identity, call) = decode(&read_frame(&stream, Duration::from_secs(3))?)?;
+    let status =
+        execution::execute(store, identity, peer.as_raw(), &call, host).unwrap_or("Denied");
+    let reply = Reply {
+        protocol: PROTOCOL,
+        task: call.task,
+        action: call.action,
+        status: status.into(),
+    };
+    stream.write_all(&serde_json::to_vec(&reply)?)?;
+    Ok(())
+}
+
+/// One foreground, unprivileged executor per user. Control commands use the
+/// independent state lock so they do not queue behind a long-running job.
+pub fn serve(store: &Store, host: &impl Host) -> Result<()> {
+    ensure!(!geteuid().is_root(), "refusing to run the executor as root");
+    let path = socket()?;
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path.with_extension("lock"))?;
+    ensure!(lock.metadata()?.is_file(), "invalid executor lock");
+    lock.try_lock().context("another executor is active")?;
+    if let Ok(meta) = fs::symlink_metadata(&path) {
+        ensure!(
+            meta.file_type().is_socket() && meta.uid() == geteuid().as_raw(),
+            "invalid executor socket"
+        );
+        fs::remove_file(&path)?;
+    }
+    let listener = UnixListener::bind(&path)?;
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+    for stream in listener.incoming() {
+        // Never copy client text, policy data or raw command errors into logs.
+        let _ = handle(stream?, store, host);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn frames_are_bounded_even_when_a_peer_does_not_close() {
+        let (mut sender, receiver) = UnixStream::pair().unwrap();
+        sender.write_all(b"{}").unwrap();
+        assert!(read_frame(&receiver, Duration::ZERO).is_err());
+        sender.write_all(&[b'a'; MAX_FRAME]).unwrap();
+        assert!(read_frame(&receiver, Duration::from_secs(1)).is_err());
+
+        let (mut sender, receiver) = UnixStream::pair().unwrap();
+        sender.write_all(b"{}").unwrap();
+        sender.shutdown(Shutdown::Write).unwrap();
+        assert_eq!(
+            read_frame(&receiver, Duration::from_secs(1)).unwrap(),
+            b"{}"
+        );
+    }
+
+    #[test]
+    fn request_cannot_self_authorize_or_supply_identity_or_programs() {
+        let valid=br#"{"protocol":1,"device":1,"inode":1,"task":1,"action":"read","capability":"nixos.current-system","version":"1","handoff":0,"mode":"run"}"#;
+        assert!(decode(valid).is_ok());
+        let json = String::from_utf8_lossy(valid);
+        for key in [
+            "approved", "uid", "executor", "shell", "path", "policy", "url", "send", "evidence",
+        ] {
+            let extra = format!(r#"{{"{key}":true,{}"#, &json[1..]);
+            assert!(decode(extra.as_bytes()).is_err(), "{key}");
+        }
+        for (before, after) in [
+            ("protocol\":1", "protocol\":2"),
+            ("current-system", "switch"),
+            ("\"run\"", "\"export\""),
+            ("\"read\"", "\"../file\""),
+            ("\"1\"", "\"9\""),
+        ] {
+            assert!(
+                decode(json.replace(before, after).as_bytes()).is_err(),
+                "{after}"
+            );
+        }
+    }
+}

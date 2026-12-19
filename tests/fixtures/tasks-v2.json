@@ -1,0 +1,38 @@
+{
+  "version": 2,
+  "tasks": [
+    {
+      "id": 1,
+      "owner": 1000,
+      "goal": "Inspect NixOS",
+      "scope": "nixos:current-system",
+      "constraints": [
+        "local"
+      ],
+      "acceptance": "checked",
+      "status": "InProgress",
+      "parent": null,
+      "executor": null,
+      "handoff": 0,
+      "progress": {
+        "actions": [
+          {
+            "id": "before",
+            "capability": "owner.inspect",
+            "capability_version": "1",
+            "baseline": "old",
+            "attempts": [
+              {
+                "number": 1,
+                "receipt": null,
+                "verification": null
+              }
+            ]
+          }
+        ],
+        "artifacts": [],
+        "completion_evidence": null
+      }
+    }
+  ]
+}

@@ -35,6 +35,7 @@ impl State {
     pub fn cli(&self, args: &[&str]) -> Command {
         let mut c = Command::new(env!("CARGO_BIN_EXE_pikanix"));
         c.env("XDG_STATE_HOME", &self.0)
+            .env("XDG_RUNTIME_DIR", &self.0)
             .env_remove("HOME")
             .args(args);
         c

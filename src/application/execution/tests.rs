@@ -1,0 +1,377 @@
+use super::*;
+use crate::{
+    application::task::Repository,
+    domain::{
+        action::{Observation, Outcome},
+        task::{Change, Control, Request, Status},
+    },
+    storage::json::Store,
+};
+use std::{cell::Cell, fs};
+
+struct Fixture {
+    store: Store,
+    root: std::path::PathBuf,
+    call: Call,
+    actor: u32,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let root = std::env::temp_dir().join(format!(
+            "pikanix-executor-{}-{}",
+            std::process::id(),
+            instance_id().unwrap()
+        ));
+        let store = Store::for_test(root.clone());
+        let task = store
+            .insert(Request {
+                goal: "inspect".into(),
+                scope: "nixos:current-system".into(),
+                constraints: vec!["local".into()],
+                acceptance: "known".into(),
+            })
+            .unwrap();
+        let call = Call {
+            task: task.id,
+            action: "inspect".into(),
+            capability: Capability::CurrentSystem,
+            version: "1".into(),
+            mode: Mode::Run,
+            handoff: 0,
+        };
+        Self {
+            store,
+            root,
+            call,
+            actor: task.owner,
+        }
+    }
+
+    fn run(&self, r: &TestHost<'_>) -> Result<&'static str> {
+        execute(
+            &self.store,
+            self.store.identity()?,
+            self.actor,
+            &self.call,
+            r,
+        )
+    }
+
+    fn task(&self) -> Task {
+        self.store.list().unwrap().remove(0)
+    }
+}
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        fs::remove_dir_all(&self.root).unwrap()
+    }
+}
+
+struct TestHost<'a> {
+    owner: u32,
+    allowed: Cell<bool>,
+    time: Cell<u64>,
+    calls: Cell<u32>,
+    checks: Cell<u32>,
+    postchecks: Cell<u32>,
+    after_start: Option<Box<dyn Fn() + 'a>>,
+    baseline: Cell<&'static str>,
+    lost: Cell<bool>,
+}
+impl TestHost<'_> {
+    fn new(f: &Fixture) -> Self {
+        Self {
+            owner: f.actor,
+            allowed: Cell::new(true),
+            time: Cell::new(10),
+            calls: Cell::new(0),
+            checks: Cell::new(0),
+            postchecks: Cell::new(0),
+            after_start: None,
+            baseline: Cell::new("generation-A"),
+            lost: Cell::new(false),
+        }
+    }
+}
+
+impl Host for TestHost<'_> {
+    type Job = ();
+    fn now(&self) -> Result<u64> {
+        Ok(self.time.get())
+    }
+    fn rule(&self, cap: Capability) -> Result<Rule> {
+        ensure!(self.allowed.get(), "revoked");
+        Ok(Rule {
+            capability: cap,
+            users: vec![self.owner],
+            version: "1".into(),
+            ttl: 30,
+            probe: None,
+        })
+    }
+    fn baseline(&self, _: &Rule) -> Result<String> {
+        Ok(self.baseline.get().into())
+    }
+    fn start(&self, _: &Rule, mode: Mode, _: &str, _: Instant) -> Result<()> {
+        match mode {
+            Mode::Run => self.calls.set(self.calls.get() + 1),
+            Mode::Reconcile => self.checks.set(self.checks.get() + 1),
+        }
+        Ok(())
+    }
+    fn finish(
+        &self,
+        _: (),
+        _: &Rule,
+        _: &str,
+        _: Instant,
+        dispatch: &impl Dispatch,
+    ) -> Result<Report> {
+        if let Some(after) = &self.after_start {
+            after();
+        }
+        ensure!(!self.lost.get(), "lost job result");
+        dispatch.submit(|| {
+            self.postchecks.set(self.postchecks.get() + 1);
+            Ok(())
+        })?;
+        Ok(Report {
+            receipt: "checked live system".into(),
+            reference: "generation-A".into(),
+        })
+    }
+}
+
+#[test]
+fn committed_results_do_not_run_again_and_cannot_be_overwritten_by_owner_evidence() {
+    let f = Fixture::new();
+    let host = TestHost::new(&f);
+    assert_eq!(f.run(&host).unwrap(), "Verified");
+    assert_eq!(f.run(&host).unwrap(), "Recorded");
+    let t = f.task();
+    assert_eq!(t.status(), Status::ReadyForAcceptance);
+    assert_eq!(host.calls.get(), 1);
+    assert_eq!(t.artifacts[0].action, "inspect");
+    assert_eq!(t.artifacts[0].reference, "generation-A");
+    assert!(t.executor.is_none());
+    assert!(
+        f.store
+            .update(
+                1,
+                Change::Receipt {
+                    action: "inspect".into(),
+                    attempt: 1,
+                    value: Observation {
+                        outcome: Outcome::Succeeded,
+                        evidence: "checked live system".into()
+                    }
+                }
+            )
+            .is_err()
+    );
+    assert_eq!(f.task(), t);
+}
+
+#[test]
+fn wrong_peer_scope_generation_version_policy_or_directory_blocks_even_the_first_start() {
+    let mut f = Fixture::new();
+    let host = TestHost::new(&f);
+    let original = f.task();
+    let call = f.call.clone();
+    let identity = f.store.identity().unwrap();
+    assert!(execute(&f.store, identity, f.actor ^ 1, &call, &host).is_err());
+    assert!(
+        execute(
+            &f.store,
+            (identity.0, identity.1 + 1),
+            f.actor,
+            &call,
+            &host
+        )
+        .is_err()
+    );
+    f.call.version = "2".into();
+    assert!(f.run(&host).is_err());
+    f.call = call.clone();
+    f.call.capability = Capability::BuildProbe;
+    assert!(f.run(&host).is_err());
+    f.call = call.clone();
+    f.call.handoff = 1;
+    assert!(f.run(&host).is_err());
+    f.call = call;
+    host.allowed.set(false);
+    assert!(f.run(&host).is_err());
+    assert_eq!(host.calls.get(), 0);
+    assert_eq!(f.task(), original);
+}
+
+#[test]
+fn lost_result_needs_explicit_fencing_and_readonly_reconciliation() {
+    let mut f = Fixture::new();
+    let host = TestHost::new(&f);
+    host.lost.set(true);
+    assert!(f.run(&host).is_err());
+    assert_eq!(f.task().status(), Status::NeedsReview);
+    assert!(f.run(&host).is_err());
+    host.lost.set(false);
+    f.call.mode = Mode::Reconcile;
+    assert!(f.run(&host).is_err());
+    f.store
+        .update(
+            1,
+            Change::Control {
+                operation: Control::Handoff,
+                after: 0,
+            },
+        )
+        .unwrap();
+    assert!(f.run(&host).is_err());
+    f.call.handoff = 1;
+    assert_eq!(f.run(&host).unwrap(), "Reconciled");
+    assert_eq!(host.calls.get(), 1);
+    assert_eq!(host.checks.get(), 1);
+    let t = f.task();
+    let meta = t.actions[0].execution.as_ref().unwrap();
+    assert_ne!(
+        meta.started.instance,
+        meta.checked.as_ref().unwrap().instance
+    );
+    assert_eq!(meta.checked.as_ref().unwrap().handoff, 1);
+    assert_eq!(t.actions[0].attempts.len(), 1);
+    let attempt = &t.actions[0].attempts[0];
+    assert_eq!(attempt.receipt.as_ref().unwrap().outcome, Outcome::Unknown);
+    assert_eq!(
+        attempt.verification.as_ref().unwrap().outcome,
+        Outcome::Succeeded
+    );
+    assert_eq!(t.status(), Status::ReadyForAcceptance);
+}
+
+#[test]
+fn handoff_revocation_or_cancellation_while_waiting_blocks_late_completion() {
+    for change in [
+        Change::Control {
+            operation: Control::Handoff,
+            after: 0,
+        },
+        Change::Control {
+            operation: Control::Revoke,
+            after: 0,
+        },
+        Change::Cancel,
+    ] {
+        let f = Fixture::new();
+        let change = std::cell::RefCell::new(Some(change));
+        let mut host = TestHost::new(&f);
+        host.after_start = Some(Box::new(|| {
+            // Reading and fencing work while waiting must not deadlock.
+            assert!(f.task().executor.is_some());
+            f.store
+                .update(1, change.borrow_mut().take().unwrap())
+                .unwrap();
+        }));
+        assert!(f.run(&host).is_err());
+        assert_eq!(host.calls.get(), 1);
+        assert_eq!(host.postchecks.get(), 0, "new query after fencing");
+        let t = f.task();
+        assert!(t.artifacts.is_empty() && t.executor.is_none());
+        assert!(t.actions[0].attempts[0].receipt.is_none());
+        assert!(f.run(&host).is_err());
+        assert_eq!(host.calls.get(), 1);
+    }
+}
+
+#[test]
+fn changed_policy_deadline_or_input_prevents_final_commit() {
+    for fault in ["expired", "backwards", "policy", "generation"] {
+        let f = Fixture::new();
+        let mut host = TestHost::new(&f);
+        // Test the exact boundaries separately from the waiting adapter.
+        let mut t = f.task();
+        let grant = reserve(&mut t, f.actor, &f.call, &host).unwrap().unwrap();
+        assert!(grant.check(&t, &host).is_ok());
+        match fault {
+            "expired" => host.time.set(40),
+            "backwards" => host.time.set(9),
+            "policy" => host.allowed.set(false),
+            "generation" => host.baseline.set("generation-B"),
+            _ => unreachable!(),
+        }
+        assert!(grant.check(&t, &host).is_err(), "{fault}");
+        assert!(t.artifacts.is_empty());
+        host.owner = f.actor ^ 1;
+        assert!(f.run(&host).is_err());
+    }
+}
+
+#[test]
+fn input_or_authority_cannot_be_swapped_behind_a_grant() {
+    let f = Fixture::new();
+    let host = TestHost::new(&f);
+    let mut task = f.task();
+    let grant = reserve(&mut task, f.actor, &f.call, &host)
+        .unwrap()
+        .unwrap();
+    for change in [
+        "owner", "id", "goal", "scope", "action", "worker", "handoff",
+    ] {
+        let mut t = task.clone();
+        match change {
+            "owner" => t.owner ^= 1,
+            "id" => t.id += 1,
+            "goal" => t.request.goal = "different".into(),
+            "scope" => t.request.scope = "nix:probe".into(),
+            "action" => t.actions[0].intent.id = "other".into(),
+            "worker" => t.executor = Some(instance_id().unwrap()),
+            "handoff" => t.handoff += 1,
+            _ => unreachable!(),
+        }
+        assert!(grant.check(&t, &host).is_err(), "{change}");
+    }
+}
+
+#[test]
+fn local_receipts_and_artifacts_cannot_close_a_pending_managed_action() {
+    let f = Fixture::new();
+    let host = TestHost::new(&f);
+    host.lost.set(true);
+    assert!(f.run(&host).is_err());
+    let task = f.task();
+    let value = Observation {
+        outcome: Outcome::Succeeded,
+        evidence: "owner statement".into(),
+    };
+    let action = f.call.action.clone();
+    for change in [
+        Change::Receipt {
+            action: action.clone(),
+            attempt: 1,
+            value: value.clone(),
+        },
+        Change::Verify {
+            action: action.clone(),
+            attempt: 1,
+            value,
+        },
+        Change::Retry {
+            action: action.clone(),
+            after: 1,
+        },
+        Change::Attach(Artifact {
+            id: "result.inspect".into(),
+            action: action.clone(),
+            attempt: 1,
+            version: "1".into(),
+            reference: "output".into(),
+            retain_until: 42,
+        }),
+        Change::Complete {
+            through: action,
+            evidence: "manual".into(),
+        },
+    ] {
+        assert!(f.store.update(1, change).is_err());
+    }
+    assert_eq!(f.task(), task);
+}

@@ -1,5 +1,6 @@
 pub mod action;
 pub mod artifact;
+pub mod capability;
 pub mod task;
 
 fn text(key: &str, value: &str) -> anyhow::Result<()> {

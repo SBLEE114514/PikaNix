@@ -1,0 +1,233 @@
+mod common;
+use common::{CREATE, State};
+use std::fs;
+
+#[test]
+fn registry_lists_pinned_local_scopes_without_creating_or_authorizing_tasks() {
+    let s = State::new();
+    let list = s.ok(&["capability", "list"]);
+    for line in [
+        "nixos.current-system\t1\tnixos:current-system",
+        "nix.build-probe\t1\tnix:probe",
+    ] {
+        assert!(list.contains(line), "{list}");
+    }
+    assert!(!s.file().exists());
+    let info = s.ok(&["capability", "show", "nix.build-probe"]);
+    assert!(info.contains("nix:probe") && info.contains("local-only"));
+    s.fails(&["capability", "show", "shell"]);
+    s.ok(CREATE);
+    let before = fs::read(s.file()).unwrap();
+    let run = [
+        "capability",
+        "run",
+        "1",
+        "probe",
+        "nix.build-probe",
+        "--version",
+        "1",
+        "--handoff",
+        "0",
+    ];
+    s.fails(&run);
+    let mut spoof = run.to_vec();
+    spoof.push("--approved");
+    s.fails(&spoof);
+    assert_eq!(fs::read(s.file()).unwrap(), before);
+}
+
+#[test]
+fn revoke_resume_and_handoff_require_the_current_generation() {
+    let s = State::new();
+    s.ok(CREATE);
+    let show = || s.ok(&["task", "show", "1"]);
+    let control = |op, seq| s.ok(&["task", op, "1", "--after", seq]);
+    let deny = |op, seq| s.fails(&["task", op, "1", "--after", seq]);
+    deny("resume", "0");
+    deny("revoke", "1");
+    control("revoke", "0");
+    assert!(show().contains("Status: Paused") && show().contains("Handoff: 1"));
+    deny("handoff", "1");
+    deny("resume", "0");
+    s.fails(&[
+        "action",
+        "begin",
+        "1",
+        "x",
+        "--capability",
+        "foo",
+        "--capability-version",
+        "1",
+        "--baseline",
+        "a",
+    ]);
+    control("resume", "1");
+    assert!(show().contains("Status: Created") && show().contains("Handoff: 2"));
+    control("handoff", "2");
+    deny("handoff", "2");
+    assert!(show().contains("Handoff: 3") && show().contains("Permissions: none"));
+    s.ok(&["task", "cancel", "1"]);
+    deny("handoff", "3");
+    deny("revoke", "3");
+    deny("resume", "3");
+}
+
+#[test]
+fn first_authority_edit_preserves_exact_v2_and_never_resurrects_a_missing_store() {
+    let s = State::new();
+    s.ok(CREATE);
+    let old = fs::read(s.file()).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&old).unwrap()["version"],
+        2
+    );
+    let backup = s.file().with_file_name("tasks.v2.json.bak");
+    s.ok(&["task", "handoff", "1", "--after", "0"]);
+    assert_eq!(fs::read(&backup).unwrap(), old);
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&fs::read(s.file()).unwrap()).unwrap()["version"],
+        3
+    );
+    s.ok(CREATE);
+    assert_eq!(fs::read(&backup).unwrap(), old);
+    fs::rename(s.file(), s.0.join("recovery")).unwrap();
+    s.fails(CREATE);
+    assert!(!s.file().exists());
+}
+
+#[test]
+fn interrupted_v2_upgrade_rejects_conflicts_and_accepts_matching_backup() {
+    let s = State::new();
+    s.ok(CREATE);
+    let backup = s.file().with_file_name("tasks.v2.json.bak");
+    let old = fs::read(s.file()).unwrap();
+    fs::copy(s.file(), &backup).unwrap();
+    fs::write(&backup, b"conflict").unwrap();
+    let rotate = ["task", "handoff", "1", "--after", "0"];
+    s.fails(&rotate);
+    assert_eq!(fs::read(s.file()).unwrap(), old);
+    assert_eq!(fs::read(&backup).unwrap(), b"conflict");
+    fs::write(&backup, &old).unwrap();
+    s.ok(&rotate);
+    assert_eq!(fs::read(&backup).unwrap(), old);
+    s.fails(&rotate);
+    assert!(s.ok(&["task", "show", "1"]).contains("Handoff: 1"));
+}
+
+#[test]
+fn p1_pending_attempt_survives_v3_upgrade_without_dispatch() {
+    let s = State::new();
+    s.ok(CREATE);
+    let v2 = include_str!("fixtures/tasks-v2.json").replace(
+        "\"owner\": 1000",
+        &format!("\"owner\": {}", rustix::process::geteuid().as_raw()),
+    );
+    fs::write(s.file(), &v2).unwrap();
+    let detail = || s.ok(&["action", "show", "1", "before"]);
+    let before = detail();
+    assert!(before.contains("Attempt 1: AwaitingReceipt"));
+    s.ok(&["task", "handoff", "1", "--after", "0"]);
+    assert_eq!(
+        fs::read_to_string(s.file().with_file_name("tasks.v2.json.bak")).unwrap(),
+        v2
+    );
+    assert_eq!(detail(), before);
+    s.ok(&[
+        "action",
+        "receipt",
+        "1",
+        "before",
+        "--attempt",
+        "1",
+        "--outcome",
+        "unknown",
+        "--evidence",
+        "lost",
+    ]);
+    assert!(detail().contains("Receipt: Unknown"));
+}
+
+fn pending_managed(s: &State) -> serde_json::Value {
+    s.ok(CREATE);
+    let mut state: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/tasks-v2.json")).unwrap();
+    state["version"] = 3.into();
+    let task = &mut state["tasks"][0];
+    task["paused"] = false.into();
+    task["owner"] = rustix::process::geteuid().as_raw().into();
+    task["status"] = "NeedsReview".into();
+    let instance = "a".repeat(32);
+    task["executor"] = instance.clone().into();
+    let a = &mut task["progress"]["actions"][0];
+    a["capability"] = "nixos.current-system".into();
+    a["execution"] = serde_json::json!({
+        "resource": "nixos:current-system",
+        "started": {"instance": instance, "handoff":0,"expires": 42},
+        "checked": null,
+    });
+    state
+}
+
+#[test]
+fn managed_instructions_distinguish_fencing_from_readonly_recovery() {
+    let s = State::new();
+    let state = pending_managed(&s);
+    fs::write(s.file(), state.to_string()).unwrap();
+    let show = || s.ok(&["task", "show", "1"]);
+    let old = show();
+    assert!(
+        old.contains("local executor") && !old.contains("action verify"),
+        "{old}"
+    );
+    assert!(old.contains("task handoff 1 --after 0"));
+    let detail = s.ok(&["action", "show", "1", "before"]);
+    assert!(
+        detail.contains("Source: local executor")
+            && detail.contains("Resource: nixos:current-system")
+    );
+    assert!(detail.contains("Started") && detail.contains("42"));
+    s.ok(&["task", "handoff", "1", "--after", "0"]);
+    let later = show();
+    assert!(
+        !later.contains("task handoff")
+            && later.contains(
+                "capability reconcile 1 before nixos.current-system --version 1 --handoff 1"
+            ),
+        "{later}"
+    );
+}
+
+#[test]
+fn inconsistent_v3_metadata_never_grants_or_rewrites_state() {
+    let s = State::new();
+    let valid = pending_managed(&s);
+    for (field, value) in [
+        ("/executor", serde_json::Value::Null),
+        ("/executor", "b".repeat(32).into()),
+        ("/paused", true.into()),
+        ("/progress/actions/0/id", "../bad".into()),
+        ("/progress/actions/0/execution/resource", "nix:probe".into()),
+        ("/progress/actions/0/execution/started/handoff", 1.into()),
+        ("/progress/actions/0/execution/started/expires", 0.into()),
+        (
+            "/progress/actions/0/execution/started/instance",
+            "bad".into(),
+        ),
+        ("/progress/actions/0/capability_version", "2".into()),
+        (
+            "/progress/actions/0/attempts/0/receipt",
+            serde_json::json!({"source":"local-owner","outcome":"succeeded","evidence":"fake"}),
+        ),
+    ] {
+        let mut state = valid.clone();
+        *state["tasks"][0].pointer_mut(field).unwrap() = value;
+        let bytes = state.to_string();
+        fs::write(s.file(), &bytes).unwrap();
+        assert!(
+            !s.cli(&["task", "list"]).output().unwrap().status.success(),
+            "{field}"
+        );
+        s.fails(CREATE);
+        assert_eq!(fs::read_to_string(s.file()).unwrap(), bytes);
+    }
+}

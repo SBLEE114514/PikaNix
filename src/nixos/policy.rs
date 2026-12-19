@@ -1,0 +1,136 @@
+use crate::{
+    application::execution::{Probe, Rule},
+    domain::capability::Capability,
+};
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
+use std::{fs, io::Read, os::unix::fs::OpenOptionsExt};
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub(super) struct Policy {
+    schema: u32,
+    ttl: u64,
+    current_system: Readers,
+    build_probe: Option<Builders>,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Readers {
+    users: Vec<u32>,
+    version: String,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Builders {
+    users: Vec<u32>,
+    version: String,
+    derivation: String,
+    output: String,
+}
+
+fn store_name(path: &str) -> Result<&str> {
+    let (hash, name) = path
+        .strip_prefix("/nix/store/")
+        .and_then(|s| s.split_once('-'))
+        .context("expected Nix store path")?;
+    ensure!(
+        hash.len() == 32
+            && hash
+                .bytes()
+                .all(|c| b"0123456789abcdfghijklmnpqrsvwxyz".contains(&c))
+            && (1..=211).contains(&name.len())
+            && name
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"+-._?=".contains(&c)),
+        "invalid store path"
+    );
+    Ok(name)
+}
+
+pub(super) fn system_path(path: &str) -> Result<()> {
+    ensure!(
+        store_name(path)?.starts_with("nixos-system-"),
+        "expected running NixOS system"
+    );
+    Ok(())
+}
+
+pub(super) fn load_policy(system: &str) -> Result<Policy> {
+    // This path belongs to the NixOS configuration, never to the requester.
+    let path = fs::canonicalize("/etc/pikanix/policy.json").context("NixOS policy unavailable")?;
+    ensure!(
+        path == fs::canonicalize(format!("{system}/etc/pikanix/policy.json"))?,
+        "policy does not match running generation"
+    );
+    ensure!(
+        store_name(path.to_str().context("invalid policy path")?)? == "pikanix-policy.json",
+        "policy must be an installed store file"
+    );
+    let file = fs::File::options()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    let meta = file.metadata()?;
+    ensure!(
+        meta.is_file() && meta.permissions().readonly() && meta.len() <= 65536,
+        "invalid policy file"
+    );
+    let mut bytes = Vec::new();
+    file.take(65537).read_to_end(&mut bytes)?;
+    parse_policy(&bytes)
+}
+
+pub(super) fn parse_policy(bytes: &[u8]) -> Result<Policy> {
+    let p: Policy = serde_json::from_slice(bytes)?;
+    ensure!(
+        p.schema == 1
+            && (1..=120).contains(&p.ttl)
+            && serde_json::from_slice::<serde_json::Value>(bytes)? == serde_json::to_value(&p)?,
+        "unsupported policy"
+    );
+    ensure!(
+        p.current_system.version == Capability::CurrentSystem.version()
+            && !p.current_system.users.contains(&0),
+        "unsupported reader rule"
+    );
+    if let Some(b) = &p.build_probe {
+        ensure!(
+            b.version == Capability::BuildProbe.version()
+                && !b.users.contains(&0)
+                && store_name(&b.derivation)? == "pikanix-probe-v1.drv"
+                && store_name(&b.output)? == "pikanix-probe-v1",
+            "invalid probe policy"
+        );
+    }
+    Ok(p)
+}
+
+impl Policy {
+    pub(super) fn rule(self, capability: Capability, system: &str) -> Result<Rule> {
+        let (users, version, probe) = match capability {
+            Capability::CurrentSystem => {
+                (self.current_system.users, self.current_system.version, None)
+            }
+            Capability::BuildProbe => {
+                let b = self.build_probe.context("build disabled by policy")?;
+                (
+                    b.users,
+                    b.version,
+                    Some(Probe {
+                        system: system.to_owned(),
+                        derivation: b.derivation,
+                        output: b.output,
+                    }),
+                )
+            }
+        };
+        Ok(Rule {
+            capability,
+            version,
+            users,
+            ttl: self.ttl,
+            probe,
+        })
+    }
+}

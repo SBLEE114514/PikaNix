@@ -27,7 +27,7 @@ pub enum Outcome {
     Unknown,
 }
 
-/// A local owner's statement. Neither field represents an execution grant.
+/// A statement from an action's recorded source. It confers no authority.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Observation {
     pub outcome: Outcome,
@@ -85,10 +85,30 @@ impl Attempt {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Action {
     pub intent: Intent,
+    pub execution: Option<Execution>,
     pub attempts: Vec<Attempt>,
 }
 
+pub(crate) fn managed_id(id: &str) -> Result<()> {
+    ensure!(
+        (1..=64).contains(&id.len())
+            && id.as_bytes()[0].is_ascii_alphanumeric()
+            && id
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-' | b'_')),
+        "invalid managed action ID"
+    );
+    Ok(())
+}
+
 impl Action {
+    pub fn source(&self) -> &'static str {
+        if self.execution.is_some() {
+            "local-executor"
+        } else {
+            "local-owner"
+        }
+    }
     pub fn attempt(&self, number: u64) -> Result<&Attempt> {
         let index = usize::try_from(number)?
             .checked_sub(1)
@@ -105,6 +125,44 @@ impl Action {
 
     pub fn validate(&self) -> Result<()> {
         self.intent.validate()?;
+        if let Some(exec) = &self.execution {
+            managed_id(&self.intent.id)?;
+            exec.started.validate()?;
+            ensure!(
+                self.attempts.len() == 1,
+                "managed action has unexpected attempts"
+            );
+            let attempt = &self.attempts[0];
+            if let Some(check) = &exec.checked {
+                check.validate()?;
+                ensure!(
+                    check.handoff >= exec.started.handoff
+                        && ((check == &exec.started)
+                            || (check.handoff > exec.started.handoff
+                                && check.instance != exec.started.instance)),
+                    "invalid execution handoff"
+                );
+                let expected = if check == &exec.started {
+                    Outcome::Succeeded
+                } else {
+                    // A later observation verifies present state only.
+                    Outcome::Unknown
+                };
+                ensure!(
+                    attempt.step() == Step::Verified
+                        && attempt
+                            .receipt
+                            .as_ref()
+                            .is_some_and(|o| o.outcome == expected),
+                    "invalid managed result"
+                );
+            } else {
+                ensure!(
+                    attempt.receipt.is_none() && attempt.verification.is_none(),
+                    "unverified managed result"
+                );
+            }
+        }
         ensure!(!self.attempts.is_empty(), "missing first attempt");
         for (index, attempt) in self.attempts.iter().enumerate() {
             attempt.validate()?;
@@ -114,4 +172,31 @@ impl Action {
         }
         Ok(())
     }
+}
+
+/// Historical metadata only. This value never authorizes a request.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Stamp {
+    pub instance: String,
+    pub handoff: u64,
+    pub expires: u64,
+}
+
+impl Stamp {
+    pub fn validate(&self) -> Result<()> {
+        ensure!(
+            self.expires > 0
+                && self.instance.len() == 32
+                && self.instance.bytes().all(|c| c.is_ascii_hexdigit()),
+            "invalid execution stamp"
+        );
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Execution {
+    pub resource: String,
+    pub started: Stamp,
+    pub checked: Option<Stamp>,
 }

@@ -1,6 +1,6 @@
-//! On-disk v2 records. Attempt numbers are one-based; order is significant.
+//! On-disk v2 and v3 records. Attempt numbers are one-based; order is significant.
 use crate::domain::{
-    action::{Action, Attempt, Intent, Observation, Outcome},
+    action::{Action, Attempt, Execution, Intent, Observation, Outcome, Stamp},
     artifact::Artifact,
     task::{Closure, Task},
 };
@@ -23,6 +23,44 @@ struct ActionRecord {
     capability_version: String,
     baseline: String,
     attempts: Vec<AttemptRecord>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    execution: Option<ExecutionRecord>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ExecutionRecord {
+    resource: String,
+    started: StampRecord,
+    checked: Option<StampRecord>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StampRecord {
+    instance: String,
+    handoff: u64,
+    expires: u64,
+}
+
+impl From<&Stamp> for StampRecord {
+    fn from(t: &Stamp) -> Self {
+        Self {
+            instance: t.instance.clone(),
+            handoff: t.handoff,
+            expires: t.expires,
+        }
+    }
+}
+
+impl From<StampRecord> for Stamp {
+    fn from(t: StampRecord) -> Self {
+        Self {
+            instance: t.instance,
+            handoff: t.handoff,
+            expires: t.expires,
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -53,10 +91,10 @@ struct ArtifactRecord {
     retain_until: u64,
 }
 
-impl From<&Observation> for ObservationRecord {
-    fn from(o: &Observation) -> Self {
+impl ObservationRecord {
+    fn encode(o: &Observation, source: &str) -> Self {
         Self {
-            source: "local-owner".into(),
+            source: source.into(),
             outcome: match o.outcome {
                 Outcome::Succeeded => "succeeded",
                 Outcome::Failed => "failed",
@@ -70,11 +108,8 @@ impl From<&Observation> for ObservationRecord {
 }
 
 impl ObservationRecord {
-    fn decode(self) -> Result<Observation> {
-        ensure!(
-            self.source == "local-owner",
-            "unsupported observation source"
-        );
+    fn decode(self, source: &str) -> Result<Observation> {
+        ensure!(self.source == source, "unsupported observation source");
         let outcome = match self.outcome.as_str() {
             "succeeded" => Outcome::Succeeded,
             "failed" => Outcome::Failed,
@@ -96,6 +131,11 @@ impl From<&Task> for ProgressRecord {
                 .actions
                 .iter()
                 .map(|a| ActionRecord {
+                    execution: a.execution.as_ref().map(|m| ExecutionRecord {
+                        resource: m.resource.clone(),
+                        started: (&m.started).into(),
+                        checked: m.checked.as_ref().map(Into::into),
+                    }),
                     id: a.intent.id.clone(),
                     capability: a.intent.capability.clone(),
                     capability_version: a.intent.capability_version.clone(),
@@ -106,8 +146,14 @@ impl From<&Task> for ProgressRecord {
                         .enumerate()
                         .map(|(index, t)| AttemptRecord {
                             number: index as u64 + 1,
-                            receipt: t.receipt.as_ref().map(Into::into),
-                            verification: t.verification.as_ref().map(Into::into),
+                            receipt: t
+                                .receipt
+                                .as_ref()
+                                .map(|o| ObservationRecord::encode(o, a.source())),
+                            verification: t
+                                .verification
+                                .as_ref()
+                                .map(|o| ObservationRecord::encode(o, a.source())),
                         })
                         .collect(),
                 })
@@ -136,6 +182,11 @@ impl From<&Task> for ProgressRecord {
 impl ProgressRecord {
     pub(super) fn restore(self, task: &mut Task, status: &str) -> Result<()> {
         for a in self.actions {
+            let source = if a.execution.is_some() {
+                "local-executor"
+            } else {
+                "local-owner"
+            };
             let mut attempts = Vec::new();
             for item in a.attempts {
                 ensure!(
@@ -143,14 +194,16 @@ impl ProgressRecord {
                     "invalid attempt sequence"
                 );
                 attempts.push(Attempt {
-                    receipt: item.receipt.map(ObservationRecord::decode).transpose()?,
-                    verification: item
-                        .verification
-                        .map(ObservationRecord::decode)
-                        .transpose()?,
+                    receipt: item.receipt.map(|r| r.decode(source)).transpose()?,
+                    verification: item.verification.map(|r| r.decode(source)).transpose()?,
                 });
             }
             task.actions.push(Action {
+                execution: a.execution.map(|m| Execution {
+                    resource: m.resource,
+                    started: m.started.into(),
+                    checked: m.checked.map(Into::into),
+                }),
                 intent: Intent {
                     id: a.id,
                     capability: a.capability,

@@ -1,0 +1,74 @@
+{
+  pkgs,
+  package,
+  module,
+  nixpkgs,
+  system,
+}:
+let
+  evaluate =
+    settings: extra:
+    (nixpkgs.lib.nixosSystem {
+      inherit system;
+      modules = [
+        module
+        {
+          system.stateVersion = "26.11";
+          services.pikanix = settings;
+        }
+        extra
+      ];
+    }).config;
+  off = evaluate { } { };
+  empty = evaluate { enable = true; } { };
+  settings = {
+    enable = true;
+    readers = [ 1000 ];
+    builders = [ 1000 ];
+  };
+  active = evaluate settings { };
+  unsafeBuild = evaluate settings { nix.settings.sandbox = false; };
+  rejects =
+    cfg:
+    builtins.any (a: !a.assertion && pkgs.lib.hasPrefix "services.pikanix" a.message) cfg.assertions;
+  policy = cfg: cfg.environment.etc."pikanix/policy.json".source;
+  probe = pkgs.callPackage ./probe.nix { };
+in
+{
+  inherit package;
+  probe = pkgs.runCommand "pikanix-probe-check" { } ''
+    printf 'PikaNix build probe v1\n' | cmp - ${probe}
+    touch "$out"
+  '';
+  module =
+    assert !(off.environment.etc ? "pikanix/policy.json");
+    assert !(off.systemd.user.services ? pikanix-executor);
+    assert !(empty.systemd.user.services ? pikanix-executor);
+    assert active.systemd.user.services.pikanix-executor.unitConfig.ConditionUser == [ "|1000" ];
+    assert active.systemd.user.services.pikanix-executor.serviceConfig.NoNewPrivileges;
+    assert active.nix.settings.trusted-users == off.nix.settings.trusted-users;
+    assert !(rejects active);
+    assert rejects unsafeBuild;
+    pkgs.runCommand "pikanix-module-check" { } ''
+      grep -F '"buildProbe":null' ${policy empty}
+      grep -F '"currentSystem":{"users":[],"version":"1"}' ${policy empty}
+      grep -F '"currentSystem":{"users":[1000],"version":"1"}' ${policy active}
+      grep -F 'pikanix-probe-v1.drv' ${policy active}
+      cp ${policy active} "$out"
+    '';
+  cli = pkgs.runCommand "pikanix-cli-check" { nativeBuildInputs = [ package ]; } ''
+    export XDG_STATE_HOME="$TMPDIR/state" XDG_RUNTIME_DIR="$TMPDIR/run"
+    mkdir -m 700 "$XDG_RUNTIME_DIR"
+    pikanix capability list | grep -F 'nixos.current-system'
+    id=$(pikanix task create --goal inspect --scope nixos:current-system \
+      --constraint local --acceptance checked)
+    if pikanix capability run "$id" read nixos.current-system --version 1 --handoff 0; then
+      exit 1
+    fi
+    pikanix task show "$id" | grep -F 'Status: Created'
+    pikanix task revoke "$id" --after 0
+    pikanix task resume "$id" --after 1
+    pikanix task show "$id" | grep -F 'Handoff: 2'
+    touch "$out"
+  '';
+}

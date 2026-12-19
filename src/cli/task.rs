@@ -1,14 +1,33 @@
 use super::{field, number, positive, saved, string};
 use crate::{
     application::task::{Repository, Tasks},
-    domain::task::{Change, Closure, Request, Status},
+    domain::task::{Change, Closure, Control, Request, Status},
 };
 use anyhow::Result;
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use std::io::{self, Write};
 
 pub fn command() -> Command {
+    let control = |name: &'static str, help: &'static str| {
+        Command::new(name).about(help).arg(positive("id")).arg(
+            field("after")
+                .value_parser(clap::value_parser!(u64))
+                .help("Current handoff sequence from task show"),
+        )
+    };
     Command::new("task")
+        .subcommand(control(
+            "revoke",
+            "Pause work and invalidate the current executor",
+        ))
+        .subcommand(control(
+            "resume",
+            "Reopen a paused task without restoring permissions",
+        ))
+        .subcommand(control(
+            "handoff",
+            "Fence the previous executor before a new request",
+        ))
         .about("Record and inspect local tasks without executing them")
         .subcommand_required(true)
         .arg_required_else_help(true)
@@ -90,14 +109,14 @@ pub fn run(args: &ArgMatches, tasks: Tasks<impl Repository>) -> Result<()> {
                 t.handoff
             )?;
             if !t.actions.is_empty() {
-                writeln!(out, "Progress source: local owner")?;
                 for action in &t.actions {
                     writeln!(
                         out,
-                        "Action: {}  Attempt {}  {:?}",
+                        "Action: {}  Attempt {}  {:?}  Progress source: {}",
                         action.intent.id,
                         action.attempts.len(),
-                        action.latest()
+                        action.latest(),
+                        action.source().replace('-', " ")
                     )?;
                 }
                 for artifact in &t.artifacts {
@@ -113,10 +132,32 @@ pub fn run(args: &ArgMatches, tasks: Tasks<impl Repository>) -> Result<()> {
                     out,
                     "Next: check the original job before repeating anything. Use action receipt to record its outcome or unknown."
                 )?,
-                Status::NeedsReview => writeln!(
-                    out,
-                    "Next: check the original job and use action verify to record the result."
-                )?,
+                Status::NeedsReview => {
+                    let action = t.actions.last().expect("review requires an action");
+                    if action.execution.is_none() {
+                        writeln!(
+                            out,
+                            "Next: check the original job and use action verify to record the result."
+                        )?;
+                    } else if t.executor.is_some() {
+                        writeln!(
+                            out,
+                            "Next: inspect the original job. If the executor is gone, fence it with task handoff {} --after {} before reconciliation.",
+                            t.id, t.handoff
+                        )?;
+                    } else {
+                        let intent = &action.intent;
+                        writeln!(
+                            out,
+                            "Next: inspect without replay using capability reconcile {} {} {} --version {} --handoff {}",
+                            t.id,
+                            intent.id,
+                            intent.capability,
+                            intent.capability_version,
+                            t.handoff
+                        )?;
+                    }
+                }
                 Status::Retryable => writeln!(
                     out,
                     "Next: use action retry with --after to record another attempt if needed."
@@ -132,11 +173,30 @@ pub fn run(args: &ArgMatches, tasks: Tasks<impl Repository>) -> Result<()> {
                 Status::Cancelled => {
                     writeln!(out, "Closed. Cancellation does not undo external effects.")?
                 }
+                Status::Paused => writeln!(
+                    out,
+                    "Paused. Resume requires the current handoff sequence and fresh authorization."
+                )?,
                 Status::Created | Status::Completed => {}
             }
             if let Some(Closure::Completed(note)) = t.closure {
                 writeln!(out, "Acceptance evidence: {note}")?;
             }
+        }
+        Some((op @ ("revoke" | "resume" | "handoff"), m)) => {
+            let operation = match op {
+                "revoke" => Control::Revoke,
+                "resume" => Control::Resume,
+                _ => Control::Handoff,
+            };
+            let t = tasks.update(
+                number(m, "id"),
+                Change::Control {
+                    operation,
+                    after: number(m, "after"),
+                },
+            )?;
+            saved(t.id, format_args!("{:?}\t{}", t.status(), t.handoff))?;
         }
         Some((op @ ("complete" | "cancel"), m)) => {
             let change = if op == "cancel" {

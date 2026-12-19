@@ -17,9 +17,11 @@ use std::{
     path::PathBuf,
 };
 
-const VERSION: u32 = 2;
+const OWNER_VERSION: u32 = 2;
+const MANAGED_VERSION: u32 = 3;
 const STATE: &str = "tasks.json";
-const BACKUP: &str = "tasks.v1.json.bak";
+const V1_BACKUP: &str = "tasks.v1.json.bak";
+const V2_BACKUP: &str = "tasks.v2.json.bak";
 
 struct Loaded {
     version: u32,
@@ -30,6 +32,7 @@ struct Loaded {
 fn status_name(status: Status) -> &'static str {
     match status {
         Status::Created => "Created",
+        Status::Paused => "Paused",
         Status::InProgress => "InProgress",
         Status::NeedsReview => "NeedsReview",
         Status::Retryable => "Retryable",
@@ -62,10 +65,12 @@ struct Record {
     handoff: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     progress: Option<ProgressRecord>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    paused: Option<bool>,
 }
 
-impl From<&Task> for Record {
-    fn from(t: &Task) -> Self {
+impl Record {
+    fn from_task(t: &Task, version: u32) -> Self {
         let r = &t.request;
         Self {
             id: t.id,
@@ -76,6 +81,7 @@ impl From<&Task> for Record {
             acceptance: r.acceptance.clone(),
             status: status_name(t.status()).into(),
             progress: Some(ProgressRecord::from(t)),
+            paused: (version == MANAGED_VERSION).then_some(t.paused),
             parent: t.parent,
             executor: t.executor.clone(),
             handoff: t.handoff,
@@ -87,7 +93,12 @@ impl Record {
     fn into_task(self, owner: u32, version: u32) -> Result<Task> {
         ensure!(self.owner == owner, "task owner mismatch");
         ensure!(
-            self.parent.is_none() && self.executor.is_none() && self.handoff == 0,
+            self.parent.is_none()
+                && if version == MANAGED_VERSION {
+                    self.paused.is_some()
+                } else {
+                    self.paused.is_none() && self.handoff == 0 && self.executor.is_none()
+                },
             "unsupported task state"
         );
         let mut task = Task::create(
@@ -100,11 +111,20 @@ impl Record {
                 acceptance: self.acceptance,
             },
         )?;
+        task.paused = self.paused.unwrap_or(false);
+        task.handoff = self.handoff;
+        task.executor = self.executor;
         match (version, self.progress) {
             (1, None) => {}
-            (VERSION, Some(progress)) => progress.restore(&mut task, &self.status)?,
+            (OWNER_VERSION | MANAGED_VERSION, Some(progress)) => {
+                progress.restore(&mut task, &self.status)?
+            }
             _ => anyhow::bail!("progress does not match storage version"),
         }
+        ensure!(
+            version == MANAGED_VERSION || task.actions.iter().all(|a| a.execution.is_none()),
+            "execution metadata requires v3"
+        );
         ensure!(
             self.status == status_name(task.status()),
             "unsupported task state"
@@ -116,6 +136,43 @@ impl Record {
 pub struct Store {
     dir: PathBuf,
     owner: u32,
+}
+impl Store {
+    #[cfg(test)]
+    pub(crate) fn for_test(dir: PathBuf) -> Self {
+        Self {
+            dir,
+            owner: rustix::process::geteuid().as_raw(),
+        }
+    }
+}
+
+impl crate::application::execution::ExecutionStore for Store {
+    // Used only by the local authority. The directory and task are reloaded
+    // under the same lock at reservation, submission and receipt commit.
+    fn guarded<R>(
+        &self,
+        identity: (u64, u64),
+        id: u64,
+        edit: impl FnOnce(&mut Task) -> Result<R>,
+    ) -> Result<R> {
+        let dir = self.lock()?;
+        let meta = dir.metadata()?;
+        ensure!((meta.dev(), meta.ino()) == identity, "different task store");
+        let mut state = self.load(&dir)?;
+        let task = state
+            .tasks
+            .iter_mut()
+            .find(|t| t.id == id)
+            .context("task not found")?;
+        let original = task.clone();
+        let result = edit(task)?;
+        if task != &original {
+            task.validate_history()?;
+            self.save(&dir, &state)?;
+        }
+        Ok(result)
+    }
 }
 impl Store {
     pub fn local() -> Result<Self> {
@@ -133,6 +190,12 @@ impl Store {
             dir: root.join("pikanix"),
             owner: rustix::process::geteuid().as_raw(),
         })
+    }
+
+    pub(crate) fn identity(&self) -> Result<(u64, u64)> {
+        let dir = self.lock()?;
+        let meta = dir.metadata()?;
+        Ok((meta.dev(), meta.ino()))
     }
 
     // Lock the directory inode, which remains stable across tasks.json replacement.
@@ -175,18 +238,19 @@ impl Store {
     fn load(&self, dir: &File) -> Result<Loaded> {
         let Some(original) = self.read_private(dir, STATE)? else {
             ensure!(
-                self.read_private(dir, BACKUP)?.is_none(),
-                "{STATE} missing but {BACKUP} exists; inspect both snapshots before continuing"
+                self.read_private(dir, V1_BACKUP)?.is_none()
+                    && self.read_private(dir, V2_BACKUP)?.is_none(),
+                "{STATE} missing but a backup exists; inspect snapshots before continuing"
             );
             return Ok(Loaded {
-                version: VERSION,
+                version: OWNER_VERSION,
                 original: None,
                 tasks: vec![],
             });
         };
         let data: Snapshot = serde_json::from_slice(&original).context("invalid tasks.json")?;
         ensure!(
-            matches!(data.version, 1 | VERSION),
+            matches!(data.version, 1 | OWNER_VERSION | MANAGED_VERSION),
             "unsupported task storage version {}",
             data.version
         );
@@ -214,19 +278,41 @@ impl Store {
     }
 
     fn save(&self, dir: &File, state: &Loaded) -> Result<()> {
-        if state.version == 1 {
-            let old = state.original.as_deref().context("missing v1 snapshot")?;
-            if self.read_private(dir, BACKUP)?.is_none() {
-                self.replace(dir, old, None, BACKUP)?;
+        let version = if state.version == MANAGED_VERSION
+            || state
+                .tasks
+                .iter()
+                .any(|task| task.handoff > 0 || task.actions.iter().any(|a| a.execution.is_some()))
+        {
+            MANAGED_VERSION
+        } else {
+            OWNER_VERSION
+        };
+        if state.version < version {
+            let backup = if state.version == 1 {
+                V1_BACKUP
+            } else {
+                V2_BACKUP
+            };
+            let old = state
+                .original
+                .as_deref()
+                .context("missing previous snapshot")?;
+            if self.read_private(dir, backup)?.is_none() {
+                self.replace(dir, old, None, backup)?;
             }
             ensure!(
-                self.read_private(dir, BACKUP)?.as_deref() == Some(old),
-                "existing {BACKUP} does not match v1 data; preserve both files and inspect before upgrading"
+                self.read_private(dir, backup)?.as_deref() == Some(old),
+                "existing {backup} does not match current data; preserve both files and inspect before upgrading"
             );
         }
         let data = Snapshot {
-            version: VERSION,
-            tasks: state.tasks.iter().map(Record::from).collect(),
+            version,
+            tasks: state
+                .tasks
+                .iter()
+                .map(|t| Record::from_task(t, version))
+                .collect(),
         };
         let bytes = serde_json::to_vec_pretty(&data)?;
         self.replace(dir, &bytes, state.original.as_deref(), STATE)

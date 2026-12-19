@@ -1,5 +1,6 @@
 mod action;
 mod artifact;
+mod capability;
 mod task;
 use crate::{application::task::Tasks, storage::json::Store};
 use anyhow::Context;
@@ -28,13 +29,29 @@ fn string(args: &ArgMatches, key: &str) -> String {
 pub fn run() -> anyhow::Result<()> {
     let args = Command::new("pikanix")
         .version(env!("CARGO_PKG_VERSION"))
-        .about("Record local tasks and owner-reported progress. No commands are executed.")
+        .about("Record tasks and request policy-controlled NixOS capabilities.")
         .subcommand_required(true)
         .arg_required_else_help(true)
+        .subcommand(
+            Command::new("executor")
+                .about("Local policy enforcement")
+                .subcommand_required(true)
+                .subcommand(
+                    Command::new("serve")
+                        .about("Run the foreground executor using the installed NixOS policy"),
+                ),
+        )
+        .subcommand(capability::command())
         .subcommand(task::command())
         .subcommand(action::command())
         .subcommand(artifact::command())
         .get_matches();
+    if let Some(args) = args.subcommand_matches("capability") {
+        return capability::run(args);
+    }
+    if args.subcommand_matches("executor").is_some() {
+        return crate::gateway::serve(&Store::local()?, &crate::nixos::NixOS);
+    }
     let tasks = Tasks(Store::local()?);
     match args.subcommand() {
         Some(("task", args)) => task::run(args, tasks),

@@ -64,9 +64,29 @@ fn show(task: &Task, id: &str) -> Result<()> {
     writeln!(out, "Task status: {:?}", task.status())?;
     writeln!(
         out,
-        "Task: {}\nAction: {}\nCapability: {}\nCapability version: {}\nBaseline: {}\nSource: local owner",
-        task.id, id, a.intent.capability, a.intent.capability_version, a.intent.baseline
+        "Task: {}\nAction: {}\nCapability: {}\nCapability version: {}\nBaseline: {}\nSource: {}",
+        task.id,
+        id,
+        a.intent.capability,
+        a.intent.capability_version,
+        a.intent.baseline,
+        a.source().replace('-', " ")
     )?;
+    if let Some(exec) = &a.execution {
+        writeln!(out, "Resource: {}", exec.resource)?;
+        for (label, stamp) in [
+            ("Started", Some(&exec.started)),
+            ("Checked", exec.checked.as_ref()),
+        ] {
+            if let Some(s) = stamp {
+                writeln!(
+                    out,
+                    "{label} by: {}  Handoff: {}  Grant expiry (Unix seconds): {}",
+                    s.instance, s.handoff, s.expires
+                )?;
+            }
+        }
+    }
     for (index, t) in a.attempts.iter().enumerate() {
         let attempt = index as u64 + 1;
         writeln!(out, "Attempt {attempt}: {:?}", t.step())?;

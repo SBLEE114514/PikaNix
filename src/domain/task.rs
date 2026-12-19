@@ -37,6 +37,7 @@ impl Request {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Status {
     Created,
+    Paused,
     InProgress,
     NeedsReview,
     Retryable,
@@ -52,9 +53,19 @@ pub enum Closure {
     Cancelled,
 }
 
-/// The complete set of local progress edits. No edit can change ownership,
-/// authority, executor identity, task inputs, or an existing observation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Control {
+    Revoke,
+    Resume,
+    Handoff,
+}
+
+/// Owner edits can fence a worker, never create a grant or supply an identity.
 pub enum Change {
+    Control {
+        operation: Control,
+        after: u64,
+    },
     Begin(Intent),
     Retry {
         action: String,
@@ -89,6 +100,7 @@ pub struct Task {
     pub parent: Option<u64>,
     pub executor: Option<String>,
     pub handoff: u64,
+    pub paused: bool,
 }
 
 impl Task {
@@ -105,6 +117,7 @@ impl Task {
             parent: None,
             executor: None,
             handoff: 0,
+            paused: false,
         })
     }
 
@@ -112,8 +125,14 @@ impl Task {
         match &self.closure {
             Some(Closure::Completed(_)) => Status::Completed,
             Some(Closure::Cancelled) => Status::Cancelled,
+            None if self.paused => Status::Paused,
             None => match self.actions.last().map(Action::latest) {
                 None => Status::Created,
+                Some(Step::AwaitingReceipt)
+                    if self.actions.last().is_some_and(|a| a.execution.is_some()) =>
+                {
+                    Status::NeedsReview
+                }
                 Some(Step::AwaitingReceipt) => Status::InProgress,
                 Some(Step::NeedsReview) => Status::NeedsReview,
                 Some(Step::Verified) => Status::ReadyForAcceptance,
@@ -143,7 +162,42 @@ impl Task {
     }
 
     pub fn apply(&mut self, change: Change) -> Result<()> {
+        if self.paused {
+            ensure!(
+                matches!(change, Change::Control { .. } | Change::Cancel),
+                "task is paused"
+            );
+        }
+        let target = match &change {
+            Change::Begin(intent) => Some(&intent.id),
+            Change::Retry { action, .. }
+            | Change::Verify { action, .. }
+            | Change::Receipt { action, .. } => Some(action),
+            Change::Attach(a) => Some(&a.action),
+            _ => None,
+        };
+        if let Some(id) = target {
+            ensure!(
+                !self
+                    .actions
+                    .iter()
+                    .any(|a| &a.intent.id == id && a.execution.is_some()),
+                "managed actions can only be updated by the executor"
+            );
+        }
         match change {
+            Change::Control { operation, after } => {
+                self.open()?;
+                ensure!(self.handoff == after, "stale handoff sequence");
+                ensure!(
+                    self.paused == (operation == Control::Resume),
+                    "invalid control for current task state"
+                );
+                self.handoff = after.checked_add(1).context("handoff sequence exhausted")?;
+                self.paused = operation == Control::Revoke;
+                self.executor = None;
+                Ok(())
+            }
             Change::Begin(intent) => self.begin(intent),
             Change::Retry { action, after } => self.retry(&action, after),
             Change::Receipt {
@@ -183,6 +237,7 @@ impl Task {
         intent.validate()?;
         self.actions.push(Action {
             intent,
+            execution: None,
             attempts: vec![Attempt::default()],
         });
         Ok(())
@@ -257,15 +312,60 @@ impl Task {
                 "all actions must be verified before completion"
             );
         }
+        self.executor = None;
+        self.paused = false;
         self.closure = Some(closure);
         Ok(())
     }
 
     // Recheck the entire history at the storage boundary, without dispatching work.
     pub fn validate_history(&self) -> Result<()> {
+        ensure!(
+            !self.paused || (self.closure.is_none() && self.handoff > 0 && self.executor.is_none()),
+            "invalid pause state"
+        );
         let mut actions = HashSet::new();
         for (i, action) in self.actions.iter().enumerate() {
             action.validate()?;
+            if let Some(execution) = &action.execution {
+                let cap = super::capability::Capability::lookup(&action.intent.capability)?;
+                ensure!(
+                    execution.resource == self.request.scope
+                        && cap.resource() == execution.resource
+                        && cap.version() == action.intent.capability_version,
+                    "managed action scope or version mismatch"
+                );
+                ensure!(
+                    execution.started.handoff <= self.handoff
+                        && execution
+                            .checked
+                            .as_ref()
+                            .is_none_or(|check| check.handoff <= self.handoff),
+                    "future execution generation"
+                );
+                let results = self
+                    .artifacts
+                    .iter()
+                    .filter(|a| a.action == action.intent.id)
+                    .collect::<Vec<_>>();
+                if let Some(check) = &action.attempts[0].verification {
+                    ensure!(
+                        results.len() == 1
+                            && results[0].reference == check.evidence
+                            && results[0].id == format!("result.{}", action.intent.id)
+                            && results[0].version == action.intent.capability_version,
+                        "managed artifact mismatch"
+                    );
+                } else {
+                    ensure!(results.is_empty(), "unverified managed artifact");
+                    ensure!(
+                        self.executor.is_some()
+                            || execution.started.handoff < self.handoff
+                            || self.closure == Some(Closure::Cancelled),
+                        "pending managed action lost its executor without a handoff"
+                    );
+                }
+            }
             ensure!(actions.insert(&action.intent.id), "duplicate action ID");
             if i + 1 < self.actions.len() || matches!(self.closure, Some(Closure::Completed(_))) {
                 ensure!(
@@ -273,6 +373,23 @@ impl Task {
                     "unfinished earlier action"
                 );
             }
+        }
+        if let Some(instance) = &self.executor {
+            let exec = self
+                .actions
+                .last()
+                .and_then(|a| a.execution.as_ref())
+                .context("missing managed execution")?;
+            ensure!(
+                self.closure.is_none()
+                    && !self.paused
+                    && exec.checked.is_none()
+                    && instance.len() == 32
+                    && instance.bytes().all(|c| c.is_ascii_hexdigit())
+                    && ((exec.started.handoff == self.handoff)
+                        == (&exec.started.instance == instance)),
+                "invalid active executor"
+            );
         }
         if let Some(Closure::Completed(evidence)) = &self.closure {
             ensure!(!self.actions.is_empty(), "completion without actions");
