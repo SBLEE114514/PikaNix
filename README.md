@@ -8,6 +8,7 @@
 </p>
 
 <p align="center">
+  <a href="#try-the-cli">Try the CLI</a> ·
   <a href="#example">Example</a> ·
   <a href="#design">Design</a> ·
   <a href="#roadmap">Roadmap</a> ·
@@ -16,22 +17,34 @@
 </p>
 
 > [!NOTE]
-> **Local CLI prototype.** You can record and inspect tasks. Execution, policy enforcement, and NixOS module and flake packaging are planned.
+> **Local CLI prototype.** Track tasks, attempts, receipts, verification and artifact references across restarts. The records come from the local user. Managed execution, policy enforcement and NixOS packaging are planned.
 
 ## Try the CLI
 
-With Rust 1.89 or newer and Cargo, run these commands from the project root.
+With Rust 1.89 or newer and Cargo, run this example from the project root. It uses a temporary state directory and sample evidence. PikaNix records the build steps without launching the example build or opening the report.
 
 ```sh
 cargo build --locked
-id=$(./target/debug/pikanix task create \
-  --goal "Build this project" --scope "./" \
-  --constraint "Keep source code local" --acceptance "Build succeeds")
-./target/debug/pikanix task list
-./target/debug/pikanix task show "$id"
+(
+  set -e
+  XDG_STATE_HOME=$(mktemp -d)
+  export XDG_STATE_HOME
+  p=./target/debug/pikanix
+  id=$("$p" task create --goal "Build this project" --scope "./" \
+    --constraint "Keep source code local" --acceptance "Tests pass")
+  "$p" action begin "$id" build --capability project.build --capability-version 1 --baseline rev-42
+  "$p" action receipt "$id" build --attempt 1 --outcome succeeded --evidence job-17
+  "$p" artifact add "$id" report --action build --attempt 1 --version 1 \
+    --reference report-17 --retain-until 2000000000
+  "$p" action verify "$id" build --attempt 1 --outcome succeeded --evidence tests-17
+  "$p" task complete "$id" --evidence review-17
+  "$p" task show "$id"
+)
 ```
 
-Each invocation reads the same per-user task file at `$XDG_STATE_HOME/pikanix/tasks.json` or `~/.local/state/pikanix/tasks.json` if the variable is unset or relative. Use `--constraint` repeatedly for multiple requirements. Scope and constraints are recorded as text. Creating a task grants no permissions and runs no commands. Keep secrets out of task descriptions and command arguments.
+Use `task list`, `action show TASK ACTION` and `artifact show TASK ARTIFACT` to inspect progress. If a receipt is missing, check the original job. Only verified non-execution permits a retry. Task and artifact IDs confer no permissions. Keep secrets out of command arguments and evidence.
+
+State lives in `$XDG_STATE_HOME/pikanix/tasks.json` or `~/.local/state/pikanix/tasks.json` when the variable is unset or relative. **Upgrading from P0** automatically saves `tasks.v1.json.bak` before the first successful write to a v1 store. See the [CLI and recovery guide (中文)](./docs/task-progress.md) for failure cases and rollback.
 
 Run `cargo test --workspace --locked` to exercise the CLI in temporary directories.
 
@@ -104,6 +117,7 @@ The first milestone is one end-to-end workflow on NixOS, with failure cases test
 
 - [x] Project principles, architecture draft, and development guidelines.
 - [x] Rust task model, local persistence, and a CLI to create and inspect tasks.
+- [x] Local action history, owner-reported receipts and checks, artifact metadata, task acceptance and cancellation.
 - [ ] Capability registry and one constrained, verifiable NixOS workflow.
 - [ ] Managed execution, task authorization, and recovery checks.
 - [ ] Replaceable agent and inference integration.
@@ -113,6 +127,7 @@ Later work can extend the set of capabilities, user-owned memory, service automa
 
 ## Documentation
 
+- [Task progress and recovery](./docs/task-progress.md) — CLI walkthrough, retry rules and storage migration (Chinese).
 - [Architecture v0.4](./Agent-native-NixOS-v0.4.md) — the complete design and proposed acceptance tests (Chinese).
 - [AGENTS.md](./AGENTS.md) — engineering constraints and verification guidelines for Codex and contributors (Chinese).
 
@@ -130,9 +145,9 @@ PikaNix 是一个仅面向 NixOS 的 Agent 原生系统项目，致力于让 AI 
 
 例如，用户要求在临时环境中编译项目，并禁止外传源码。即使中途关闭会话，下一位获授权的执行者也应先检查原构建和回执，避免重复启动作业。
 
-首个 Rust 原型已支持在命令行创建、列出和查看任务。关闭终端后，重新运行 CLI 仍能读取原记录。参见[运行示例](#try-the-cli)。
+Rust CLI 已支持记录操作意图、每次尝试的回执和核验结果、产物来源，以及任务验收与取消。重新打开终端后，可以按原编号核对进度。参见[运行示例](#try-the-cli)和[任务进度与恢复指南](./docs/task-progress.md)。
 
-当前版本仅记录目标、范围、约束和验收条件，不授予权限或执行任务。NixOS Module 和 Flake 仍在规划中。
+当前版本由本地用户填写回执和核验依据，不授予权限、不执行任务，也不读取产物内容。NixOS Module 和 Flake 仍在规划中。
 
 项目采用双许可证，可任选 [MIT](./LICENSE-MIT) 或 [Apache-2.0](./LICENSE-APACHE)。
 

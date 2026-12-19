@@ -1,4 +1,10 @@
-use anyhow::{Result, ensure};
+use super::{
+    action::{Action, Attempt, Intent, Observation, Step},
+    artifact::Artifact,
+    text,
+};
+use anyhow::{Context, Result, ensure};
+use std::collections::HashSet;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Request {
@@ -22,26 +28,60 @@ impl Request {
         .into_iter()
         .chain(self.constraints.iter().map(|c| ("constraint", c)))
         {
-            ensure!(
-                !value.trim().is_empty() && !value.chars().any(char::is_control),
-                "{key} must be nonblank text without control characters"
-            );
+            text(key, value)?;
         }
         Ok(())
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Status {
     Created,
+    InProgress,
+    NeedsReview,
+    Retryable,
+    Failed,
+    ReadyForAcceptance,
+    Completed,
+    Cancelled,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Closure {
+    Completed(String),
+    Cancelled,
+}
+
+/// The complete set of local progress edits. No edit can change ownership,
+/// authority, executor identity, task inputs, or an existing observation.
+pub enum Change {
+    Begin(Intent),
+    Retry {
+        action: String,
+        after: u64,
+    },
+    Receipt {
+        action: String,
+        attempt: u64,
+        value: Observation,
+    },
+    Verify {
+        action: String,
+        attempt: u64,
+        value: Observation,
+    },
+    Attach(Artifact),
+    Close(Closure),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Task {
     pub id: u64,
     pub owner: u32,
     pub request: Request,
-    pub status: Status,
+    pub actions: Vec<Action>,
+    pub artifacts: Vec<Artifact>,
+    pub closure: Option<Closure>,
     pub parent: Option<u64>,
     pub executor: Option<String>,
     pub handoff: u64,
@@ -55,11 +95,185 @@ impl Task {
             id,
             owner,
             request,
-            status: Status::Created,
+            actions: vec![],
+            artifacts: vec![],
+            closure: None,
             parent: None,
             executor: None,
             handoff: 0,
         })
+    }
+
+    pub fn status(&self) -> Status {
+        match &self.closure {
+            Some(Closure::Completed(_)) => Status::Completed,
+            Some(Closure::Cancelled) => Status::Cancelled,
+            None => match self.actions.last().map(Action::latest) {
+                None => Status::Created,
+                Some(Step::AwaitingReceipt) => Status::InProgress,
+                Some(Step::NeedsReview) => Status::NeedsReview,
+                Some(Step::Verified) => Status::ReadyForAcceptance,
+                Some(Step::NotRun) => Status::Retryable,
+                Some(Step::Failed) => Status::Failed,
+            },
+        }
+    }
+
+    pub fn action(&self, id: &str) -> Result<&Action> {
+        self.actions
+            .iter()
+            .find(|a| a.intent.id == id)
+            .context("action not found")
+    }
+
+    pub fn artifact(&self, id: &str) -> Result<&Artifact> {
+        self.artifacts
+            .iter()
+            .find(|a| a.id == id)
+            .context("artifact not found")
+    }
+
+    fn open(&self) -> Result<()> {
+        ensure!(self.closure.is_none(), "task is closed");
+        Ok(())
+    }
+
+    pub fn apply(&mut self, change: Change) -> Result<()> {
+        match change {
+            Change::Begin(intent) => self.begin(intent),
+            Change::Retry { action, after } => self.retry(&action, after),
+            Change::Receipt {
+                action,
+                attempt,
+                value,
+            } => self.observe(&action, attempt, value, |t| &mut t.receipt),
+            Change::Verify {
+                action,
+                attempt,
+                value,
+            } => self.observe(&action, attempt, value, |t| &mut t.verification),
+            Change::Attach(artifact) => self.attach(artifact),
+            Change::Close(end) => self.close(end),
+        }
+    }
+
+    fn begin(&mut self, intent: Intent) -> Result<()> {
+        if let Ok(old) = self.action(&intent.id) {
+            ensure!(
+                old.intent == intent,
+                "action ID already has a different intent"
+            );
+            return Ok(());
+        }
+        ensure!(
+            matches!(self.status(), Status::Created | Status::ReadyForAcceptance),
+            "cannot begin another action until previous work is verified"
+        );
+        intent.validate()?;
+        self.actions.push(Action {
+            intent,
+            attempts: vec![Attempt::default()],
+        });
+        Ok(())
+    }
+
+    fn retry(&mut self, id: &str, after: u64) -> Result<()> {
+        let action = self.action(id)?;
+        ensure!(
+            action.attempt(after)?.step() == Step::NotRun,
+            "retry requires verified non-execution of the previous attempt"
+        );
+        if after < action.attempts.len() as u64 {
+            return Ok(());
+        }
+        self.open()?;
+        let current = self.actions.last_mut().context("missing action")?;
+        ensure!(current.intent.id == id, "stale action");
+        current.attempts.push(Attempt::default());
+        Ok(())
+    }
+
+    fn observe(
+        &mut self,
+        id: &str,
+        number: u64,
+        value: Observation,
+        field: impl FnOnce(&mut Attempt) -> &mut Option<Observation>,
+    ) -> Result<()> {
+        let mut next = self.action(id)?.attempt(number)?.clone();
+        let slot = field(&mut next);
+        if let Some(old) = slot {
+            ensure!(*old == value, "conflicting observation for this attempt");
+            return Ok(());
+        }
+        self.open()?;
+        *slot = Some(value);
+        next.validate()?;
+        // Only the current attempt can have an empty receipt or verification.
+        let current = self.actions.last_mut().context("missing action")?;
+        ensure!(
+            current.intent.id == id && current.attempts.len() as u64 == number,
+            "stale attempt"
+        );
+        *current.attempts.last_mut().context("missing attempt")? = next;
+        Ok(())
+    }
+
+    fn attach(&mut self, artifact: Artifact) -> Result<()> {
+        if let Ok(old) = self.artifact(&artifact.id) {
+            ensure!(
+                old == &artifact,
+                "artifact ID already has different metadata"
+            );
+            return Ok(());
+        }
+        self.open()?;
+        artifact.validate()?;
+        self.action(&artifact.action)?.attempt(artifact.attempt)?;
+        self.artifacts.push(artifact);
+        Ok(())
+    }
+
+    fn close(&mut self, closure: Closure) -> Result<()> {
+        if self.closure.as_ref() == Some(&closure) {
+            return Ok(());
+        }
+        self.open()?;
+        if let Closure::Completed(evidence) = &closure {
+            text("acceptance evidence", evidence)?;
+            ensure!(
+                self.status() == Status::ReadyForAcceptance,
+                "all actions must be verified before completion"
+            );
+        }
+        self.closure = Some(closure);
+        Ok(())
+    }
+
+    // Recheck the entire history at the storage boundary, without dispatching work.
+    pub fn validate_history(&self) -> Result<()> {
+        let mut actions = HashSet::new();
+        for (i, action) in self.actions.iter().enumerate() {
+            action.validate()?;
+            ensure!(actions.insert(&action.intent.id), "duplicate action ID");
+            if i + 1 < self.actions.len() || matches!(self.closure, Some(Closure::Completed(_))) {
+                ensure!(
+                    action.latest() == Step::Verified,
+                    "unfinished earlier action"
+                );
+            }
+        }
+        if let Some(Closure::Completed(evidence)) = &self.closure {
+            ensure!(!self.actions.is_empty(), "completion without actions");
+            text("acceptance evidence", evidence)?;
+        }
+        let mut artifacts = HashSet::new();
+        for artifact in &self.artifacts {
+            artifact.validate()?;
+            ensure!(artifacts.insert(&artifact.id), "duplicate artifact ID");
+            self.action(&artifact.action)?.attempt(artifact.attempt)?;
+        }
+        Ok(())
     }
 }
 

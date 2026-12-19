@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "tasks": [
+    {
+      "id": 1,
+      "owner": 1000,
+      "goal": "Build P0",
+      "scope": "./",
+      "constraints": [
+        "Stay local"
+      ],
+      "acceptance": "Build succeeds",
+      "status": "Created",
+      "parent": null,
+      "executor": null,
+      "handoff": 0
+    }
+  ]
+}

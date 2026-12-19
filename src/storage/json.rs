@@ -1,21 +1,45 @@
+use super::progress::ProgressRecord;
 use crate::{
     application::task::Repository,
-    domain::task::{Request, Status, Task},
+    domain::task::{Change, Request, Status, Task},
 };
 use anyhow::{Context, Result, ensure};
 use rustix::{
-    fs::{AtFlags, Mode, OFlags, openat, renameat, unlinkat},
+    fs::{AtFlags, Mode, OFlags, RenameFlags, openat, renameat, renameat_with, unlinkat},
     io::Errno,
 };
 use serde::{Deserialize, Serialize};
 use std::{
     env,
     fs::{DirBuilder, File},
+    io::{Read, Write},
     os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
     path::PathBuf,
 };
 
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
+const STATE: &str = "tasks.json";
+const BACKUP: &str = "tasks.v1.json.bak";
+
+struct Loaded {
+    version: u32,
+    original: Option<Vec<u8>>,
+    tasks: Vec<Task>,
+}
+
+fn status_name(status: Status) -> &'static str {
+    match status {
+        Status::Created => "Created",
+        Status::InProgress => "InProgress",
+        Status::NeedsReview => "NeedsReview",
+        Status::Retryable => "Retryable",
+        Status::ReadyForAcceptance => "ReadyForAcceptance",
+        Status::Completed => "Completed",
+        Status::Failed => "Failed",
+        Status::Cancelled => "Cancelled",
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Snapshot {
@@ -36,6 +60,7 @@ struct Record {
     parent: Option<u64>,
     executor: Option<String>,
     handoff: u64,
+    progress: Option<ProgressRecord>,
 }
 
 impl From<&Task> for Record {
@@ -48,9 +73,8 @@ impl From<&Task> for Record {
             scope: r.scope.clone(),
             constraints: r.constraints.clone(),
             acceptance: r.acceptance.clone(),
-            status: match t.status {
-                Status::Created => "Created".into(),
-            },
+            status: status_name(t.status()).into(),
+            progress: Some(ProgressRecord::from(t)),
             parent: t.parent,
             executor: t.executor.clone(),
             handoff: t.handoff,
@@ -59,16 +83,13 @@ impl From<&Task> for Record {
 }
 
 impl Record {
-    fn into_task(self, owner: u32) -> Result<Task> {
+    fn into_task(self, owner: u32, version: u32) -> Result<Task> {
         ensure!(self.owner == owner, "task owner mismatch");
         ensure!(
-            self.status == "Created"
-                && self.parent.is_none()
-                && self.executor.is_none()
-                && self.handoff == 0,
+            self.parent.is_none() && self.executor.is_none() && self.handoff == 0,
             "unsupported task state"
         );
-        Task::create(
+        let mut task = Task::create(
             self.id,
             self.owner,
             Request {
@@ -77,7 +98,17 @@ impl Record {
                 constraints: self.constraints,
                 acceptance: self.acceptance,
             },
-        )
+        )?;
+        match (version, self.progress) {
+            (1, None) => {}
+            (VERSION, Some(progress)) => progress.restore(&mut task, &self.status)?,
+            _ => anyhow::bail!("progress does not match storage version"),
+        }
+        ensure!(
+            self.status == status_name(task.status()),
+            "unsupported task state"
+        );
+        Ok(task)
     }
 }
 
@@ -123,39 +154,73 @@ impl Store {
         Ok(dir)
     }
 
-    fn load(&self, dir: &File) -> Result<Vec<Task>> {
+    fn read_private(&self, dir: &File, name: &str) -> Result<Option<Vec<u8>>> {
         let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
-        let file = match openat(dir, "tasks.json", flags, Mode::empty()) {
+        let mut file = match openat(dir, name, flags, Mode::empty()) {
             Ok(fd) => File::from(fd),
-            Err(Errno::NOENT) => return Ok(vec![]),
+            Err(Errno::NOENT) => return Ok(None),
             Err(e) => return Err(e.into()),
         };
         let meta = file.metadata()?;
         ensure!(
             meta.is_file() && meta.uid() == self.owner && meta.mode() & 0o077 == 0,
-            "expected private tasks.json owned by current user"
+            "expected private {name} owned by current user"
         );
-        let data: Snapshot = serde_json::from_reader(file).context("invalid tasks.json")?;
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)?;
+        Ok(Some(bytes))
+    }
+
+    fn load(&self, dir: &File) -> Result<Loaded> {
+        let Some(original) = self.read_private(dir, STATE)? else {
+            return Ok(Loaded {
+                version: VERSION,
+                original: None,
+                tasks: vec![],
+            });
+        };
+        let data: Snapshot = serde_json::from_slice(&original).context("invalid tasks.json")?;
         ensure!(
-            data.version == VERSION,
+            matches!(data.version, 1 | VERSION),
             "unsupported task storage version {}",
             data.version
         );
-        data.tasks
+        let tasks = data
+            .tasks
             .into_iter()
             .enumerate()
             .map(|(index, r)| {
                 ensure!(r.id == index as u64 + 1, "invalid task ID sequence");
-                r.into_task(self.owner)
+                r.into_task(self.owner, data.version)
             })
-            .collect()
+            .collect::<Result<Vec<_>>>()?;
+        Ok(Loaded {
+            version: data.version,
+            original: Some(original),
+            tasks,
+        })
     }
 
-    fn save(&self, dir: &File, tasks: &[Task]) -> Result<()> {
+    fn save(&self, dir: &File, state: &Loaded) -> Result<()> {
+        if state.version == 1 {
+            let old = state.original.as_deref().context("missing v1 snapshot")?;
+            if self.read_private(dir, BACKUP)?.is_none() {
+                self.replace(dir, old, None, BACKUP)?;
+            }
+            ensure!(
+                self.read_private(dir, BACKUP)?.as_deref() == Some(old),
+                "existing {BACKUP} does not match v1 data; preserve both files and inspect before upgrading"
+            );
+        }
         let data = Snapshot {
             version: VERSION,
-            tasks: tasks.iter().map(Record::from).collect(),
+            tasks: state.tasks.iter().map(Record::from).collect(),
         };
+        let bytes = serde_json::to_vec_pretty(&data)?;
+        self.replace(dir, &bytes, state.original.as_deref(), STATE)
+    }
+
+    fn replace(&self, dir: &File, bytes: &[u8], original: Option<&[u8]>, name: &str) -> Result<()> {
         let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC;
         let mut attempt = 1u64;
         let (tmp, mut file) = loop {
@@ -167,9 +232,17 @@ impl Store {
             }
         };
         let result = (|| -> Result<()> {
-            serde_json::to_writer_pretty(&mut file, &data)?;
+            file.write_all(bytes)?;
             file.sync_all()?;
-            renameat(dir, &tmp, dir, "tasks.json")?;
+            if let Some(expected) = original {
+                ensure!(
+                    self.read_private(dir, name)?.as_deref() == Some(expected),
+                    "{name} changed during update; reload before retrying"
+                );
+                renameat(dir, &tmp, dir, name)?;
+            } else {
+                renameat_with(dir, &tmp, dir, name, RenameFlags::NOREPLACE)?;
+            }
             Ok(())
         })();
         if result.is_err() {
@@ -184,15 +257,32 @@ impl Store {
 impl Repository for Store {
     fn insert(&self, request: Request) -> Result<Task> {
         let dir = self.lock()?;
-        let mut tasks = self.load(&dir)?;
-        let task = Task::create(tasks.len() as u64 + 1, self.owner, request)?;
-        tasks.push(task);
-        self.save(&dir, &tasks)?;
-        Ok(tasks.pop().expect("just inserted"))
+        let mut state = self.load(&dir)?;
+        let task = Task::create(state.tasks.len() as u64 + 1, self.owner, request)?;
+        state.tasks.push(task);
+        self.save(&dir, &state)?;
+        Ok(state.tasks.pop().expect("just inserted"))
+    }
+    fn update(&self, id: u64, change: Change) -> Result<Task> {
+        let dir = self.lock()?;
+        let mut state = self.load(&dir)?;
+        let task = state
+            .tasks
+            .iter_mut()
+            .find(|t| t.id == id)
+            .with_context(|| format!("task {id} not found"))?;
+        let mut updated = task.clone();
+        updated.apply(change)?;
+        if &updated != task {
+            updated.validate_history()?;
+            *task = updated.clone();
+            self.save(&dir, &state)?;
+        }
+        Ok(updated)
     }
     fn list(&self) -> Result<Vec<Task>> {
         let dir = self.lock()?;
-        self.load(&dir)
+        Ok(self.load(&dir)?.tasks)
     }
 }
 
@@ -200,8 +290,7 @@ impl Repository for Store {
 mod tests {
     use super::*;
     use std::fs;
-    #[test]
-    fn interrupted_snapshot_does_not_block_next_write() {
+    fn temporary_store() -> Store {
         let dir = env::temp_dir().join(format!(
             "pikanix-test-{}-{}",
             std::process::id(),
@@ -211,10 +300,33 @@ mod tests {
                 .as_nanos()
         ));
         DirBuilder::new().mode(0o700).create(&dir).unwrap();
-        let store = Store {
-            dir: dir.clone(),
+        Store {
+            dir,
             owner: rustix::process::geteuid().as_raw(),
-        };
+        }
+    }
+
+    #[test]
+    fn a_manual_edit_between_load_and_commit_is_preserved() {
+        let store = temporary_store();
+        let dir = store.lock().unwrap();
+        let path = store.dir.join(STATE);
+        let initial = store.load(&dir).unwrap();
+        store.save(&dir, &initial).unwrap();
+        let before = store.load(&dir).unwrap();
+        let edited = br#"{"version":2,"tasks":[]} "#;
+        fs::write(&path, edited).unwrap();
+        let error = store.save(&dir, &before).unwrap_err();
+        assert!(error.to_string().contains("changed during update"));
+        assert_eq!(fs::read(&path).unwrap(), edited);
+        assert_eq!(fs::read_dir(&store.dir).unwrap().count(), 1);
+        fs::remove_dir_all(store.dir).unwrap();
+    }
+
+    #[test]
+    fn interrupted_snapshot_does_not_block_next_write() {
+        let store = temporary_store();
+        let dir = &store.dir;
         let stale = dir.join(format!(".tasks-{}-1.tmp", std::process::id()));
         fs::write(&stale, "partial").unwrap();
         let result = store.insert(Request {
@@ -224,7 +336,7 @@ mod tests {
             acceptance: "success".into(),
         });
         assert_eq!(fs::read_to_string(stale).unwrap(), "partial");
-        fs::remove_dir_all(dir).unwrap();
+        fs::remove_dir_all(&store.dir).unwrap();
         assert_eq!(result.unwrap().id, 1);
     }
 }

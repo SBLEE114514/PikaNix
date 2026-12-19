@@ -1,0 +1,65 @@
+use super::{field, number, positive, string};
+use crate::{
+    application::task::{Repository, Tasks},
+    domain::{artifact::Artifact, task::Change},
+};
+use anyhow::Result;
+use clap::{Arg, ArgMatches, Command};
+
+fn sub(name: &'static str, help: &'static str) -> Command {
+    Command::new(name).about(help).arg(positive("task")).arg(
+        Arg::new("artifact")
+            .required(true)
+            .help("Stable artifact ID within this task"),
+    )
+}
+
+pub fn command() -> Command {
+    Command::new("artifact")
+        .about("Record private metadata without opening or transferring files")
+        .subcommand_required(true)
+        .arg_required_else_help(true)
+        .subcommand(
+            sub("add", "Link an artifact to one attempt")
+                .arg(field("action"))
+                .arg(positive("attempt").long("attempt"))
+                .arg(field("version"))
+                .arg(field("reference").help("Opaque local reference"))
+                .arg(
+                    positive("retain-until")
+                        .long("retain-until")
+                        .help("Retention metadata in Unix seconds; no automatic deletion"),
+                ),
+        )
+        .subcommand(sub("show", "Inspect provenance and retention metadata"))
+}
+
+pub fn run(args: &ArgMatches, tasks: Tasks<impl Repository>) -> Result<()> {
+    let (op, m) = args.subcommand().unwrap();
+    let task = number(m, "task");
+    let id = string(m, "artifact");
+    match op {
+        "add" => {
+            let artifact = Artifact {
+                id: id.clone(),
+                action: string(m, "action"),
+                attempt: number(m, "attempt"),
+                version: string(m, "version"),
+                reference: string(m, "reference"),
+                retain_until: number(m, "retain-until"),
+            };
+            tasks.update(task, Change::Attach(artifact))?;
+            println!("{id}");
+        }
+        "show" => {
+            let t = tasks.show(task)?;
+            let a = t.artifact(&id)?;
+            println!(
+                "Task: {task}\nArtifact: {id}\nAction: {}\nAttempt: {}\nVersion: {}\nReference: {}\nVisibility: OwnerOnly\nRetain until (Unix seconds): {}",
+                a.action, a.attempt, a.version, a.reference, a.retain_until
+            );
+        }
+        _ => unreachable!(),
+    }
+    Ok(())
+}

@@ -1,0 +1,152 @@
+use super::{field, number, positive, string};
+use crate::{
+    application::task::{Repository, Tasks},
+    domain::{
+        action::{Intent, Observation, Outcome},
+        task::{Change, Task},
+    },
+};
+use anyhow::Result;
+use clap::{Arg, ArgMatches, Command};
+
+fn sub(name: &'static str, help: &'static str) -> Command {
+    Command::new(name).about(help).arg(positive("task")).arg(
+        Arg::new("action")
+            .required(true)
+            .help("Stable action ID within this task"),
+    )
+}
+
+fn observation(name: &'static str, help: &'static str) -> Command {
+    let mut outcomes = vec!["succeeded", "failed", "not-run"];
+    if name == "receipt" {
+        outcomes.push("unknown");
+    }
+    sub(name, help)
+        .arg(positive("attempt").long("attempt"))
+        .arg(field("outcome").value_parser(outcomes))
+        .arg(field("evidence").help("Local receipt or check reference, without secrets"))
+}
+
+pub fn command() -> Command {
+    Command::new("action")
+        .about("Record intent and owner-reported evidence without running a capability")
+        .subcommand_required(true)
+        .arg_required_else_help(true)
+        .subcommand(
+            sub("begin", "Record the first attempt before work starts")
+                .arg(field("capability"))
+                .arg(field("capability-version"))
+                .arg(field("baseline")),
+        )
+        .subcommand(observation(
+            "receipt",
+            "Record a result, or unknown if the receipt was lost",
+        ))
+        .subcommand(observation(
+            "verify",
+            "Record a separate check that resolves the outcome",
+        ))
+        .subcommand(
+            sub("retry", "Record a new attempt after verified non-execution").arg(
+                positive("after")
+                    .long("after")
+                    .help("Previous attempt number"),
+            ),
+        )
+        .subcommand(sub("show", "Inspect all attempts and their artifacts"))
+}
+
+fn show(task: &Task, id: &str) -> Result<()> {
+    let a = task.action(id)?;
+    println!(
+        "Task: {}\nAction: {}\nCapability: {}\nCapability version: {}\nBaseline: {}\nSource: local owner",
+        task.id, id, a.intent.capability, a.intent.capability_version, a.intent.baseline
+    );
+    for (index, t) in a.attempts.iter().enumerate() {
+        let attempt = index as u64 + 1;
+        println!("Attempt {attempt}: {:?}", t.step());
+        for (label, obs) in [("Receipt", &t.receipt), ("Verification", &t.verification)] {
+            if let Some(o) = obs {
+                println!("  {label}: {:?}  Evidence: {}", o.outcome, o.evidence);
+            } else {
+                println!("  {label}: none");
+            }
+        }
+        for artifact in task
+            .artifacts
+            .iter()
+            .filter(|item| item.action == id && item.attempt == attempt)
+        {
+            println!("  Artifact: {}  Version: {}", artifact.id, artifact.version);
+        }
+    }
+    Ok(())
+}
+
+pub fn run(args: &ArgMatches, tasks: Tasks<impl Repository>) -> Result<()> {
+    let (op, m) = args.subcommand().unwrap();
+    let task = number(m, "task");
+    let id = string(m, "action");
+    if op == "show" {
+        return show(&tasks.show(task)?, &id);
+    }
+    let (change, attempt_number) = match op {
+        "begin" => (
+            Change::Begin(Intent {
+                id: id.clone(),
+                capability: string(m, "capability"),
+                capability_version: string(m, "capability-version"),
+                baseline: string(m, "baseline"),
+            }),
+            1,
+        ),
+        "retry" => {
+            let after = number(m, "after");
+            let next = after
+                .checked_add(1)
+                .ok_or_else(|| anyhow::anyhow!("invalid previous attempt"))?;
+            (
+                Change::Retry {
+                    action: id.clone(),
+                    after,
+                },
+                next,
+            )
+        }
+        "receipt" | "verify" => {
+            let outcome = match string(m, "outcome").as_str() {
+                "succeeded" => Outcome::Succeeded,
+                "failed" => Outcome::Failed,
+                "not-run" => Outcome::NotRun,
+                "unknown" => Outcome::Unknown,
+                _ => unreachable!(),
+            };
+            let attempt = number(m, "attempt");
+            let action = id.clone();
+            let value = Observation {
+                outcome,
+                evidence: string(m, "evidence"),
+            };
+            let change = if op == "receipt" {
+                Change::Receipt {
+                    action,
+                    attempt,
+                    value,
+                }
+            } else {
+                Change::Verify {
+                    action,
+                    attempt,
+                    value,
+                }
+            };
+            (change, attempt)
+        }
+        _ => unreachable!(),
+    };
+    let t = tasks.update(task, change)?;
+    let attempt = t.action(&id)?.attempt(attempt_number)?;
+    println!("{id}\t{attempt_number}\t{:?}", attempt.step());
+    Ok(())
+}

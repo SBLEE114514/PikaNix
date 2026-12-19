@@ -1,65 +1,6 @@
-use std::{
-    fs,
-    os::unix::fs::PermissionsExt,
-    path::PathBuf,
-    process::{Command, Output, Stdio},
-    time::{SystemTime, UNIX_EPOCH},
-};
-
-const CREATE: &[&str] = &[
-    "task",
-    "create",
-    "--goal",
-    "编译项目",
-    "--scope",
-    "./",
-    "--constraint",
-    "禁止外传",
-    "--acceptance",
-    "构建成功",
-];
-
-struct State(PathBuf);
-impl State {
-    fn new() -> Self {
-        let path = std::env::temp_dir().join(format!(
-            "pikanix-{}-{}",
-            std::process::id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        fs::create_dir(&path).unwrap();
-        Self(path)
-    }
-    fn cli(&self, args: &[&str]) -> Command {
-        let mut c = Command::new(env!("CARGO_BIN_EXE_pikanix"));
-        c.env("XDG_STATE_HOME", &self.0)
-            .env_remove("HOME")
-            .args(args);
-        c
-    }
-    fn ok(&self, args: &[&str]) -> String {
-        success(self.cli(args).output().unwrap())
-    }
-    fn fails(&self, args: &[&str]) {
-        let out = self.cli(args).output().unwrap();
-        assert!(!out.status.success() && !out.stderr.is_empty(), "{out:?}");
-    }
-    fn file(&self) -> PathBuf {
-        self.0.join("pikanix/tasks.json")
-    }
-}
-impl Drop for State {
-    fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).unwrap();
-    }
-}
-fn success(out: Output) -> String {
-    assert!(out.status.success(), "{out:?}");
-    String::from_utf8(out.stdout).unwrap()
-}
+mod common;
+use common::{CREATE, State, success};
+use std::{fs, os::unix::fs::PermissionsExt, process::Stdio};
 
 #[test]
 fn task_survives_process_exit() {
@@ -113,7 +54,7 @@ fn refuses_to_overwrite_invalid_or_newer_data() {
     for (bad, error) in [
         ("{", "invalid tasks.json"),
         (
-            r#"{"version":2,"tasks":[]}"#,
+            r#"{"version":3,"tasks":[]}"#,
             "unsupported task storage version",
         ),
         (
