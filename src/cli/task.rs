@@ -1,11 +1,20 @@
 use super::{field, number, positive, saved, string};
 use crate::{
     application::task::{Repository, Tasks},
-    domain::task::{Change, Closure, Control, Request, Status},
+    domain::{
+        agent::Agent,
+        task::{Change, Closure, Control, Request, Status, TaskContext},
+    },
 };
 use anyhow::Result;
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use std::io::{self, Write};
+
+fn agent(m: &ArgMatches, key: &str) -> Result<Option<Agent>> {
+    m.get_one::<String>(key)
+        .map(|id| Agent::lookup(id))
+        .transpose()
+}
 
 pub fn command() -> Command {
     let control = |name: &'static str, help: &'static str| {
@@ -24,16 +33,30 @@ pub fn command() -> Command {
             "resume",
             "Reopen a paused task without restoring permissions",
         ))
-        .subcommand(control(
-            "handoff",
-            "Fence the previous executor before a new request",
-        ))
+        .subcommand(
+            control(
+                "handoff",
+                "Fence the previous executor and return planning to the owner unless --to is set",
+            )
+            .arg(Arg::new("to").long("to").value_name("AGENT")),
+        )
         .about("Record and inspect local tasks without executing them")
         .subcommand_required(true)
         .arg_required_else_help(true)
         .subcommand(
             Command::new("create")
                 .about("Save a task and print its ID")
+                .arg(
+                    Arg::new("agent")
+                        .long("agent")
+                        .help("Assign planning only, without granting authority"),
+                )
+                .arg(
+                    positive("session")
+                        .required(false)
+                        .long("session")
+                        .help("Link to an open session"),
+                )
                 .arg(Arg::new("goal").long("goal").required(true))
                 .arg(Arg::new("scope").long("scope").required(true))
                 .arg(
@@ -66,16 +89,22 @@ pub fn command() -> Command {
 pub fn run(args: &ArgMatches, tasks: Tasks<impl Repository>) -> Result<()> {
     match args.subcommand() {
         Some(("create", m)) => {
-            let task = tasks.create(Request {
-                goal: string(m, "goal"),
-                scope: string(m, "scope"),
-                constraints: m
-                    .get_many::<String>("constraint")
-                    .unwrap()
-                    .cloned()
-                    .collect(),
-                acceptance: string(m, "acceptance"),
-            })?;
+            let task = tasks.create(
+                Request {
+                    goal: string(m, "goal"),
+                    scope: string(m, "scope"),
+                    constraints: m
+                        .get_many::<String>("constraint")
+                        .unwrap()
+                        .cloned()
+                        .collect(),
+                    acceptance: string(m, "acceptance"),
+                },
+                TaskContext {
+                    agent: agent(m, "agent")?,
+                    session: m.get_one::<u64>("session").copied(),
+                },
+            )?;
             saved(task.id, task.id)?;
         }
         Some(("list", _)) => {
@@ -96,6 +125,14 @@ pub fn run(args: &ArgMatches, tasks: Tasks<impl Repository>) -> Result<()> {
                 t.status(),
                 r.goal,
                 r.scope
+            )?;
+            writeln!(
+                out,
+                "Agent: {}\nSession: {}",
+                t.context.agent.map_or("none", Agent::id),
+                t.context
+                    .session
+                    .map_or_else(|| "none".into(), |id| id.to_string())
             )?;
             for c in &r.constraints {
                 writeln!(out, "Constraint: {c}")?;
@@ -142,8 +179,13 @@ pub fn run(args: &ArgMatches, tasks: Tasks<impl Repository>) -> Result<()> {
                     } else if t.executor.is_some() {
                         writeln!(
                             out,
-                            "Next: inspect the original job. If the executor is gone, fence it with task handoff {} --after {} before reconciliation.",
-                            t.id, t.handoff
+                            "Next: inspect the original job. If the executor is gone, fence it with task handoff {} --after {}{} before reconciliation.",
+                            t.id,
+                            t.handoff,
+                            t.context
+                                .agent
+                                .map(|a| format!(" --to {}", a.id()))
+                                .unwrap_or_default()
                         )?;
                     } else {
                         let intent = &action.intent;
@@ -187,7 +229,7 @@ pub fn run(args: &ArgMatches, tasks: Tasks<impl Repository>) -> Result<()> {
             let operation = match op {
                 "revoke" => Control::Revoke,
                 "resume" => Control::Resume,
-                _ => Control::Handoff,
+                _ => Control::Handoff(agent(m, "to")?),
             };
             let t = tasks.update(
                 number(m, "id"),

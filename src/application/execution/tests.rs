@@ -3,7 +3,8 @@ use crate::{
     application::task::Repository,
     domain::{
         action::{Observation, Outcome},
-        task::{Change, Control, Request, Status},
+        agent::Agent,
+        task::{Change, Control, Request, Status, TaskContext},
     },
     storage::json::Store,
 };
@@ -18,19 +19,34 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
+        Self::with_context(false)
+    }
+
+    fn with_context(linked: bool) -> Self {
         let root = std::env::temp_dir().join(format!(
             "pikanix-executor-{}-{}",
             std::process::id(),
             instance_id().unwrap()
         ));
         let store = Store::for_test(root.clone());
+        let context = if linked {
+            TaskContext {
+                agent: Some(Agent::Pika),
+                session: Some(store.create_session().unwrap().id),
+            }
+        } else {
+            TaskContext::default()
+        };
         let task = store
-            .insert(Request {
-                goal: "inspect".into(),
-                scope: "nixos:current-system".into(),
-                constraints: vec!["local".into()],
-                acceptance: "known".into(),
-            })
+            .insert(
+                Request {
+                    goal: "inspect".into(),
+                    scope: "nixos:current-system".into(),
+                    constraints: vec!["local".into()],
+                    acceptance: "known".into(),
+                },
+                context,
+            )
             .unwrap();
         let call = Call {
             submitted_ms: boot_ms().unwrap(),
@@ -237,7 +253,7 @@ fn lost_result_needs_explicit_fencing_and_readonly_reconciliation() {
         .update(
             1,
             Change::Control {
-                operation: Control::Handoff,
+                operation: Control::Handoff(None),
                 after: 0,
             },
         )
@@ -268,7 +284,7 @@ fn lost_result_needs_explicit_fencing_and_readonly_reconciliation() {
 fn handoff_revocation_or_cancellation_while_waiting_blocks_late_completion() {
     for change in [
         Change::Control {
-            operation: Control::Handoff,
+            operation: Control::Handoff(None),
             after: 0,
         },
         Change::Control {
@@ -427,7 +443,7 @@ fn subsequent_execution_cannot_predate_an_earlier_check() {
         .update(
             1,
             Change::Control {
-                operation: Control::Handoff,
+                operation: Control::Handoff(None),
                 after: 0,
             },
         )
@@ -444,4 +460,79 @@ fn subsequent_execution_cannot_predate_an_earlier_check() {
     second.started.handoff = 0;
     second.checked.as_mut().unwrap().handoff = 0;
     assert!(t.validate_history().is_err());
+}
+
+#[test]
+fn closing_a_session_during_execution_neither_revokes_nor_grants() {
+    let f = Fixture::with_context(true);
+    let mut host = TestHost::new(&f);
+    host.after_start = Some(Box::new(|| {
+        f.store.set_closed(1, true).unwrap();
+    }));
+    assert_eq!(f.run(&host).unwrap(), "Verified");
+    let done = f.task();
+    assert_eq!(done.handoff, 0);
+    assert_eq!(done.context.agent, Some(Agent::Pika));
+    assert!(f.store.sessions().unwrap().0[0].closed);
+    f.store.set_closed(1, false).unwrap();
+    host.allowed.set(false);
+    assert!(f.run(&host).is_err());
+    assert_eq!(f.task(), done);
+    assert_eq!(host.calls.get(), 1);
+}
+
+#[test]
+fn another_agent_must_reconcile_a_fenced_job_and_cannot_repeat_it() {
+    let mut f = Fixture::with_context(true);
+    let mut host = TestHost::new(&f);
+    host.after_start = Some(Box::new(|| {
+        f.store
+            .update(
+                1,
+                Change::Control {
+                    operation: Control::Handoff(Some(Agent::StandIn)),
+                    after: 0,
+                },
+            )
+            .unwrap();
+    }));
+    assert!(f.run(&host).is_err());
+    drop(host.after_start.take());
+    let pending = f.task();
+    assert_eq!(
+        pending.context,
+        TaskContext {
+            agent: Some(Agent::StandIn),
+            session: Some(1)
+        }
+    );
+    assert_eq!(pending.status(), Status::NeedsReview);
+    assert!(pending.executor.is_none() && pending.artifacts.is_empty());
+    assert_eq!(host.postchecks.get(), 0);
+    assert!(f.run(&host).is_err());
+    f.call.handoff = 1;
+    assert!(f.run(&host).is_err());
+    f.call.mode = Mode::Reconcile;
+    assert_eq!(f.run(&host).unwrap(), "Reconciled");
+    f.store
+        .update(
+            1,
+            Change::Control {
+                operation: Control::Handoff(Some(Agent::Pika)),
+                after: 1,
+            },
+        )
+        .unwrap();
+    f.call.handoff = 2;
+    f.call.mode = Mode::Run;
+    assert_eq!(f.run(&host).unwrap(), "Recorded");
+    assert_eq!((host.calls.get(), host.checks.get()), (1, 1));
+    let t = f.task();
+    assert_eq!(t.context.agent, Some(Agent::Pika));
+    assert_eq!(t.actions.len(), 1);
+    assert_eq!(t.actions[0].attempts.len(), 1);
+    assert_eq!(
+        t.actions[0].attempts[0].receipt.as_ref().unwrap().outcome,
+        Outcome::Unknown
+    );
 }

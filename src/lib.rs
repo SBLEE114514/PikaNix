@@ -4,6 +4,7 @@ mod application {
     pub mod task;
 }
 mod storage {
+    mod context;
     pub mod json;
     mod progress;
 }

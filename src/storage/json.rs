@@ -1,7 +1,13 @@
-use super::progress::ProgressRecord;
+use super::{
+    context::{ContextRecord, Sessions},
+    progress::ProgressRecord,
+};
 use crate::{
     application::task::Repository,
-    domain::task::{Change, Request, Status, Task},
+    domain::{
+        session::Session,
+        task::{Change, Request, Status, Task, TaskContext},
+    },
 };
 use anyhow::{Context, Result, ensure};
 use rustix::{
@@ -19,6 +25,8 @@ use std::{
 
 const OWNER_VERSION: u32 = 2;
 const MANAGED_VERSION: u32 = 3;
+const CONTEXT_VERSION: u32 = 4;
+const V3_BACKUP: &str = "tasks.v3.json.bak";
 const STATE: &str = "tasks.json";
 const V1_BACKUP: &str = "tasks.v1.json.bak";
 const V2_BACKUP: &str = "tasks.v2.json.bak";
@@ -27,6 +35,7 @@ struct Loaded {
     version: u32,
     original: Option<Vec<u8>>,
     tasks: Vec<Task>,
+    sessions: Vec<Session>,
 }
 
 fn status_name(status: Status) -> &'static str {
@@ -48,6 +57,8 @@ fn status_name(status: Status) -> &'static str {
 struct Snapshot {
     version: u32,
     tasks: Vec<Record>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sessions: Option<Sessions>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -67,6 +78,8 @@ struct Record {
     progress: Option<ProgressRecord>,
     #[serde(skip_serializing_if = "Option::is_none")]
     paused: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    context: Option<ContextRecord>,
 }
 
 impl Record {
@@ -81,7 +94,8 @@ impl Record {
             acceptance: r.acceptance.clone(),
             status: status_name(t.status()).into(),
             progress: Some(ProgressRecord::from(t)),
-            paused: (version == MANAGED_VERSION).then_some(t.paused),
+            paused: (version >= MANAGED_VERSION).then_some(t.paused),
+            context: (version == CONTEXT_VERSION).then(|| t.context.into()),
             parent: t.parent,
             executor: t.executor.clone(),
             handoff: t.handoff,
@@ -90,11 +104,11 @@ impl Record {
 }
 
 impl Record {
-    fn into_task(self, owner: u32, version: u32) -> Result<Task> {
+    fn into_task(self, owner: u32, version: u32, session_count: usize) -> Result<Task> {
         ensure!(self.owner == owner, "task owner mismatch");
         ensure!(
             self.parent.is_none()
-                && if version == MANAGED_VERSION {
+                && if version >= MANAGED_VERSION {
                     self.paused.is_some()
                 } else {
                     self.paused.is_none() && self.handoff == 0 && self.executor.is_none()
@@ -111,18 +125,25 @@ impl Record {
                 acceptance: self.acceptance,
             },
         )?;
+        ensure!(
+            self.context.is_some() == (version == CONTEXT_VERSION),
+            "task context does not match storage version"
+        );
+        if let Some(context) = self.context {
+            task.context = context.decode(session_count)?;
+        }
         task.paused = self.paused.unwrap_or(false);
         task.handoff = self.handoff;
         task.executor = self.executor;
         match (version, self.progress) {
             (1, None) => {}
-            (OWNER_VERSION | MANAGED_VERSION, Some(progress)) => {
+            (OWNER_VERSION | MANAGED_VERSION | CONTEXT_VERSION, Some(progress)) => {
                 progress.restore(&mut task, &self.status)?
             }
             _ => anyhow::bail!("progress does not match storage version"),
         }
         ensure!(
-            version == MANAGED_VERSION || task.actions.iter().all(|a| a.execution.is_none()),
+            version >= MANAGED_VERSION || task.actions.iter().all(|a| a.execution.is_none()),
             "execution metadata requires v3"
         );
         ensure!(
@@ -239,18 +260,23 @@ impl Store {
         let Some(original) = self.read_private(dir, STATE)? else {
             ensure!(
                 self.read_private(dir, V1_BACKUP)?.is_none()
-                    && self.read_private(dir, V2_BACKUP)?.is_none(),
+                    && self.read_private(dir, V2_BACKUP)?.is_none()
+                    && self.read_private(dir, V3_BACKUP)?.is_none(),
                 "{STATE} missing but a backup exists; inspect snapshots before continuing"
             );
             return Ok(Loaded {
                 version: OWNER_VERSION,
                 original: None,
                 tasks: vec![],
+                sessions: vec![],
             });
         };
         let data: Snapshot = serde_json::from_slice(&original).context("invalid tasks.json")?;
         ensure!(
-            matches!(data.version, 1 | OWNER_VERSION | MANAGED_VERSION),
+            matches!(
+                data.version,
+                1 | OWNER_VERSION | MANAGED_VERSION | CONTEXT_VERSION
+            ),
             "unsupported task storage version {}",
             data.version
         );
@@ -261,49 +287,63 @@ impl Store {
             serde_json::from_slice::<serde_json::Value>(&original)? == serde_json::to_value(&data)?,
             "invalid tasks.json record shape"
         );
+        ensure!(
+            data.sessions.is_some() == (data.version == CONTEXT_VERSION),
+            "sessions do not match storage version"
+        );
+        let sessions = data
+            .sessions
+            .map(|s| s.decode(self.owner))
+            .transpose()?
+            .unwrap_or_default();
         let tasks = data
             .tasks
             .into_iter()
             .enumerate()
             .map(|(index, r)| {
                 ensure!(r.id == index as u64 + 1, "invalid task ID sequence");
-                r.into_task(self.owner, data.version)
+                r.into_task(self.owner, data.version, sessions.len())
             })
             .collect::<Result<Vec<_>>>()?;
         Ok(Loaded {
             version: data.version,
             original: Some(original),
+            sessions,
             tasks,
         })
     }
 
     fn save(&self, dir: &File, state: &Loaded) -> Result<()> {
-        // A v2 backup beside a v2 file means an upgrade already started.
-        // Even an ordinary edit must verify that backup and finish the upgrade
-        // before changing the snapshot it describes.
-        let interrupted =
-            state.version == OWNER_VERSION && self.read_private(dir, V2_BACKUP)?.is_some();
-        let version = if interrupted
-            || state.version == MANAGED_VERSION
+        // A matching source-version backup means migration was interrupted.
+        // Finish it on the next edit, even if that edit needs no new fields.
+        let version = if state.version == CONTEXT_VERSION
+            || !state.sessions.is_empty()
+            || state.tasks.iter().any(|t| t.context.agent.is_some())
+            || (state.version == MANAGED_VERSION && self.read_private(dir, V3_BACKUP)?.is_some())
+        {
+            CONTEXT_VERSION
+        } else if state.version == MANAGED_VERSION
+            || (state.version == OWNER_VERSION && self.read_private(dir, V2_BACKUP)?.is_some())
             || state
                 .tasks
                 .iter()
-                .any(|task| task.handoff > 0 || task.actions.iter().any(|a| a.execution.is_some()))
+                .any(|t| t.handoff > 0 || t.actions.iter().any(|a| a.execution.is_some()))
         {
             MANAGED_VERSION
         } else {
             OWNER_VERSION
         };
-        if state.version < version {
-            let backup = if state.version == 1 {
-                V1_BACKUP
-            } else {
-                V2_BACKUP
+        if let Some(old) = state
+            .original
+            .as_deref()
+            .filter(|_| state.version < version)
+        {
+            let backup = match state.version {
+                1 => V1_BACKUP,
+                OWNER_VERSION => V2_BACKUP,
+                MANAGED_VERSION => V3_BACKUP,
+                _ => anyhow::bail!("unsupported upgrade"),
             };
-            let old = state
-                .original
-                .as_deref()
-                .context("missing previous snapshot")?;
             if self.read_private(dir, backup)?.is_none() {
                 self.replace(dir, old, None, backup)?;
             }
@@ -314,6 +354,7 @@ impl Store {
         }
         let data = Snapshot {
             version,
+            sessions: (version == CONTEXT_VERSION).then(|| Sessions::encode(&state.sessions)),
             tasks: state
                 .tasks
                 .iter()
@@ -359,10 +400,19 @@ impl Store {
 }
 
 impl Repository for Store {
-    fn insert(&self, request: Request) -> Result<Task> {
+    fn insert(&self, request: Request, context: TaskContext) -> Result<Task> {
         let dir = self.lock()?;
         let mut state = self.load(&dir)?;
-        let task = Task::create(state.tasks.len() as u64 + 1, self.owner, request)?;
+        if let Some(id) = context.session {
+            let session = state
+                .sessions
+                .iter()
+                .find(|s| s.id == id)
+                .context("session not found")?;
+            ensure!(!session.closed, "session is closed");
+        }
+        let mut task = Task::create(state.tasks.len() as u64 + 1, self.owner, request)?;
+        task.context = context;
         state.tasks.push(task);
         self.save(&dir, &state)?;
         Ok(state.tasks.pop().expect("just inserted"))
@@ -383,6 +433,39 @@ impl Repository for Store {
             self.save(&dir, &state)?;
         }
         Ok(updated)
+    }
+    fn create_session(&self) -> Result<Session> {
+        let dir = self.lock()?;
+        let mut state = self.load(&dir)?;
+        let session = Session {
+            id: state.sessions.len() as u64 + 1,
+            owner: self.owner,
+            closed: false,
+        };
+        state.sessions.push(session.clone());
+        self.save(&dir, &state)?;
+        Ok(session)
+    }
+    fn set_closed(&self, id: u64, closed: bool) -> Result<Session> {
+        let dir = self.lock()?;
+        let mut state = self.load(&dir)?;
+        let session = state
+            .sessions
+            .iter_mut()
+            .find(|s| s.id == id)
+            .context("session not found")?;
+        if session.closed == closed {
+            return Ok(session.clone());
+        }
+        session.closed = closed;
+        let result = session.clone();
+        self.save(&dir, &state)?;
+        Ok(result)
+    }
+    fn sessions(&self) -> Result<(Vec<Session>, Vec<Task>)> {
+        let dir = self.lock()?;
+        let state = self.load(&dir)?;
+        Ok((state.sessions, state.tasks))
     }
     fn list(&self) -> Result<Vec<Task>> {
         let dir = self.lock()?;
@@ -433,12 +516,15 @@ mod tests {
         let dir = &store.dir;
         let stale = dir.join(format!(".tasks-{}-1.tmp", std::process::id()));
         fs::write(&stale, "partial").unwrap();
-        let result = store.insert(Request {
-            goal: "build".into(),
-            scope: ".".into(),
-            constraints: vec!["local".into()],
-            acceptance: "success".into(),
-        });
+        let result = store.insert(
+            Request {
+                goal: "build".into(),
+                scope: ".".into(),
+                constraints: vec!["local".into()],
+                acceptance: "success".into(),
+            },
+            Default::default(),
+        );
         assert_eq!(fs::read_to_string(stale).unwrap(), "partial");
         fs::remove_dir_all(&store.dir).unwrap();
         assert_eq!(result.unwrap().id, 1);

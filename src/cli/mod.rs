@@ -1,6 +1,8 @@
 mod action;
+mod agent;
 mod artifact;
 mod capability;
+mod session;
 mod task;
 use crate::{application::task::Tasks, storage::json::Store};
 use anyhow::Context;
@@ -41,11 +43,19 @@ pub fn run() -> anyhow::Result<()> {
                         .about("Run the foreground executor using the installed NixOS policy"),
                 ),
         )
+        .subcommand(agent::command())
+        .subcommand(session::command())
         .subcommand(capability::command())
         .subcommand(task::command())
         .subcommand(action::command())
         .subcommand(artifact::command())
         .get_matches();
+    if let Some(args) = args.subcommand_matches("agent") {
+        return agent::run(args);
+    }
+    if let Some(args) = args.subcommand_matches("session") {
+        return session::run(args, Store::local()?);
+    }
     if let Some(args) = args.subcommand_matches("capability") {
         return capability::run(args);
     }

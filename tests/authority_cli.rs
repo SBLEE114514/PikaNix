@@ -150,21 +150,8 @@ fn p1_pending_attempt_survives_v3_upgrade_without_dispatch() {
 fn pending_managed(s: &State) -> serde_json::Value {
     s.ok(CREATE);
     let mut state: serde_json::Value =
-        serde_json::from_str(include_str!("fixtures/tasks-v2.json")).unwrap();
-    state["version"] = 3.into();
-    let task = &mut state["tasks"][0];
-    task["paused"] = false.into();
-    task["owner"] = rustix::process::geteuid().as_raw().into();
-    task["status"] = "NeedsReview".into();
-    let instance = "a".repeat(32);
-    task["executor"] = instance.clone().into();
-    let a = &mut task["progress"]["actions"][0];
-    a["capability"] = "nixos.current-system".into();
-    a["execution"] = serde_json::json!({
-        "resource": "nixos:current-system",
-        "started": {"instance": instance, "handoff":0,"expires": 42},
-        "checked": null,
-    });
+        serde_json::from_str(include_str!("fixtures/tasks-v3.json")).unwrap();
+    state["tasks"][0]["owner"] = rustix::process::geteuid().as_raw().into();
     state
 }
 

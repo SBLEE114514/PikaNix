@@ -1,5 +1,6 @@
 use super::{
     action::{Action, Attempt, Intent, Observation, Step},
+    agent::Agent,
     artifact::Artifact,
     text,
 };
@@ -57,7 +58,7 @@ pub enum Closure {
 pub enum Control {
     Revoke,
     Resume,
-    Handoff,
+    Handoff(Option<Agent>),
 }
 
 /// Owner edits can fence a worker, never create a grant or supply an identity.
@@ -89,8 +90,16 @@ pub enum Change {
     Cancel,
 }
 
+/// Planning metadata only. The executor and its short-lived grant stay separate.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct TaskContext {
+    pub agent: Option<Agent>,
+    pub session: Option<u64>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Task {
+    pub context: TaskContext,
     pub id: u64,
     pub owner: u32,
     pub request: Request,
@@ -108,6 +117,7 @@ impl Task {
         ensure!(id > 0, "invalid task ID");
         request.validate()?;
         Ok(Self {
+            context: TaskContext::default(),
             id,
             owner,
             request,
@@ -194,6 +204,9 @@ impl Task {
                     "invalid control for current task state"
                 );
                 self.handoff = after.checked_add(1).context("handoff sequence exhausted")?;
+                if let Control::Handoff(target) = operation {
+                    self.context.agent = target;
+                }
                 self.paused = operation == Control::Revoke;
                 self.executor = None;
                 Ok(())

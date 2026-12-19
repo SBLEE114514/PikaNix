@@ -1,6 +1,8 @@
 pub mod action;
+pub mod agent;
 pub mod artifact;
 pub mod capability;
+pub mod session;
 pub mod task;
 
 fn text(key: &str, value: &str) -> anyhow::Result<()> {
