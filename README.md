@@ -18,7 +18,7 @@
 </p>
 
 > [!NOTE]
-> **Development preview.** The CLI records work across restarts. An opt-in NixOS module adds two managed operations for ordinary users. Guest boot and recovery tests are pending.
+> **Development preview.** The CLI records work across restarts. An opt-in NixOS module adds two managed operations for ordinary users. The [NixOS VM test](./nix/vm-test.nix) verifies per-user permissions and recovery across a reboot.
 
 ## Try the CLI
 
@@ -60,7 +60,7 @@ From this checkout on `x86_64-linux` with flakes enabled, run `nix run .# -- cap
 
 The [NixOS module](./nix/module.nix) is disabled by default. An administrator selects local user IDs separately for each operation. The per-user executor checks the task, caller, scope, handoff, deadline and installed policy before dispatch and commit. It accepts no caller-supplied commands, projects or flake URLs. Processes sharing a UID are in the same trust domain.
 
-When a receipt is missing, inspect the original operation and follow `task show`. The executor can recheck existing state after a handoff without resubmitting a build. See the [managed execution guide (中文)](./docs/managed-execution.md) for examples and the separate [VM test](./nix/vm-test.nix).
+When a receipt is missing, inspect the original operation and follow `task show`. The executor can recheck existing state after a handoff without resubmitting a build. See the [managed execution guide (中文)](./docs/managed-execution.md) for examples. On a builder with the `kvm` and `nixos-test` features, run `nix build .#vm-test --no-link -L` separately from `nix flake check`.
 
 ## Example
 
@@ -135,7 +135,7 @@ The first milestone is one end-to-end workflow on NixOS, with failure cases test
 - [x] Versioned registry, running-system inspection and a fixed Nix build probe.
 - [x] Per-user executor, task authorization, revocation and read-only reconciliation.
 - [x] NixOS module and flake packaging for x86_64-linux.
-- [ ] Boot the NixOS VM and verify user services, cross-user isolation and reboot recovery.
+- [x] Boot the NixOS VM and verify user services, cross-user isolation and reboot recovery.
 - [ ] Replaceable agent and inference integration.
 
 Later work can extend the set of capabilities, user-owned memory, service automation, and desktop integration. The roadmap may change as the prototype validates the design.
@@ -163,7 +163,7 @@ PikaNix 是一个仅面向 NixOS 的 Agent 原生系统项目，致力于让 AI 
 
 Rust CLI 已支持记录操作意图、每次尝试的回执和核验结果、产物来源，以及任务验收与取消。重新打开终端后，可以按原编号核对进度。参见[运行示例](#try-the-cli)和[任务进度与恢复指南](./docs/task-progress.md)。
 
-手工记录仍可独立使用。启用 NixOS 模块并配置用户权限后，本地执行器可核对当前系统路径、构建和核验固定探针。执行器不接收任意项目或命令。现有 Flake 支持 x86_64-linux，虚拟机启动、跨用户隔离及重启恢复尚待虚拟机验收。参见[受管执行与恢复](./docs/managed-execution.md)。
+手工记录仍可独立使用。启用 NixOS 模块并配置用户权限后，本地执行器可核对当前系统路径、构建和核验固定探针。执行器不接收任意项目或命令。已在 x86_64-linux 的 NixOS 虚拟机中验证用户服务、跨用户隔离、构建期间撤销授权和重启恢复。参见[受管执行与恢复](./docs/managed-execution.md)。
 
 项目采用双许可证，可任选 [MIT](./LICENSE-MIT) 或 [Apache-2.0](./LICENSE-APACHE)。
 

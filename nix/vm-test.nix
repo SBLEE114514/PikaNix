@@ -1,8 +1,12 @@
 { module }:
 {
   name = "pikanix-executor";
-  nodes.machine = {
+  nodes.machine = { pkgs, ... }: {
     imports = [ module ];
+    # The VM's closure exporter follows .drv outputs. Make the dependency
+    # explicit for this fixture even in an empty store. The guest starts
+    # its own build with the cached output unregistered below.
+    virtualisation.additionalPaths = [ (pkgs.callPackage ./probe.nix { }) ];
     virtualisation.writableStore = true;
     virtualisation.writableStoreUseTmpfs = false;
     services.pikanix = {
@@ -31,6 +35,7 @@
     import json
     import re
     import shlex
+    from datetime import timedelta
 
     def user(name: str, cmd: str) -> str:
         uid = {"alice": 1000, "bob": 1001}[name]
@@ -38,6 +43,19 @@
 
     def alice(cmd: str) -> str:
         return machine.succeed(user("alice", "pikanix " + cmd)).strip()
+
+    def start_request(unit: str, cmd: str) -> None:
+        machine.succeed(user("alice", f"systemd-run --user --quiet --unit={unit} "
+                             f"--property=StandardError=file:/run/user/1000/{unit}.log "
+                             f"/run/current-system/sw/bin/pikanix {cmd}"))
+
+    def expect_rejection(unit: str, reason: str) -> None:
+        machine.wait_until_succeeds(
+            user("alice", f"systemctl --user is-failed --quiet {unit}.service"),
+            timeout=timedelta(seconds=20),
+        )
+        machine.succeed(f"grep -Fq {shlex.quote(reason)} /run/user/1000/{unit}.log")
+        machine.succeed(user("alice", f"systemctl --user reset-failed {unit}.service"))
 
     def ready() -> None:
         machine.wait_for_unit("multi-user.target")
@@ -51,16 +69,55 @@
     create = "task create --goal check --constraint local --acceptance verified --scope "
     inspect = "nixos.current-system --version 1 --handoff 0"
     probe = "nix.build-probe --version 1 --handoff 0"
+    socket = "/run/user/1000/pikanix-executor.sock"
 
-    with subtest("ordinary user, read-only system inspection and durable evidence"):
-        current = machine.succeed("readlink /run/current-system").strip()
+    with subtest("local tasks stay available when the executor is stopped"):
+        machine.succeed(user("alice", "systemctl --user stop pikanix-executor.service"))
+        machine.fail(user("alice", "systemctl --user is-active --quiet pikanix-executor.service"))
         task = alice(create + "nixos:current-system")
+        machine.fail(user("alice", f"pikanix capability run {task} read {inspect}"))
+        assert "Status: Created" in alice(f"task show {task}")
+        machine.succeed(user("alice", "systemctl --user start pikanix-executor.service"))
+        ready()
+
+    with subtest("two readers with private state and independent task IDs"):
+        current = machine.succeed("readlink /run/current-system").strip()
         assert "Verified" in alice(f"capability run {task} read {inspect}")
         assert current in alice(f"artifact show {task} result.read")
         machine.fail(user("bob", f"pikanix task show {task}"))
-        machine.fail(user("bob", "test -r /home/alice/.local/state/pikanix/tasks.json"))
+        state = "/home/alice/.local/state/pikanix/tasks.json"
+        for path in (state, socket):
+            assert machine.succeed(f"stat -c '%u:%a' {path}").strip() == "1000:600"
+        machine.fail(user("bob", f"test -r {state}"))
+        machine.fail(user("bob", f"test -w {socket}"))
+        reader = machine.succeed(user("bob", "pikanix " + create + "nixos:current-system")).strip()
+        assert reader == task
+        assert "Verified" in machine.succeed(user("bob", f"pikanix capability run {reader} read {inspect}"))
+        assert "Owner: 1001" in machine.succeed(user("bob", f"pikanix task show {reader}"))
         machine.fail(user("alice", f"pikanix capability run {task} wrong {probe}"))
         alice(f"task complete {task} --through read --evidence inspected")
+
+    with subtest("a queued request expires before it can reserve a task"):
+        queued = alice(create + "nixos:current-system")
+        request = f"capability run {queued} read {inspect}"
+        signal = "systemctl --user kill --kill-whom=main pikanix-executor.service"
+        machine.succeed(user("alice", signal + " --signal=STOP"))
+        try:
+            start_request("pikanix-queued", request)
+            # Wait for a connection on the listening socket, then let the
+            # documented five-second dispatch window elapse in the guest.
+            machine.wait_until_succeeds(
+                f"ss -xlnH | awk -v path={socket} "
+                "'$5 == path && $3 > 0 { queued = 1 } END { exit !queued }'",
+                timeout=timedelta(seconds=20),
+            )
+            machine.succeed("sleep 6")
+        finally:
+            machine.succeed(user("alice", signal + " --signal=CONT"))
+        expect_rejection("pikanix-queued", "expired in queue")
+        assert "Status: Created" in alice(f"task show {queued}")
+        machine.fail(user("alice", f"pikanix action show {queued} read"))
+        assert "Verified" in alice(request)
 
     with subtest("separate build allowlist and a real fixed local derivation"):
         # The guest's registration may include cached derivation outputs with
@@ -85,6 +142,7 @@
         assert machine.succeed("readlink /run/current-system").strip() == current
 
     with subtest("daemon outage cannot be repaired by replay or an owner receipt"):
+        machine.succeed(f"nix-store --delete {output}")
         lost = alice(create + "nix:probe")
         machine.succeed("systemctl stop nix-daemon.socket nix-daemon.service")
         machine.fail(user("alice", f"pikanix capability run {lost} uncertain {probe}"))
@@ -94,7 +152,37 @@
         machine.fail(user("alice", f"pikanix action receipt {lost} uncertain --attempt 1 "
                                    "--outcome succeeded --evidence manual"))
         alice(f"task handoff {lost} --after 0")
-        result = alice(f"capability reconcile {lost} uncertain nix.build-probe --version 1 --handoff 1")
+        check = f"capability reconcile {lost} uncertain nix.build-probe --version 1"
+        machine.fail(user("alice", f"pikanix {check} --handoff 1"))
+        machine.fail(f"nix-store --check-validity {output}")
+        assert "Status: NeedsReview" in alice(f"task show {lost}")
+
+    with subtest("revocation fences a running build even when Nix finishes the job"):
+        held = alice(create + "nix:probe")
+        # Pause only the guest daemon. Wait for the actual client instead of
+        # racing the fixed probe, which normally finishes almost immediately.
+        machine.succeed("systemctl start nix-daemon.service")
+        machine.succeed("systemctl kill --kill-whom=main --signal=STOP nix-daemon.service")
+        try:
+            start_request("pikanix-inflight", f"capability run {held} inflight {probe}")
+            machine.wait_until_succeeds(
+                f"pgrep -u 1000 -f '[/]sw/bin/nix-store --realise {re.escape(drv)}$'",
+                timeout=timedelta(seconds=20),
+            )
+            assert "Status: NeedsReview" in alice(f"task show {held}")
+            alice(f"task revoke {held} --after 0")
+        finally:
+            machine.succeed("systemctl kill --kill-whom=main --signal=CONT nix-daemon.service")
+        expect_rejection("pikanix-inflight", "executor declined")
+        assert machine.succeed(f"nix-store --query --deriver {output}").strip() == drv
+        assert "Status: Paused" in alice(f"task show {held}")
+        assert "Receipt: none" in alice(f"action show {held} inflight")
+        machine.fail(user("alice", f"pikanix artifact show {held} result.inflight"))
+
+    with subtest("later evidence cannot turn an unknown receipt into success"):
+        # A different task has now produced verifiable evidence.
+        alice(f"task handoff {lost} --after 1")
+        result = alice(f"{check} --handoff 2")
         assert "Reconciled" in result
         history = alice(f"action show {lost} uncertain")
         assert "Receipt: Unknown" in history and "Verification: Succeeded" in history
@@ -106,12 +194,21 @@
         ready()
         assert machine.succeed("cat /proc/sys/kernel/random/boot_id") != boot
         assert "Status: Completed" in alice(f"task show {task}")
+        machine.succeed("systemctl stop nix-daemon.socket nix-daemon.service")
         assert "Recorded" in alice(f"capability run {build} build {probe}")
-        alice(f"task revoke {build} --after 0")
-        machine.fail(user("alice", f"pikanix capability run {build} late nix.build-probe --version 1 --handoff 1"))
-        alice(f"task resume {build} --after 1")
-        machine.fail(user("alice", f"pikanix capability run {build} stale {probe}"))
-        alice(f"task cancel {build}")
-        assert "Status: Cancelled" in alice(f"task show {build}")
+        machine.succeed("systemctl start nix-daemon.socket")
+        assert "Status: Paused" in alice(f"task show {held}")
+        recover = f"capability reconcile {held} inflight nix.build-probe --version 1"
+        machine.fail(user("alice", f"pikanix {recover} --handoff 1"))
+        alice(f"task resume {held} --after 1")
+        machine.fail(user("alice", f"pikanix {recover} --handoff 1"))
+        assert "Reconciled" in alice(f"{recover} --handoff 2")
+        assert output in alice(f"artifact show {held} result.inflight")
+        history = alice(f"action show {held} inflight")
+        assert "Receipt: Unknown" in history and "Verification: Succeeded" in history
+        assert "Attempt 2" not in history
+        machine.fail(user("alice", f"pikanix capability run {held} stale {probe}"))
+        alice(f"task cancel {held}")
+        assert "Status: Cancelled" in alice(f"task show {held}")
   '';
 }
