@@ -1,2 +1,118 @@
-# PikaNix
-An agent-native system built for NixOS, with verifiable execution, user-owned capabilities, and recoverable system changes.
+<p align="center">
+  <img src="./docs/pikanix.svg" width="100%" alt="PikaNix — Built to evolve. Designed to recover.">
+</p>
+
+<p align="center">
+  <strong>An agent-native system for NixOS</strong><br>
+  Keep control of what agents can change, verify what happened, and resume work across restarts.
+</p>
+
+<p align="center">
+  <a href="#example">Example</a> ·
+  <a href="#design">Design</a> ·
+  <a href="#roadmap">Roadmap</a> ·
+  <a href="./Agent-native-NixOS-v0.4.md">Architecture v0.4</a> ·
+  <a href="#中文简介">中文简介</a>
+</p>
+
+> [!NOTE]
+> **Design stage.** The first prototype will target existing NixOS installations through a module and flake. There is no installable release yet.
+
+## Example
+
+Imagine asking an agent to build a project under two constraints.
+
+> Install a compiler for this project, build the project, and keep my system configuration unchanged. Do not send my source code to a remote service.
+
+Here’s how PikaNix would handle that request.
+
+1. The agent creates a task with the requested outcome and constraints.
+2. A trusted capability prepares a temporary Nix environment with the requested toolchain.
+3. The build runs with scoped filesystem access and no unauthorized network access.
+4. The system records the action, verifies the result, and stores a reference to the generated artifacts.
+5. If the agent exits or the user changes agents, another authorized agent can inspect the recorded result and continue without blindly repeating the build.
+
+For a permanent change, PikaNix would build a candidate NixOS generation, show the proposed changes, and check authorization before activation. Afterward it would verify the running system and the next boot target separately. Rolling back a generation would still leave application data to recover independently.
+
+## Design
+
+PikaNix builds on NixOS modules, reproducible builds, and system generations. A task should survive the session that started it. Users should be able to inspect it from the CLI, switch agents, or turn off AI services and keep using their desktop and recovery tools.
+
+### Core principles
+
+| Principle | Design intent |
+| --- | --- |
+| **Evolvability** | Replace components, evolve interfaces, and migrate persisted state without discarding users' work. |
+| **NixOS-native** | Use NixOS concepts directly, including modules, store paths, derivations, flakes, and generations. |
+| **Deterministic capabilities** | Prefer structured and verifiable operations. Allow reusable user-owned workflows and a constrained shell. |
+| **Task-level authority** | Grant scoped, revocable authority for individual tasks. Keep privileged credentials outside the agent. |
+| **Model and agent independence** | Support interchangeable agents and optional local or remote inference. Ordinary system operation remains available without AI. |
+| **User sovereignty** | Keep capabilities and long-term memory under user control. Treat GUI, CLI, and agent interaction as equal entry points. |
+| **Privacy and recovery** | Separate read access from data disclosure. Record effects and use resource-specific recovery mechanisms. |
+
+### Architecture at a glance
+
+```mermaid
+flowchart TD
+    U[User] --> UI[GUI / CLI / Agent UI]
+    UI --> A[Replaceable agents]
+    UI --> G[Agent Gateway]
+    UI --> OS[Native NixOS interfaces]
+    A --> I[Local inference or approved remote API]
+    A --> G
+    G --> T[Tasks / actions / artifacts]
+    G --> R[Capability registry / memory]
+    T --> P[Task authorization]
+    P --> C[Rust capability execution]
+    C --> OS
+    OS --> N[NixOS modules / Nix / systemd / Linux]
+```
+
+In the proposed architecture, the gateway provides a shared integration point. Privileged execution and data egress are independently enforced for managed agents and their subprocesses. Users retain access to native NixOS interfaces.
+
+Six concepts have separate lifecycles.
+
+- **Agent** — a replaceable decision maker.
+- **Session** — continuous interaction context.
+- **Service** — ongoing operation or event trigger.
+- **Task** — a goal with a scope, authority, and completion criteria.
+- **Action** — an identified operation with a recorded outcome.
+- **Artifact** — a versioned result with independent access controls.
+
+For example, a long-running service can create a bounded task each night. Changing the default agent does not silently transfer existing tasks or their permissions.
+
+## Roadmap
+
+The first milestone is one end-to-end workflow on NixOS, with failure cases tested in an isolated environment.
+
+- [x] Project principles, architecture draft, and development guidelines.
+- [ ] Rust domain model, task persistence, and a CLI to inspect tasks.
+- [ ] Capability registry and one constrained, verifiable NixOS workflow.
+- [ ] Managed execution, task authorization, and recovery checks.
+- [ ] Replaceable agent and inference integration.
+- [ ] NixOS module and flake packaging, with a reproducible VM demonstration.
+
+Later work can extend the set of capabilities, user-owned memory, service automation, and desktop integration. The roadmap may change as the prototype validates the design.
+
+## Documentation
+
+- [Architecture v0.4](./Agent-native-NixOS-v0.4.md) — the complete design and proposed acceptance tests (Chinese).
+- [AGENTS.md](./AGENTS.md) — engineering constraints and verification guidelines for Codex and contributors (Chinese).
+
+## Contributing
+
+PikaNix is an independent, early-stage project. Architecture feedback, NixOS integration ideas, and small, testable contributions are welcome. Start with the design documents and keep proposals focused on concrete use cases.
+
+An open-source license will be selected before the public code release. No license is asserted by this README.
+
+## 中文简介
+
+PikaNix 是一个仅面向 NixOS 的 Agent 原生系统项目，致力于让 AI 通过确定、可组合、可验证的系统能力完成工作，并将授权、执行记录、用户记忆和恢复机制独立于具体 Agent 管理。设计目标是让用户自由切换 Agent，选择本地模型或远程 API，也可以继续通过传统 GUI 和 CLI 操作系统。
+
+例如，用户要求在临时环境中编译项目，并禁止外传源码。即使中途关闭会话，下一位获授权的执行者也应先检查原构建和回执，避免重复启动作业。
+
+项目现处于架构设计阶段，首版计划以 NixOS Module 和 Flake 交付，先验证一个完整工作流，再逐步增加能力。
+
+首个原型计划支持在命令行创建和查看任务，退出后再打开仍能查到原记录。目前尚无可安装版本。
+
+[阅读中文架构草案](./Agent-native-NixOS-v0.4.md) · [开发与验证指引](./AGENTS.md) · [查看路线图](#roadmap)

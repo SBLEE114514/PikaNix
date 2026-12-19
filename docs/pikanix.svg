@@ -1,0 +1,32 @@
+<svg xmlns:xlink="http://www.w3.org/1999/xlink" xmlns="http://www.w3.org/2000/svg" width="1200" height="320" viewBox="0 0 1200 320" role="img" aria-labelledby="title desc">
+  <title id="title">PikaNix</title>
+  <desc id="desc">Built to evolve. Designed to recover. A lightning bolt above three stacked system generations.</desc>
+  <defs>
+    <linearGradient id="sky" x2="1" y2=".4">
+      <stop stop-color="#081225"/><stop offset="1" stop-color="#15335c"/>
+    </linearGradient>
+    <linearGradient id="ice" x2="1" y2=".8">
+      <stop stop-color="#9efce8"/><stop offset="1" stop-color="#59abff"/>
+    </linearGradient>
+    <pattern id="grid" width="120" height="60" patternUnits="userSpaceOnUse">
+      <path d="M0 0L120 60M120 0L0 60" stroke="#86baff" fill="none"/>
+    </pattern>
+    <g id="layer" stroke-linejoin="round">
+      <path d="M-148 0V16L0 90 148 16V0" fill="#3263b7"/>
+      <path d="M0 74V90L148 16V0" fill="#214183"/>
+      <path d="M0 -74L148 0 0 74 -148 0Z" stroke="#b9faff" stroke-width="2"/>
+    </g>
+  </defs>
+  <rect width="1200" height="320" rx="20" fill="url(#sky)"/>
+  <path d="M420 0H1200V320H420Z" fill="url(#grid)" opacity=".11"/>
+  <g transform="translate(900 104)">
+    <use xlink:href="#layer" y="104" fill="#28478d" opacity=".55"/>
+    <use xlink:href="#layer" y="52" fill="#326bd2" opacity=".8"/>
+    <use xlink:href="#layer" fill="url(#ice)"/>
+    <path d="M36 -54L-69 8H-7L-36 54 69 -8H7Z" fill="#0b2147"/>
+  </g>
+  <g font-family="DejaVu Sans, sans-serif">
+    <text x="72" y="163" font-size="112" font-weight="bold" letter-spacing="-6" fill="#f3f8ff">Pika<tspan fill="#88edee">Nix</tspan></text>
+    <text x="80" y="228" font-size="29" fill="#cfdef7">Built to evolve. Designed to recover.</text>
+  </g>
+</svg>
