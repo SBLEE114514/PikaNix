@@ -13,7 +13,7 @@
   <a href="#example">Example</a> ·
   <a href="#design">Design</a> ·
   <a href="#roadmap">Roadmap</a> ·
-  <a href="./Agent-native-NixOS-v0.6.md">Architecture v0.6</a> ·
+  <a href="./Agent-native-NixOS-v0.7.md">Architecture v0.7</a> ·
   <a href="#中文简介">中文简介</a>
 </p>
 
@@ -106,6 +106,7 @@ PikaNix builds on NixOS modules, reproducible builds, and system generations. A 
 
 | Principle | Design intent |
 | --- | --- |
+| **Progressive disclosure** | Show goals, consequences, necessary decisions and results first. Keep plans, permissions, evidence and recovery details available on demand. |
 | **Simplicity** | Reuse NixOS mechanisms and add interfaces where a real replacement or test needs them. |
 | **Evolvability** | Replace components, evolve interfaces, and migrate persisted state without discarding users' work. |
 | **NixOS-native** | Use NixOS concepts directly, including modules, store paths, derivations, flakes, and generations. |
@@ -120,11 +121,15 @@ PikaNix builds on NixOS modules, reproducible builds, and system generations. A 
 ```mermaid
 flowchart TD
     U[User] --> UI[GUI / CLI / Agent UI]
-    UI --> A[Replaceable agents]
-    UI --> G[Agent Gateway]
+    UI --> H[Deterministic high-level operations]
+    UI --> A[Optional intent interpretation]
+    A -->|Proposal| H
+    H --> W[Versioned workflows]
+    W --> G[Agent Gateway]
+    H --> G
+    UI -->|Low-level CLI| G
     UI --> OS[Native NixOS interfaces]
     A --> I[Local inference or approved remote API]
-    A --> G
     G --> T[Tasks / actions / artifacts]
     G --> R[Capability registry / memory]
     T --> P[Task authorization]
@@ -133,7 +138,7 @@ flowchart TD
     OS --> N[NixOS modules / Nix / systemd / Linux]
 ```
 
-In the proposed architecture, the gateway provides a shared integration point. Privileged execution and data egress are independently enforced for managed agents and their subprocesses. Users retain access to native NixOS interfaces.
+In the proposed architecture, users can choose an operation directly with AI off. An agent can also suggest one and clarify scope. Both paths share the same tasks, checks and recovery records. Privileged execution and data egress are independently enforced for managed agents and their subprocesses. Users retain access to native NixOS interfaces.
 
 Six concepts have separate lifecycles.
 
@@ -164,7 +169,12 @@ The first milestone is one end-to-end workflow on NixOS, with failure cases test
 - [x] Bounded natural-language requests, explicit task creation and resumable plan execution.
 - [x] Public capability catalog and read-only review of external JSON proposals.
 - [x] User workflows with pinned dependencies and revision comparison.
-- [ ] Expand [practical NixOS capabilities](./docs/p5-review.md), starting with read-only checks for generation and boot targets, failed services, and disk and Nix Store usage.
+
+The next stages are provisional. P6 also improves how the existing CLI presents effects and results.
+
+- [ ] **P6** — Expand [practical NixOS capabilities](./docs/p5-review.md). Start with read-only checks for generation and boot targets, failed services, and disk and Nix Store usage. Separately authorize a narrowly scoped service restart.
+- [ ] **P7** — Provide deterministic high-level operations that work without AI. Keep the low-level CLI for scripts, inspection and recovery.
+- [ ] **P8** — Interpret intent, clarify ambiguous scope and let users revise suggestions before execution.
 - [ ] Managed third-party clients.
 - [ ] Optional AI components in a future ISO installer, backed by NixOS declarations.
 
@@ -174,7 +184,7 @@ Later work can extend user-owned memory, service automation, and desktop integra
 
 - [Task progress and recovery](./docs/task-progress.md) — CLI walkthrough, retry rules and storage migration (Chinese).
 - [Managed execution](./docs/managed-execution.md) — NixOS policy, local capabilities, handoff, recovery and VM checks (Chinese).
-- [Architecture v0.6](./Agent-native-NixOS-v0.6.md) — the complete design and proposed acceptance tests (Chinese).
+- [Architecture v0.7](./Agent-native-NixOS-v0.7.md) — the complete design and proposed acceptance tests (Chinese).
 - [AGENTS.md](./AGENTS.md) — engineering constraints and verification guidelines for Codex and contributors (Chinese).
 
 ## Contributing
@@ -193,6 +203,8 @@ PikaNix 是一个仅面向 NixOS 的 Agent 原生系统项目，致力于让 AI 
 
 初次试用可运行 `pikanix capability list`，再用 `pikanix agent ask` 输入「检查当前系统」预览建议。**补充更多实用的基础能力**已列入路线图。优先候选包括系统代际与启动目标核对、失败服务诊断、磁盘与 Nix Store 占用检查。参见 [P5 使用体验与架构审核](./docs/p5-review.md)。
 
+暂定顺序为 P6 扩充基础能力并改善已有交互，P7 提供关闭 AI 后也能使用的高级操作，P8 完善意图理解与范围澄清。采用[渐进式披露](./Agent-native-NixOS-v0.7.md#高级操作与意图)，先展示目标、影响、必要决策和结果，用户可随时展开证据或接手。未来的 `pikanix diagnose`、`pikanix install firefox` 和 `pikanix rollback` 仅为命令设计示例，当前 CLI 尚未提供。
+
 Rust CLI 已支持记录操作意图、每次尝试的回执和核验结果、产物来源，以及任务验收与取消。重新打开终端后，可以按原编号核对进度。参见[运行示例](#try-the-cli)和[任务进度与恢复指南](./docs/task-progress.md)。
 
 系统只内置 Pika Agent（`pika`）。当前支持任务归属、会话、显式移交和[可编辑的本地计划](./docs/local-plans.md)。用 `pikanix agent ask` 输入「先检查当前系统，再核验构建探针」。核对建议后可创建任务、编辑计划并按顺序执行。每步单独核验授权，中断后可跳过已核验的操作。默认关闭推理，可用 `--local-model` 为单次建议或排序指定本地 GGUF 模型。关闭会话不会取消任务。
@@ -209,4 +221,4 @@ Rust CLI 已支持记录操作意图、每次尝试的回执和核验结果、�
 
 未来的 ISO 安装向导允许跳过 AI 配置，按需选择第三方客户端、本地推理服务和小模型。安装后仍可调整。安装组件不会自动授权。
 
-[阅读中文架构草案](./Agent-native-NixOS-v0.6.md) · [开发与验证指引](./AGENTS.md) · [查看路线图](#roadmap)
+[阅读中文架构草案](./Agent-native-NixOS-v0.7.md) · [开发与验证指引](./AGENTS.md) · [查看路线图](#roadmap)
