@@ -2,7 +2,7 @@
 
 从 `0.1.0-dev.7` 起，可以先让 Pika Agent 根据一句话建议操作，核对后创建任务，再逐项授权执行。已有任务可直接生成计划。默认无需模型。关闭 AI 后，用户仍可用同一份计划查看、编辑和执行剩余工作。当前没有后台调度。
 
-外部工具生成的建议请先用 [proposal review](./external-proposals.md) 单独审阅。第三方提案不含本地任务引用，不能交给 `plan run`。
+经常重复的步骤可以保存为[固定版本的工作流](./workflows.md)。外部工具生成的建议请先用 [proposal review](./external-proposals.md) 单独审阅。第三方提案不含本地任务引用，不能交给 `plan run`。
 
 ## 从一句话开始
 

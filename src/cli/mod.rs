@@ -7,6 +7,7 @@ mod policy;
 mod proposal;
 mod session;
 mod task;
+mod workflow;
 use crate::{application::task::Tasks, storage::json::Store};
 use anyhow::Context;
 use clap::{Arg, ArgMatches, Command, value_parser};
@@ -50,6 +51,7 @@ pub fn run() -> anyhow::Result<()> {
         .subcommand(session::command())
         .subcommand(capability::command())
         .subcommand(plan::command())
+        .subcommand(workflow::command())
         .subcommand(proposal::command())
         .subcommand(policy::command())
         .subcommand(task::command())
@@ -64,6 +66,9 @@ pub fn run() -> anyhow::Result<()> {
     }
     if let Some(args) = args.subcommand_matches("proposal") {
         return proposal::run(args);
+    }
+    if let Some(args) = args.subcommand_matches("workflow") {
+        return workflow::run(args, Store::local()?);
     }
     if let Some(args) = args.subcommand_matches("plan") {
         return plan::run(args);

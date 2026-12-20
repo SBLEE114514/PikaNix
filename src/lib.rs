@@ -3,6 +3,7 @@ mod application {
     pub(crate) mod execution;
     pub(crate) mod plan;
     pub mod task;
+    pub(crate) mod workflow;
 }
 mod storage {
     mod context;

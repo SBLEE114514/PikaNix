@@ -155,12 +155,23 @@ fn create(out: &mut impl Write, args: &ArgMatches) -> Result<()> {
         args.get_many::<String>("pin").expect("required pins"),
         &plan::OPTIONS,
     )?;
-    let context = TaskContext {
+    let requests = caps.iter().copied().map(plan::request).collect();
+    let tasks = Store::local()?.insert_many(requests, context(args))?;
+    write_created(out, &tasks, caps)
+}
+
+pub(super) fn context(args: &ArgMatches) -> TaskContext {
+    TaskContext {
         agent: Some(Agent::Pika),
         session: args.get_one::<u64>("session").copied(),
-    };
-    let tasks =
-        Store::local()?.insert_many(caps.iter().copied().map(plan::request).collect(), context)?;
+    }
+}
+
+pub(super) fn write_created(
+    out: &mut impl Write,
+    tasks: &[Task],
+    caps: Vec<Capability>,
+) -> Result<()> {
     let draft = Draft {
         schema: SCHEMA,
         owner: tasks[0].owner,
@@ -228,6 +239,13 @@ fn instruction() -> Result<String> {
     Ok(text)
 }
 
+pub(super) fn pins() -> Arg {
+    Arg::new("pin")
+        .value_name("CAPABILITY@VERSION")
+        .required(true)
+        .num_args(1..=plan::OPTIONS.len())
+}
+
 pub fn command() -> Command {
     let file = Arg::new("file")
         .required(true)
@@ -238,12 +256,7 @@ pub fn command() -> Command {
         .subcommand(
             Command::new("create")
                 .about("Create new Pika tasks for the selected operations and print a JSON draft")
-                .arg(
-                    Arg::new("pin")
-                        .value_name("CAPABILITY@VERSION")
-                        .required(true)
-                        .num_args(1..=plan::OPTIONS.len()),
-                )
+                .arg(pins())
                 .arg(super::positive("session").long("session").required(false)),
         )
         .subcommand(

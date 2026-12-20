@@ -1,3 +1,4 @@
+mod workflow;
 use super::{
     context::{ContextRecord, Sessions},
     policy::{AuthorityRecord, PolicyRecord},
@@ -498,8 +499,9 @@ impl Store {
             let _ = unlinkat(dir, &tmp, AtFlags::empty());
         }
         result?;
-        dir.sync_all()
-            .context("task file replaced but durability uncertain; check task list before retrying")
+        dir.sync_all().with_context(|| {
+            format!("{name} replaced but durability uncertain; inspect saved state before retrying")
+        })
     }
 }
 
@@ -509,9 +511,17 @@ impl Store {
         requests: Vec<Request>,
         context: TaskContext,
     ) -> Result<Vec<Task>> {
+        self.insert_locked(&self.lock()?, requests, context)
+    }
+
+    fn insert_locked(
+        &self,
+        dir: &File,
+        requests: Vec<Request>,
+        context: TaskContext,
+    ) -> Result<Vec<Task>> {
         ensure!(!requests.is_empty(), "empty task selection");
-        let dir = self.lock()?;
-        let mut state = self.load(&dir)?;
+        let mut state = self.load(dir)?;
         if let Some(id) = context.session {
             let session = state
                 .sessions
@@ -526,7 +536,7 @@ impl Store {
             task.context = context;
             state.tasks.push(task);
         }
-        self.save(&dir, &state)?;
+        self.save(dir, &state)?;
         Ok(state.tasks.split_off(start))
     }
 }

@@ -750,3 +750,38 @@ fn planning_after_a_verified_action_never_proposes_another_run() {
     assert_eq!(next(&task), Next::Review("inspect"));
     assert_eq!(host.calls.get(), 1);
 }
+
+#[test]
+fn workflow_expansion_does_not_copy_approvals_to_later_runs_or_added_effects() {
+    use crate::application::workflow::Workflow;
+    let mut f = Fixture::fresh(true);
+    let host = TestHost::new(&f);
+    let read = Capability::CurrentSystem;
+    let build = Capability::BuildProbe;
+    let context = f.task().context;
+    f.store
+        .register_workflow(Workflow::new("check@1".into(), &[read]).unwrap())
+        .unwrap();
+    let (first, _) = f.store.start_workflow("check@1", context).unwrap();
+    f.call.task = first[0].id;
+    f.approve(f.call.task, 0, read, &host).unwrap();
+    let revision = f.store.list().unwrap().last().unwrap().authority.revision;
+    assert_eq!(f.run_at(revision, &host).unwrap(), "Verified");
+    f.store
+        .register_workflow(Workflow::new("check@2".into(), &[read, build]).unwrap())
+        .unwrap();
+    for id in ["check@1", "check@2"] {
+        let (tasks, caps) = f.store.start_workflow(id, context).unwrap();
+        for (task, cap) in tasks.into_iter().zip(caps) {
+            f.call.task = task.id;
+            f.call.capability = cap;
+            f.call.action = crate::application::plan::action_id(cap).into();
+            assert!(
+                f.run_at(task.authority.revision, &host)
+                    .unwrap_err()
+                    .is::<ApprovalRequired>()
+            );
+        }
+    }
+    assert_eq!(host.calls.get(), 1);
+}
