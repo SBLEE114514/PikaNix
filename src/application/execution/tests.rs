@@ -179,7 +179,7 @@ impl Host for TestHost<'_> {
         &self,
         _: (),
         rule: &Rule,
-        baseline: &str,
+        _baseline: &str,
         _: Instant,
         dispatch: &impl Dispatch,
     ) -> Result<Report> {
@@ -191,15 +191,20 @@ impl Host for TestHost<'_> {
             self.postchecks.set(self.postchecks.get() + 1);
             Ok(())
         })?;
-        Ok(Report {
-            receipt: "checked live system".into(),
-            reference: if rule.capability == Capability::Restart {
-                format!(
-                    "running={baseline} | demo.service: active/running invocation=11111111111111111111111111111111 (current state only, restart outcome unknown)"
-                )
-            } else {
-                "generation-A".into()
-            },
+        use crate::domain::evidence::{Facts, ServiceState, Snapshot};
+        Ok(if rule.capability == Capability::Restart {
+            Report::Facts(Facts::Observed {
+                unit: "demo.service".into(),
+                current: Snapshot {
+                    state: ServiceState::Running,
+                    invocation: Some("1".repeat(32)),
+                },
+            })
+        } else {
+            Report::Path {
+                receipt: "checked live system",
+                reference: "generation-A".into(),
+            }
         })
     }
 }

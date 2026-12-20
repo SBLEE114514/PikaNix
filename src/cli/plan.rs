@@ -95,13 +95,9 @@ fn step(task: u64, cap: Capability) -> Step {
 }
 
 pub(super) fn ask(out: &mut impl Write, args: &ArgMatches) -> Result<()> {
-    let model = args
-        .get_one::<PathBuf>("local-model")
-        .map(|p| LocalModel(p));
-    let caps = plan::ask(
-        &instruction()?,
-        model.as_ref().map(|m| m as &dyn plan::Backend),
-    )?;
+    let path = args.get_one::<PathBuf>("local-model")
+        .context("agent ask requires --local-model PATH. Without a model use pikanix plan check or pikanix capability list.")?;
+    let caps = plan::ask(&instruction()?, &LocalModel(path))?;
     if caps.is_empty() {
         return Ok(writeln!(out, "No matching proposal. No tasks created.")?);
     }
@@ -116,7 +112,7 @@ pub(super) fn ask(out: &mut impl Write, args: &ArgMatches) -> Result<()> {
             "Interactive read-only checks as owner: pikanix plan check"
         )?;
     }
-    write!(out, "pikanix plan create")?;
+    write!(out, "pikanix plan create --read-only --agent pika")?;
     for cap in caps {
         write!(out, " {}@{}", cap.name(), cap.version())?;
     }
@@ -171,15 +167,25 @@ fn create(out: &mut impl Write, args: &ArgMatches) -> Result<()> {
         "read-only plan cannot include a write"
     );
     let requests = caps.iter().copied().map(plan::request).collect();
-    let tasks = Store::local()?.insert_many(requests, context(args))?;
+    let tasks = Store::local()?.insert_many(requests, context(args)?)?;
     write_created(out, &tasks, caps)
 }
 
-pub(super) fn context(args: &ArgMatches) -> TaskContext {
-    TaskContext {
-        agent: Some(Agent::Pika),
+pub(super) fn planner() -> Arg {
+    Arg::new("agent")
+        .long("agent")
+        .value_name("AGENT")
+        .help("Explicitly assign planning and match this agent's rules. Defaults to manual.")
+}
+
+pub(super) fn context(args: &ArgMatches) -> Result<TaskContext> {
+    Ok(TaskContext {
+        agent: args
+            .get_one::<String>("agent")
+            .map(|id| Agent::lookup(id))
+            .transpose()?,
         session: args.get_one::<u64>("session").copied(),
-    }
+    })
 }
 
 pub(super) fn write_created(
@@ -194,7 +200,7 @@ pub(super) fn write_created(
     };
     write_draft(out, &draft).with_context(|| {
         let ids = tasks.iter().map(|t| t.id.to_string()).collect::<Vec<_>>().join(" ");
-        format!("tasks saved but output failed; recover with pikanix agent plan {ids} instead of repeating creation")
+        format!("tasks saved but output failed; recover with pikanix plan export {ids} instead of repeating creation")
     })
 }
 
@@ -205,13 +211,28 @@ fn write_draft(out: &mut impl Write, draft: &Draft) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn propose(out: &mut impl Write, args: &ArgMatches) -> Result<()> {
+pub(super) fn agent_plan(out: &mut impl Write, args: &ArgMatches) -> Result<()> {
+    export(out, args, true)
+}
+
+fn export(out: &mut impl Write, args: &ArgMatches, as_agent: bool) -> Result<()> {
     let store = Store::local()?;
     let snapshot = store.planning_snapshot()?;
     let tasks = &snapshot.tasks;
     let mut steps = vec![];
     for &id in args.get_many::<u64>("task").expect("required task IDs") {
-        let cap = plan::propose(task(tasks, id)?)?;
+        let t = task(tasks, id)?;
+        let cap = plan::resolve_scope(t)?;
+        if as_agent {
+            ensure!(
+                t.context.agent == Some(Agent::Pika),
+                "task {id} is not assigned to Pika"
+            );
+            ensure!(
+                cap.read_only(),
+                "automatic proposals are read-only. Recover an existing explicit plan with pikanix plan export"
+            );
+        }
         steps.push(step(id, cap));
     }
     let mut draft = Draft {
@@ -220,7 +241,7 @@ pub(super) fn propose(out: &mut impl Write, args: &ArgMatches) -> Result<()> {
         steps,
     };
     let selected = validate(&draft, tasks)?;
-    if let Some(path) = args.get_one::<PathBuf>("local-model") {
+    if as_agent && let Some(path) = args.get_one::<PathBuf>("local-model") {
         let options = plan::inference_options(&selected)?;
         let instruction = instruction()?;
         let order = plan::rank(&LocalModel(path), &instruction, &options)?;
@@ -274,8 +295,19 @@ pub fn command() -> Command {
                 .arg(pins().required(false)),
         )
         .subcommand(
+            Command::new("export")
+                .about("Rebuild a JSON draft for existing exact task scopes without changing assignments")
+                .arg(super::positive("task").num_args(1..=MAX_TASKS)),
+        )
+        .subcommand(
+            Command::new("report")
+                .about("Review saved read-only checks together without issuing new requests")
+                .arg(super::positive("task").num_args(1..=MAX_TASKS)),
+        )
+        .subcommand(
             Command::new("create")
-                .about("Create new Pika tasks for the selected operations and print a JSON draft")
+                .about("Create tasks for selected operations and print a JSON draft")
+                .arg(planner())
                 .arg(super::read_only())
                 .arg(pins())
                 .arg(super::positive("session").long("session").required(false)),
@@ -301,6 +333,12 @@ pub fn run(args: &ArgMatches) -> Result<()> {
     let mut out = io::stdout().lock();
     if op == "check" {
         return check::run(&mut out, m);
+    }
+    if op == "export" {
+        return export(&mut out, m, false);
+    }
+    if op == "report" {
+        return check::report(&mut out, m);
     }
     if op == "create" {
         return create(&mut out, m);
@@ -397,7 +435,7 @@ fn dispatch(
             "{id}\t{}\t{}\nResult: {}",
             plan::action_id(cap),
             reply.status,
-            reply.evidence
+            super::report::result(&reply)
         )
         .and_then(|_| out.flush())
         .with_context(|| format!("task {id} verified but output failed; check plan show"))?;

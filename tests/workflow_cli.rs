@@ -37,6 +37,7 @@ fn immutable_revisions_are_discoverable_but_do_not_register_system_capabilities(
     }
     let one = s.ok(&["workflow", "show", "check@1"]);
     assert!(one.contains(READ) && !one.contains(BUILD));
+    assert!(one.contains("Available (dependencies only)") && !one.contains("Planner: pika"));
     let two = s.ok(&["workflow", "show", "check@2", "--compare", "check@1"]);
     assert!(two.contains("Added: nix.build-probe@1") && two.contains("fixed offline probe"));
     assert!(two.contains("nixos:current-system"));
@@ -51,9 +52,20 @@ fn every_start_allocates_a_fresh_plan_and_keeps_previous_tasks_and_grants_separa
     let s = State::new();
     s.ok(BOTH);
     s.ok(&["session", "create"]);
-    let args = ["workflow", "start", "check@2", "--session", "1"];
+    let args = [
+        "workflow",
+        "start",
+        "check@2",
+        "--session",
+        "1",
+        "--agent",
+        "pika",
+    ];
     let first = s.ok(&args);
-    assert_eq!(first, s.ok(&["agent", "plan", "1", "2"]));
+    assert_eq!(first, s.ok(&["plan", "export", "1", "2"]));
+    s.fails(&["agent", "plan", "1", "2"]);
+    assert!(s.ok(&["task", "show", "1"]).contains("Agent: pika"));
+    s.ok(&["agent", "plan", "2"]);
     let draft: Value = serde_json::from_str(&first).unwrap();
     assert_eq!(draft["steps"][0]["resource"], "nix:probe");
     assert_eq!(draft["steps"][1]["resource"], "nixos:current-system");
@@ -66,7 +78,8 @@ fn every_start_allocates_a_fresh_plan_and_keeps_previous_tasks_and_grants_separa
     assert_eq!(fs::read(s.file()).unwrap(), before);
     s.ok(&["workflow", "register", "check@3", READ]);
     let second = s.ok(&["workflow", "start", "check@2"]);
-    assert_eq!(second, s.ok(&["agent", "plan", "3", "4"]));
+    assert_eq!(second, s.ok(&["plan", "export", "3", "4"]));
+    s.fails(&["agent", "plan", "3", "4"]);
     assert!(
         s.ok(&["plan", "show", file.to_str().unwrap()])
             .contains("Task 1  Paused")
@@ -75,7 +88,7 @@ fn every_start_allocates_a_fresh_plan_and_keeps_previous_tasks_and_grants_separa
     for field in [
         "check@2",
         BUILD,
-        "Agent: pika",
+        "Agent: none",
         "Status: Created",
         "Session: none",
         "Permissions: none",
@@ -86,6 +99,43 @@ fn every_start_allocates_a_fresh_plan_and_keeps_previous_tasks_and_grants_separa
     fs::write(&file, second).unwrap();
     let view = s.ok(&["plan", "show", file.to_str().unwrap()]);
     assert_eq!(view.matches("User decision: ask").count(), 2);
+}
+
+#[test]
+fn starting_a_v1_workflow_preserves_unfinished_tasks_and_their_original_planners() {
+    let owner = rustix::process::geteuid().as_raw();
+    let legacy = json!({
+        "schema": 1, "owner": owner,
+        "workflows": [{"id": "old@1", "steps": [{
+            "capability": "nixos.current-system", "version": "1", "resource": "nixos:current-system"
+        }]}]
+    })
+    .to_string();
+    for (fixture, agent) in [
+        (include_str!("fixtures/tasks-v3.json"), "none"),
+        (include_str!("fixtures/tasks-v4.json"), "pika"),
+    ] {
+        let s = State::new();
+        s.ok(FIRST);
+        s.ok(CREATE);
+        fs::write(catalog(&s), &legacy).unwrap();
+        let original = fixture.replace("1000", &owner.to_string());
+        fs::write(s.file(), &original).unwrap();
+        let draft = s.ok(&["plan", "export", "1"]);
+        let old = s.ok(&["task", "show", "1"]);
+        assert!(old.contains(&format!("Agent: {agent}")) && old.contains("NeedsReview"));
+        assert_eq!(fs::read_to_string(s.file()).unwrap(), original);
+
+        s.ok(&["workflow", "start", "old@1"]);
+        assert!(s.ok(&["task", "show", "2"]).contains("Agent: none"));
+        assert_eq!(s.ok(&["task", "show", "1"]), old);
+        assert_eq!(s.ok(&["plan", "export", "1"]), draft);
+        assert_eq!(fs::read_to_string(catalog(&s)).unwrap(), legacy);
+        let path = s.0.join("plan");
+        fs::write(&path, &draft).unwrap();
+        let preview = s.ok(&["plan", "show", path.to_str().unwrap()]);
+        assert!(preview.contains("action show 1 before") && !preview.contains("capability run"));
+    }
 }
 
 #[test]
@@ -247,16 +297,17 @@ fn output_loss_after_start_recovers_the_original_tasks_without_a_workflow_lookup
         .unwrap();
     assert!(
         !out.status.success()
-            && String::from_utf8_lossy(&out.stderr).contains("pikanix agent plan 1 2")
+            && String::from_utf8_lossy(&out.stderr).contains("pikanix plan export 1 2")
     );
     fs::rename(catalog(&s), s.0.join("archived")).unwrap();
-    let recovered = s.ok(&["agent", "plan", "1", "2"]);
+    let before = fs::read(s.file()).unwrap();
+    let recovered = s.ok(&["plan", "export", "1", "2"]);
     let file = s.0.join("plan");
     fs::write(&file, recovered).unwrap();
-    assert!(
-        s.ok(&["plan", "show", file.to_str().unwrap()])
-            .contains("--confirm 1@0,2@0")
-    );
+    let view = s.ok(&["plan", "show", file.to_str().unwrap()]);
+    assert!(view.contains("--confirm 1@0,2@0"));
+    assert_eq!(view.matches("Agent: none").count(), 2);
+    assert_eq!(fs::read(s.file()).unwrap(), before);
     s.fails(&["task", "show", "3"]);
 }
 

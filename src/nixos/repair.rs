@@ -2,6 +2,7 @@
 //! can still take effect, so reconciliation must only call status().
 use super::services::{systemctl, valid_service};
 use crate::application::execution::Dispatch;
+use crate::domain::evidence::{Facts, ServiceState, Snapshot};
 use anyhow::{Context, Result, ensure};
 use std::time::Instant;
 
@@ -10,7 +11,7 @@ pub(super) fn restart(
     unit: &str,
     deadline: Instant,
     dispatch: &impl Dispatch,
-) -> Result<String> {
+) -> Result<Facts> {
     restart_with(unit, |args| systemctl(system, args, deadline, dispatch))
 }
 
@@ -19,15 +20,18 @@ pub(super) fn status(
     unit: &str,
     deadline: Instant,
     dispatch: &impl Dispatch,
-) -> Result<String> {
+) -> Result<Facts> {
     let current = show(unit, |args| systemctl(system, args, deadline, dispatch))?;
-    Ok(format!("{unit}: {}", current.evidence()))
+    Ok(Facts::Observed {
+        unit: unit.into(),
+        current,
+    })
 }
 
-fn restart_with(unit: &str, mut invoke: impl FnMut(&[&str]) -> Result<String>) -> Result<String> {
+fn restart_with(unit: &str, mut invoke: impl FnMut(&[&str]) -> Result<String>) -> Result<Facts> {
     let before = show(unit, &mut invoke)?;
     ensure!(
-        before.active() || before.state == "failed/failed",
+        before.active() || before.state == ServiceState::Failed,
         "refusing to start an inactive user service"
     );
     // Never replace a pending job or start a previously active service
@@ -44,26 +48,11 @@ fn restart_with(unit: &str, mut invoke: impl FnMut(&[&str]) -> Result<String>) -
         after.active() && after.invocation != before.invocation,
         "no new active user service invocation verified"
     );
-    Ok(format!(
-        "{unit}: {} -> {}",
-        before.evidence(),
-        after.evidence()
-    ))
-}
-
-struct Snapshot {
-    state: &'static str,
-    invocation: String,
-}
-
-impl Snapshot {
-    fn active(&self) -> bool {
-        matches!(self.state, "active/running" | "active/exited")
-    }
-
-    fn evidence(&self) -> String {
-        format!("{} invocation={}", self.state, self.invocation)
-    }
+    Ok(Facts::Restart {
+        unit: unit.into(),
+        before,
+        after,
+    })
 }
 
 fn show(unit: &str, invoke: impl FnOnce(&[&str]) -> Result<String>) -> Result<Snapshot> {
@@ -102,26 +91,18 @@ fn parse(unit: &str, reply: &str) -> Option<Snapshot> {
         return None;
     }
     let state = match (active?, sub?) {
-        ("active", "running") => "active/running",
-        ("active", "exited") => "active/exited",
-        ("inactive", "dead") => "inactive/dead",
-        ("failed", "failed") => "failed/failed",
+        ("active", "running") => ServiceState::Running,
+        ("active", "exited") => ServiceState::Exited,
+        ("inactive", "dead") => ServiceState::Inactive,
+        ("failed", "failed") => ServiceState::Failed,
         _ => return None,
     };
-    let invocation = match invocation? {
-        "" if matches!(state, "inactive/dead" | "failed/failed") => "none",
-        id if id.len() == 32
-            && id.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
-            && id != "00000000000000000000000000000000" =>
-        {
-            id
-        }
-        _ => return None,
-    };
-    Some(Snapshot {
+    let id = invocation?;
+    let snapshot = Snapshot {
         state,
-        invocation: invocation.into(),
-    })
+        invocation: (!id.is_empty()).then(|| id.to_owned()),
+    };
+    snapshot.valid().then_some(snapshot)
 }
 
 #[cfg(test)]
@@ -147,15 +128,21 @@ mod tests {
 
     #[test]
     fn status_allows_an_explicitly_empty_invocation_only_for_non_active_units() {
-        for (active, sub) in [("inactive", "dead"), ("failed", "failed")] {
+        for (active, sub, state) in [
+            ("inactive", "dead", ServiceState::Inactive),
+            ("failed", "failed", ServiceState::Failed),
+        ] {
             let snapshot = show(UNIT, |args| {
                 assert_eq!(args, SHOW);
                 Ok(report(active, sub, ""))
             })
             .unwrap();
             assert_eq!(
-                snapshot.evidence(),
-                format!("{active}/{sub} invocation=none")
+                snapshot,
+                Snapshot {
+                    state,
+                    invocation: None
+                }
             );
         }
         let missing = report("failed", "failed", "").replace("InvocationID=\n", "");
@@ -182,7 +169,17 @@ mod tests {
         assert!(steps.next().is_none());
         assert_eq!(
             evidence,
-            format!("{UNIT}: failed/failed invocation={OLD} -> active/running invocation={NEW}")
+            Facts::Restart {
+                unit: UNIT.into(),
+                before: Snapshot {
+                    state: ServiceState::Failed,
+                    invocation: Some(OLD.into())
+                },
+                after: Snapshot {
+                    state: ServiceState::Running,
+                    invocation: Some(NEW.into())
+                },
+            }
         );
     }
 

@@ -26,7 +26,13 @@ pub(super) fn command() -> Command {
         .subcommand_required(true)
         .subcommand(
             Command::new("catalog")
-                .about("Print the public JSON catalog without reading local state"),
+                .about("Print the public JSON catalog without reading local state")
+                .arg(
+                    Arg::new("include-probe")
+                        .long("include-probe")
+                        .action(clap::ArgAction::SetTrue)
+                        .help("Include the developer build probe for legacy clients"),
+                ),
         )
         .subcommand(
             Command::new("review")
@@ -48,14 +54,18 @@ pub(super) fn command() -> Command {
 pub(super) fn run(args: &ArgMatches) -> Result<()> {
     let mut out = io::stdout().lock();
     match args.subcommand() {
-        Some(("catalog", _)) => {
-            let capabilities = PUBLIC.map(|cap| {
-                json!({
-                    "pin": format!("{}@{}", cap.name(), cap.version()),
-                    "resource": cap.resource(),
-                    "effect": cap.description(),
+        Some(("catalog", m)) => {
+            let capabilities: Vec<_> = PUBLIC
+                .into_iter()
+                .filter(|cap| cap.read_only() || m.get_flag("include-probe"))
+                .map(|cap| {
+                    json!({
+                        "pin": format!("{}@{}", cap.name(), cap.version()),
+                        "resource": cap.resource(),
+                        "effect": cap.description(),
+                    })
                 })
-            });
+                .collect();
             let catalog = json!({"protocol": PROTOCOL, "capabilities": capabilities});
             serde_json::to_writer_pretty(&mut out, &catalog)?;
             writeln!(out)?;
@@ -66,12 +76,12 @@ pub(super) fn run(args: &ArgMatches) -> Result<()> {
                 .map(|pins| selection(pins, &PUBLIC))
                 .transpose()?;
             let caps = read(io::stdin().lock())?;
-            if let Some(allowed) = only {
-                ensure!(
-                    caps.iter().all(|cap| allowed.contains(cap)),
-                    "proposal exceeds the --only selection"
-                );
-            }
+            ensure!(
+                caps.iter().all(|cap| only
+                    .as_ref()
+                    .map_or_else(|| cap.read_only(), |allowed| allowed.contains(cap))),
+                "proposal exceeds the --only selection. The developer probe requires explicit --only pins"
+            );
             writeln!(
                 out,
                 "Untrusted external proposal. No tasks created or permissions granted."

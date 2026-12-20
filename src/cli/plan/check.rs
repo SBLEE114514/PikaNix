@@ -45,6 +45,12 @@ pub(super) fn run(out: &mut impl Write, args: &ArgMatches) -> Result<()> {
         caps.iter().copied().map(plan::request).collect(),
         TaskContext::default(),
     )?;
+    let ids = tasks
+        .iter()
+        .map(|t| t.id.to_string())
+        .collect::<Vec<_>>()
+        .join(" ");
+    writeln!(out, "Reopen these checks: pikanix plan report {ids}")?;
     let mut incomplete = false;
     for (t, cap) in tasks.iter().zip(caps) {
         writeln!(
@@ -73,7 +79,10 @@ pub(super) fn run(out: &mut impl Write, args: &ArgMatches) -> Result<()> {
                 writeln!(
                     out,
                     "Result: {}\nEvidence: pikanix action show {} {}",
-                    summary(cap, &reply.evidence),
+                    reply.facts.as_ref().map_or_else(
+                        || reply.evidence.clone(),
+                        |facts| crate::cli::report::summary(&reply.baseline, facts)
+                    ),
                     t.id,
                     plan::action_id(cap)
                 )?;
@@ -127,55 +136,55 @@ fn review(
     }
 }
 
-// Only shorten the human display. The complete evidence stays on the
-// action, and neither policy nor verification ever uses these hints.
-fn summary(cap: Capability, evidence: &str) -> String {
-    let detail = evidence.split_once(" | ").map_or(evidence, |(_, s)| s);
-    match cap {
-        Capability::Generations => {
-            let difference = if detail.contains("(differs from running)") {
-                "System versions differ. Review booted and profile targets before reboot."
-            } else if detail.contains("booted: unknown")
-                || detail.contains("system profile: unknown")
-            {
-                "Incomplete system links. Inspect the booted system and profile."
-            } else {
-                "Booted system and profile match the running system."
+// Read a single local snapshot. A manually reported result cannot stand
+// in for a verified executor observation, even if the task is complete.
+pub(super) fn report(out: &mut impl Write, args: &ArgMatches) -> Result<()> {
+    let snapshot = Store::local()?.planning_snapshot()?;
+    let mut seen = std::collections::HashSet::new();
+    let mut rows = Vec::new();
+    for &id in args.get_many::<u64>("task").context("missing task")? {
+        ensure!(seen.insert(id), "duplicate task {id}");
+        let task = super::task(&snapshot.tasks, id)?;
+        let cap = plan::resolve_scope(task)?;
+        ensure!(cap.read_only(), "only read-only checks have reports");
+        rows.push((task, cap));
+    }
+    writeln!(out, "Saved system checks (local history, no live queries)")?;
+    for (task, cap) in rows {
+        writeln!(
+            out,
+            "Task {}   {}   {:?}",
+            task.id,
+            cap.name(),
+            task.status()
+        )?;
+        let mut found = false;
+        for action in &task.actions {
+            let Some(exec) = &action.execution else {
+                continue;
             };
-            let next = detail
-                .split_once(" | next boot: ")
-                .map_or("unknown", |(_, s)| s);
-            format!("{difference} Next boot: {next}")
+            let Some(check) = &action.attempts[0].verification else {
+                continue;
+            };
+            found = true;
+            let summary = match &exec.facts {
+                Some(facts) => crate::cli::report::summary(&action.intent.baseline, facts),
+                None if cap == Capability::CurrentSystem => check.evidence.clone(),
+                None => format!("Legacy report: {}", check.evidence),
+            };
+            writeln!(
+                out,
+                "Result: {summary}\nEvidence: pikanix action show {} {}",
+                task.id, action.intent.id
+            )?;
         }
-        Capability::FailedServices if detail.starts_with("Failed ") => {
-            format!("{detail}. Check affected units locally.")
+        if !found {
+            writeln!(
+                out,
+                "Unknown (no verified executor result). Inspect pikanix task show {}.",
+                task.id
+            )?;
         }
-        Capability::Space if detail.contains("low-space=yes") => {
-            format!("Less than 10% available. Review usage before cleanup. {detail}")
-        }
-        _ => detail.to_owned(),
     }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn display_keeps_uncertainty_and_warns_about_low_space() {
-        let missing = summary(
-            Capability::Generations,
-            "running=a | booted: unknown | system profile: unknown | next boot: unknown",
-        );
-        assert!(missing.contains("Incomplete") && missing.contains("Next boot: unknown"));
-        let mismatch = summary(
-            Capability::Generations,
-            "running=a | booted: b (differs from running) | system profile: unknown | next boot: unknown",
-        );
-        assert!(mismatch.contains("differ") && !mismatch.contains("match"));
-        let space = summary(
-            Capability::Space,
-            "running=a | Filesystem / low-space=yes | reclaimable=unknown",
-        );
-        assert!(space.contains("Less than 10%") && space.contains("reclaimable=unknown"));
-    }
+    Ok(())
 }

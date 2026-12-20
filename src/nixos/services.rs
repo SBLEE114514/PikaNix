@@ -1,6 +1,8 @@
 //! Query system failures without reading the journal. Only validated unit
 //! names and a small set of state and result codes leave the adapter.
 use crate::application::execution::Dispatch;
+pub(super) use crate::domain::evidence::valid_service;
+use crate::domain::evidence::{Facts, MAX_FAILED_UNITS, ServiceResult};
 use anyhow::{Context, Result, ensure};
 use rustix::fs::{OFlags, fcntl_setfl};
 use serde::Deserialize;
@@ -11,23 +13,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-const MAX_UNITS: usize = 10;
 const MAX_OUTPUT: usize = 65536;
 
-pub(super) fn valid_service(unit: &str) -> bool {
-    let Some(name) = unit.strip_suffix(".service") else {
-        return false;
-    };
-    unit.len() <= 255
-        && name.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
-        && name
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || b"_.:@-".contains(&c))
-        && !name.ends_with('@')
-        && name.matches('@').count() <= 1
-}
-
-pub(super) fn inspect(system: &str, deadline: Instant, dispatch: &impl Dispatch) -> Result<String> {
+pub(super) fn inspect(system: &str, deadline: Instant, dispatch: &impl Dispatch) -> Result<Facts> {
     let rows = systemctl(
         system,
         &[
@@ -58,7 +46,7 @@ pub(super) fn inspect(system: &str, deadline: Instant, dispatch: &impl Dispatch)
     })
 }
 
-fn summarize(rows: &str, mut lookup: impl FnMut(&str) -> Result<String>) -> Result<String> {
+fn summarize(rows: &str, mut lookup: impl FnMut(&str) -> Result<String>) -> Result<Facts> {
     #[derive(Deserialize)]
     struct Row {
         unit: String,
@@ -70,33 +58,21 @@ fn summarize(rows: &str, mut lookup: impl FnMut(&str) -> Result<String>) -> Resu
         rows.iter().all(|r| r.active == "failed"),
         "unexpected service state"
     );
-    if rows.is_empty() {
-        return Ok("No failed system services".into());
-    }
-    let mut result = format!("Failed system services at initial check: {}", rows.len());
-    let mut shown = 0;
-    for row in &rows {
-        if shown == MAX_UNITS {
-            break;
-        }
-        if !valid_service(&row.unit) {
-            continue;
-        }
+    let total = rows.len();
+    let mut units = Vec::new();
+    for row in rows
+        .into_iter()
+        .filter(|r| valid_service(&r.unit))
+        .take(MAX_FAILED_UNITS)
+    {
         let text = lookup(&row.unit)?;
-        let state = detail(&row.unit, &text).unwrap_or("unknown");
-        result.push_str(&format!(" | {}: {state}", row.unit));
-        shown += 1;
+        let state = detail(&row.unit, &text).unwrap_or(ServiceResult::Unknown);
+        units.push((row.unit, state));
     }
-    if shown < rows.len() {
-        result.push_str(&format!(
-            " | {} omitted (limit or unsupported name)",
-            rows.len() - shown
-        ));
-    }
-    Ok(result)
+    Ok(Facts::FailedServices { total, units })
 }
 
-fn detail<'a>(unit: &str, text: &'a str) -> Option<&'a str> {
+fn detail(unit: &str, text: &str) -> Option<ServiceResult> {
     let (mut id, mut state, mut result) = (None, None, None);
     for line in text.lines() {
         let (field, value) = line.split_once('=')?;
@@ -112,12 +88,20 @@ fn detail<'a>(unit: &str, text: &'a str) -> Option<&'a str> {
         return None;
     }
     match state? {
-        "inactive" => Some("now inactive"),
-        "active" => Some("now active"),
-        "activating" | "deactivating" | "reloading" => Some("state changed"),
+        "inactive" => Some(ServiceResult::Inactive),
+        "active" => Some(ServiceResult::Active),
+        "activating" | "deactivating" | "reloading" => Some(ServiceResult::Changed),
         "failed" => match result? {
-            code @ ("resources" | "protocol" | "timeout" | "exit-code" | "signal" | "core-dump"
-            | "watchdog" | "start-limit-hit" | "oom-kill" | "exec-condition") => Some(code),
+            "resources" => Some(ServiceResult::Resources),
+            "protocol" => Some(ServiceResult::Protocol),
+            "timeout" => Some(ServiceResult::Timeout),
+            "exit-code" => Some(ServiceResult::ExitCode),
+            "signal" => Some(ServiceResult::Signal),
+            "core-dump" => Some(ServiceResult::CoreDump),
+            "watchdog" => Some(ServiceResult::Watchdog),
+            "start-limit-hit" => Some(ServiceResult::StartLimitHit),
+            "oom-kill" => Some(ServiceResult::OomKill),
+            "exec-condition" => Some(ServiceResult::ExecCondition),
             _ => None,
         },
         _ => None,
@@ -259,16 +243,18 @@ mod tests {
             })
         })
         .unwrap();
-        assert!(
-            summary.contains("a.service") && summary.contains("exit-code"),
-            "{summary}"
+        assert_eq!(
+            summary,
+            Facts::FailedServices {
+                total: 5,
+                units: vec![
+                    ("a.service".into(), ServiceResult::ExitCode),
+                    ("b.service".into(), ServiceResult::Active),
+                    ("c.service".into(), ServiceResult::Unknown),
+                    ("d.service".into(), ServiceResult::Unknown),
+                ]
+            }
         );
-        assert!(summary.contains("b.service") && summary.contains("active"));
-        assert!(!summary.contains("private-line") && !summary.contains("timeout"));
-        assert!(
-            !summary.contains("-x*") && summary.contains("unknown") && summary.contains("omitted")
-        );
-        assert!(!summary.chars().any(char::is_control));
     }
 
     #[test]
@@ -278,7 +264,13 @@ mod tests {
             count.set(count.get() + 1);
             Ok(String::new())
         };
-        assert!(summarize("[]", &mut lookup).unwrap().contains("No failed"));
+        assert_eq!(
+            summarize("[]", &mut lookup).unwrap(),
+            Facts::FailedServices {
+                total: 0,
+                units: vec![]
+            }
+        );
         for bad in [
             "",
             "private-line",
@@ -294,9 +286,15 @@ mod tests {
             .collect::<Vec<_>>();
         let summary = summarize(&json!(data).to_string(), lookup).unwrap();
         assert_eq!(count.get(), 10);
+        let Facts::FailedServices { total, units } = summary else {
+            panic!("missing initial list");
+        };
+        assert_eq!(total, 17);
+        assert_eq!(units.len(), 10);
         assert!(
-            summary.contains("7 omitted") && summary.len() <= 4096,
-            "{summary}"
+            units
+                .iter()
+                .all(|(_, state)| *state == ServiceResult::Unknown)
         );
     }
 

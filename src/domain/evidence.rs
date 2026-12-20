@@ -1,0 +1,266 @@
+//! Facts from a managed check. Human descriptions and recommendations are
+//! deliberately absent. Storage gives this vocabulary its own version.
+pub(crate) const MAX_FAILED_UNITS: usize = 10;
+
+use super::{action::Intent, capability::Capability};
+use anyhow::{Context, Result, ensure};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Facts {
+    Generations {
+        booted: Option<String>,
+        profile: Option<String>,
+        generation: Option<u64>,
+        candidate: Option<(BootSource, String)>,
+    },
+    FailedServices {
+        total: usize,
+        units: Vec<(String, ServiceResult)>,
+    },
+    Space {
+        root: Option<Capacity>,
+        store: Option<Capacity>,
+        allocated: Option<u128>,
+    },
+    Restart {
+        unit: String,
+        before: Snapshot,
+        after: Snapshot,
+    },
+    Observed {
+        unit: String,
+        current: Snapshot,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BootSource {
+    OneShot,
+    Default,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ServiceResult {
+    Inactive,
+    Active,
+    Changed,
+    Unknown,
+    Resources,
+    Protocol,
+    Timeout,
+    ExitCode,
+    Signal,
+    CoreDump,
+    Watchdog,
+    StartLimitHit,
+    OomKill,
+    ExecCondition,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ServiceState {
+    Running,
+    Exited,
+    Inactive,
+    Failed,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Snapshot {
+    pub state: ServiceState,
+    pub invocation: Option<String>,
+}
+
+impl Snapshot {
+    pub(crate) fn active(&self) -> bool {
+        matches!(self.state, ServiceState::Running | ServiceState::Exited)
+    }
+
+    pub(crate) fn valid(&self) -> bool {
+        match &self.invocation {
+            None => !self.active(),
+            Some(id) => {
+                id.len() == 32
+                    && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+                    && id.bytes().any(|b| b != b'0')
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Capacity {
+    pub total: u128,
+    pub available: u128,
+}
+
+impl Capacity {
+    pub(crate) fn low(&self) -> bool {
+        self.available < self.total.div_ceil(10)
+    }
+}
+
+pub(crate) fn reference(task: u64, intent: &Intent) -> String {
+    format!(
+        "pikanix:report:v1:{task}/{} | {}",
+        intent.id, intent.baseline
+    )
+}
+
+impl Facts {
+    pub(crate) fn matches(&self, cap: Capability, baseline: &str, unresolved: bool) -> bool {
+        if unresolved != matches!(self, Self::Observed { .. }) {
+            return false;
+        }
+        let named = |unit: &str| {
+            valid_service(unit)
+                && unit != "pikanix-executor.service"
+                && baseline
+                    .split_once(" | unit=")
+                    .is_some_and(|(system, target)| !system.is_empty() && target == unit)
+        };
+        match (cap, self) {
+            (
+                Capability::Generations,
+                Self::Generations {
+                    booted,
+                    profile,
+                    generation,
+                    candidate,
+                },
+            ) => {
+                generation.is_none_or(|n| n > 0 && profile.is_some())
+                    && booted
+                        .iter()
+                        .chain(profile)
+                        .chain(candidate.iter().map(|(_, path)| path))
+                        .all(|path| system_path(path).is_ok())
+            }
+            (Capability::FailedServices, Self::FailedServices { total, units }) => {
+                units.len() <= MAX_FAILED_UNITS
+                    && units.len() <= *total
+                    && units.iter().all(|(unit, _)| valid_service(unit))
+            }
+            (Capability::Space, Self::Space { root, store, .. }) => root
+                .iter()
+                .chain(store)
+                .all(|c| c.total > 0 && c.available <= c.total),
+            (
+                Capability::Restart,
+                Self::Restart {
+                    unit,
+                    before,
+                    after,
+                },
+            ) => {
+                named(unit)
+                    && before.valid()
+                    && before.state != ServiceState::Inactive
+                    && after.valid()
+                    && after.active()
+                    && after.invocation != before.invocation
+            }
+            (Capability::Restart, Self::Observed { unit, current }) => {
+                named(unit) && current.valid()
+            }
+            _ => false,
+        }
+    }
+}
+
+pub(crate) fn store_name(path: &str) -> Result<&str> {
+    let (hash, name) = path
+        .strip_prefix("/nix/store/")
+        .and_then(|s| s.split_once('-'))
+        .context("expected Nix store path")?;
+    ensure!(
+        hash.len() == 32
+            && hash
+                .bytes()
+                .all(|c| b"0123456789abcdfghijklmnpqrsvwxyz".contains(&c))
+            && (1..=211).contains(&name.len())
+            && name
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"+-._?=".contains(&c)),
+        "invalid store path"
+    );
+    Ok(name)
+}
+
+pub(crate) fn system_path(path: &str) -> Result<()> {
+    ensure!(
+        store_name(path)?.starts_with("nixos-system-"),
+        "expected running NixOS system"
+    );
+    Ok(())
+}
+
+pub(crate) fn valid_service(unit: &str) -> bool {
+    let Some(name) = unit.strip_suffix(".service") else {
+        return false;
+    };
+    unit.len() <= 255
+        && name.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+        && name
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"_.:@-".contains(&c))
+        && !name.ends_with('@')
+        && name.matches('@').count() <= 1
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ten_percent_threshold_does_not_round_down_or_overflow() {
+        for (total, available, low) in [
+            (100, 9, true),
+            (100, 10, false),
+            (101, 10, true),
+            (u128::MAX, u128::MAX, false),
+        ] {
+            assert_eq!(Capacity { total, available }.low(), low);
+        }
+        let invalid = Capacity {
+            total: 1,
+            available: 2,
+        };
+        assert!(
+            !Facts::Space {
+                root: Some(invalid),
+                store: None,
+                allocated: None
+            }
+            .matches(Capability::Space, "system", false)
+        );
+    }
+
+    #[test]
+    fn checked_restart_binds_the_unit_and_a_different_active_invocation() {
+        let active = |c: &str| Snapshot {
+            state: ServiceState::Running,
+            invocation: Some(c.repeat(32)),
+        };
+        let report = |after| Facts::Restart {
+            unit: "demo.service".into(),
+            before: active("a"),
+            after,
+        };
+        let baseline = "system | unit=demo.service";
+        assert!(report(active("b")).matches(Capability::Restart, baseline, false));
+        assert!(!report(active("a")).matches(Capability::Restart, baseline, false));
+        assert!(!report(active("0")).matches(Capability::Restart, baseline, false));
+        assert!(!report(active("b")).matches(
+            Capability::Restart,
+            "system | unit=other.service",
+            false
+        ));
+        let status = Facts::Observed {
+            unit: "demo.service".into(),
+            current: active("b"),
+        };
+        assert!(status.matches(Capability::Restart, baseline, true));
+        assert!(!status.matches(Capability::Restart, baseline, false));
+    }
+}

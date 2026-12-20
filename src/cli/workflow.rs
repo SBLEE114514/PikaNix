@@ -32,8 +32,9 @@ pub(super) fn command() -> Command {
         )
         .subcommand(
             Command::new("start")
-                .about("Create fresh Pika tasks and print a JSON plan without running it")
+                .about("Create fresh tasks and print a JSON plan without running it")
                 .arg(id)
+                .arg(plan::planner())
                 .arg(positive("session").long("session").required(false)),
         )
 }
@@ -75,7 +76,7 @@ pub(super) fn run(args: &ArgMatches, store: Store) -> Result<()> {
         return Ok(());
     }
     if op == "start" {
-        let (tasks, caps) = store.start_workflow(&string(m, "id"), plan::context(m))?;
+        let (tasks, caps) = store.start_workflow(&string(m, "id"), plan::context(m)?)?;
         return plan::write_created(&mut out, &tasks, caps);
     }
     let records = store.workflows()?;
@@ -104,7 +105,7 @@ pub(super) fn run(args: &ArgMatches, store: Store) -> Result<()> {
         Ok(caps) => {
             writeln!(
                 out,
-                "{}  Available (dependencies only)\nSystem access and executor readiness are checked separately.\nPlanner: pika\nEach task requires separate authorization.",
+                "{}  Available (dependencies only)\nSystem access and executor readiness are checked separately.\nEach task requires separate authorization.",
                 w.id
             )?;
             plan::preview(&mut out, &caps)?;

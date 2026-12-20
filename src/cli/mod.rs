@@ -5,6 +5,7 @@ mod capability;
 mod plan;
 mod policy;
 mod proposal;
+mod report;
 mod session;
 mod task;
 mod workflow;

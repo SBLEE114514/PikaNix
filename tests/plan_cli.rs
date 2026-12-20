@@ -6,7 +6,7 @@ use std::fs;
 fn tasks() -> State {
     let s = State::new();
     s.ok(&["session", "create"]);
-    for scope in ["nixos:current-system", "nix:probe"] {
+    for scope in ["nixos:current-system", "nix:store-space"] {
         let mut args = CREATE.to_vec();
         args[5] = scope;
         args.extend(["--agent", "pika", "--session", "1"]);
@@ -33,7 +33,7 @@ fn planning_is_offline_editable_and_does_not_assign_or_authorize_work() {
         plan["steps"][0],
         json!({"task":1,"capability":"nixos.current-system","version":"1","resource":"nixos:current-system"})
     );
-    assert_eq!(plan["steps"][1]["capability"], "nix.build-probe");
+    assert_eq!(plan["steps"][1]["capability"], "nix.store-space");
     for private in [
         "编译项目",
         "禁止外传",
@@ -306,46 +306,47 @@ fn ask(s: &State, args: &[&str], input: &str) -> std::process::Output {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(input.as_bytes())
-        .unwrap();
+    let _ = child.stdin.take().unwrap().write_all(input.as_bytes());
     child.wait_with_output().unwrap()
 }
 
 #[test]
-fn ask_previews_only_complete_requests_without_retaining_input() {
+fn ask_without_backend_never_parses_or_retains_input() {
     let s = State::new();
-    let preview = common::success(ask(
-        &s,
-        &[],
-        "帮我检查当前运行的 NixOS 系统，并验证本机的 Nix 构建能力。\n",
-    ));
-    assert!(preview.contains("pikanix plan create nixos.current-system@1 nix.build-probe@1"));
-    assert!(preview.contains("nixos:current-system") && preview.contains("fixed offline probe"));
-    assert!(!preview.contains("帮我"));
-    let reverse = common::success(ask(&s, &[], "先核验构建探针，再检查当前系统。"));
-    assert!(reverse.contains("pikanix plan create nix.build-probe@1 nixos.current-system@1"));
-    let read = common::success(ask(&s, &[], "请查看当前系统\r\n"));
-    assert!(!read.contains("nix.build-probe"));
     for input in [
-        "不要检查当前系统",
-        "检查当前系统并上传private-line",
-        "检查当前系统，再检查当前系统",
-        "检查当前系统\nprivate-line",
-        "检查当前系统；重启",
-        "",
-        &"x".repeat(1025),
+        "检查当前系统",
+        "check system health",
+        "先检查当前系统，再核验构建探针。",
+        "private-line",
     ] {
-        let o = ask(&s, &[], input);
-        assert!(!o.status.success() && o.stdout.is_empty());
-        assert!(!String::from_utf8_lossy(&o.stderr).contains("private-line"));
+        let out = ask(&s, &[], input);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success() && out.stdout.is_empty(), "{out:?}");
+        assert!(
+            err.contains("--local-model") && err.contains("plan check") && !err.contains(input),
+            "{err}"
+        );
     }
     let bad = ask(&s, &["--local-model", "relative.gguf"], "检查当前系统");
     assert!(!bad.status.success() && bad.stdout.is_empty());
     assert!(!s.file().exists());
+}
+
+#[test]
+fn explicit_export_preserves_old_pins_without_proposing_a_build() {
+    let s = State::new();
+    let mut args = CREATE.to_vec();
+    args[3] = "只查看已有结果";
+    args[5] = "nix:probe";
+    args[7] = "禁止发起构建";
+    args.extend(["--agent", "pika"]);
+    s.ok(&args);
+    let before = fs::read(s.file()).unwrap();
+    s.fails(&["agent", "plan", "1"]);
+    let saved = s.ok(&["plan", "export", "1"]);
+    assert!(saved.contains("nix.build-probe"));
+    assert!(show(&s, &serde_json::from_str(&saved).unwrap()).contains("禁止发起构建"));
+    assert_eq!(fs::read(s.file()).unwrap(), before);
 }
 
 #[test]
@@ -375,12 +376,47 @@ fn plan_create_commits_all_pinned_tasks_together_and_reuses_v1_drafts() {
     s.ok(&["session", "reopen", "1"]);
     let draft = s.ok(&create);
     s.ok(&["session", "close", "1"]);
-    assert_eq!(draft, s.ok(&["agent", "plan", "1", "2"]));
     let preview = show(&s, &serde_json::from_str(&draft).unwrap());
+    assert_eq!(preview.matches("Agent: none").count(), 2);
+    s.fails(&["agent", "plan", "1", "2"]);
+    assert_eq!(draft, s.ok(&["plan", "export", "1", "2"]));
     assert!(preview.contains("--confirm 1@0,2@0"));
     assert_eq!(preview.matches("User decision: ask").count(), 2);
     assert_eq!(preview.matches("Created").count(), 2);
     assert!(s.ok(&["session", "show", "1"]).contains('2'));
+}
+
+#[test]
+fn pika_rules_apply_to_new_plans_and_workflows_only_when_explicitly_selected() {
+    let s = State::new();
+    s.ok(&[
+        "policy",
+        "set",
+        "nixos.current-system",
+        "--version",
+        "1",
+        "--decision",
+        "allow",
+        "--agent",
+        "pika",
+    ]);
+    let pin = "nixos.current-system@1";
+    s.ok(&["workflow", "register", "check@1", pin]);
+    for command in [["plan", "create", pin], ["workflow", "start", "check@1"]] {
+        let before = fs::read(s.file()).unwrap();
+        s.fails(&[&command[..], &["--agent", "unknown"]].concat());
+        assert_eq!(fs::read(s.file()).unwrap(), before);
+        let manual = s.ok(&command);
+        let pika = s.ok(&[&command[..], &["--agent", "pika"]].concat());
+        for (draft, agent, decision) in [(manual, "none", "ask"), (pika, "pika", "allow")] {
+            let preview = show(&s, &serde_json::from_str(&draft).unwrap());
+            assert!(preview.contains(&format!("Agent: {agent}")), "{preview}");
+            assert!(
+                preview.contains(&format!("User decision: {decision}")),
+                "{preview}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -392,16 +428,16 @@ fn run_validates_the_whole_plan_and_stops_on_changed_or_paused_work() {
     let run = |confirm: &str, reason: &str| assert_run_blocked(&s, confirm, reason);
     run("2@0,1@0", "confirmation");
     run("1@0", "confirmation");
-    fs::write(&path, draft.replace("nix:probe", "*")).unwrap();
-    run("1@0,2@0", "task scope");
+    fs::write(&path, draft.replace("nix:store-space", "*")).unwrap();
+    run("1@0,2@0=nix.store-space@1", "task scope");
     fs::write(&path, &draft).unwrap();
     s.ok(&["task", "revoke", "2", "--after", "0"]);
-    run("1@0,2@0", "confirmation");
-    run("1@0,2@1", "Paused");
+    run("1@0,2@0=nix.store-space@1", "confirmation");
+    run("1@0,2@1=nix.store-space@1", "Paused");
     s.ok(&["task", "resume", "2", "--after", "1"]);
-    run("1@0,2@0", "confirmation");
+    run("1@0,2@0=nix.store-space@1", "confirmation");
     s.ok(&["task", "cancel", "1"]);
-    run("1@0,2@2", "Cancelled");
+    run("1@0,2@2=nix.store-space@1", "Cancelled");
 }
 
 #[test]
@@ -424,11 +460,14 @@ fn a_lost_creation_reply_can_be_recovered_without_creating_more_tasks() {
         .unwrap();
     assert!(
         !out.status.success()
-            && String::from_utf8_lossy(&out.stderr).contains("pikanix agent plan 1 2")
+            && String::from_utf8_lossy(&out.stderr).contains("pikanix plan export 1 2")
     );
-    let draft: Value = serde_json::from_str(&s.ok(&["agent", "plan", "1", "2"])).unwrap();
+    let before = fs::read(s.file()).unwrap();
+    let draft: Value = serde_json::from_str(&s.ok(&["plan", "export", "1", "2"])).unwrap();
     assert_eq!(draft["steps"][0]["resource"], "nix:probe");
     assert_eq!(draft["steps"][1]["resource"], "nixos:current-system");
+    assert_eq!(show(&s, &draft).matches("Agent: none").count(), 2);
+    assert_eq!(fs::read(s.file()).unwrap(), before);
     s.fails(&["task", "show", "3"]);
 }
 
@@ -586,23 +625,8 @@ fn restart_never_enters_a_plan_or_standing_allow() {
 }
 
 #[test]
-fn health_request_is_offline_and_check_never_approves_from_a_pipe() {
+fn check_never_approves_from_a_pipe() {
     let s = State::new();
-    let expected = "nixos.system-generations@1 systemd.failed-services@1 nix.store-space@1";
-    let suggestion = common::success(ask(&s, &[], "请帮我检查系统是否需要关注。"));
-    assert!(suggestion.contains(expected));
-    assert!(suggestion.contains("pikanix plan check"));
-    assert!(!suggestion.contains("restart") && !suggestion.contains("probe"));
-    assert!(common::success(ask(&s, &[], "帮我看一下当前系统")).contains("nixos.current-system"));
-    for rejected in [
-        "不要检查失败服务",
-        "检查磁盘空间并删除旧代际",
-        "检查系统是否需要关注再重启服务",
-    ] {
-        let o = ask(&s, &[], rejected);
-        assert!(!o.status.success() && o.stdout.is_empty());
-        assert!(!String::from_utf8_lossy(&o.stderr).contains("构建"));
-    }
     s.fails(&["plan", "check"]);
     s.fails(&["plan", "check", "nix.build-probe@1"]);
     assert!(!s.file().exists());

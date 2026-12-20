@@ -1,0 +1,95 @@
+{
+  "version": 5,
+  "tasks": [
+    {
+      "id": 1,
+      "owner": 1000,
+      "goal": "Test nixos:system-generations",
+      "scope": "nixos:system-generations",
+      "constraints": [
+        "Isolated fixture"
+      ],
+      "acceptance": "Inspect local evidence",
+      "status": "ReadyForAcceptance",
+      "parent": null,
+      "executor": null,
+      "handoff": 0,
+      "progress": {
+        "actions": [
+          {
+            "id": "inspect",
+            "capability": "nixos.system-generations",
+            "capability_version": "1",
+            "baseline": "/nix/store/0123456789abcdfghijklmnpqrsvwxyz-nixos-system-pikanix-fixture",
+            "attempts": [
+              {
+                "number": 1,
+                "receipt": {
+                  "source": "local-executor",
+                  "outcome": "succeeded",
+                  "evidence": "system links and boot evidence checked"
+                },
+                "verification": {
+                  "source": "local-executor",
+                  "outcome": "succeeded",
+                  "evidence": "running=/nix/store/0123456789abcdfghijklmnpqrsvwxyz-nixos-system-pikanix-fixture | booted: /nix/store/0123456789abcdfghijklmnpqrsvwxyz-nixos-system-earlier (differs from running) | system profile: generation 42, /nix/store/0123456789abcdfghijklmnpqrsvwxyz-nixos-system-pikanix-fixture (matches running) | next boot: unknown | loader.conf default candidate: /nix/store/0123456789abcdfghijklmnpqrsvwxyz-nixos-system-pikanix-fixture (matches running)"
+                }
+              }
+            ],
+            "execution": {
+              "resource": "nixos:system-generations",
+              "started": {
+                "instance": "978c647fa93e4bc0fbd3d62d7887b26d",
+                "handoff": 0,
+                "expires": 1797732326
+              },
+              "checked": {
+                "instance": "978c647fa93e4bc0fbd3d62d7887b26d",
+                "handoff": 0,
+                "expires": 1797732326
+              }
+            }
+          }
+        ],
+        "artifacts": [
+          {
+            "id": "result.inspect",
+            "action": "inspect",
+            "attempt": 1,
+            "version": "1",
+            "reference": "running=/nix/store/0123456789abcdfghijklmnpqrsvwxyz-nixos-system-pikanix-fixture | booted: /nix/store/0123456789abcdfghijklmnpqrsvwxyz-nixos-system-earlier (differs from running) | system profile: generation 42, /nix/store/0123456789abcdfghijklmnpqrsvwxyz-nixos-system-pikanix-fixture (matches running) | next boot: unknown | loader.conf default candidate: /nix/store/0123456789abcdfghijklmnpqrsvwxyz-nixos-system-pikanix-fixture (matches running)",
+            "visibility": "owner-only",
+            "retain_until": 1797818686
+          }
+        ],
+        "completion_evidence": null
+      },
+      "paused": false,
+      "context": {
+        "agent": null,
+        "session": null
+      },
+      "authority": {
+        "revision": 1,
+        "approval": {
+          "task": 1,
+          "handoff": 0,
+          "agent": null,
+          "capability": "nixos.system-generations",
+          "version": "1",
+          "resource": "nixos:system-generations",
+          "baseline": "/nix/store/0123456789abcdfghijklmnpqrsvwxyz-nixos-system-pikanix-fixture"
+        }
+      }
+    }
+  ],
+  "sessions": {
+    "version": 1,
+    "records": []
+  },
+  "policy": {
+    "version": 1,
+    "owner": 1000,
+    "rules": []
+  }
+}

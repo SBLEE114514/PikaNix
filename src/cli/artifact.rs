@@ -61,6 +61,16 @@ pub fn run(args: &ArgMatches, tasks: Tasks<impl Repository>) -> Result<()> {
                 "Task: {task}\nArtifact: {id}\nAction: {}\nAttempt: {}\nVersion: {}\nReference: {}\nVisibility: OwnerOnly\nRetain until (Unix seconds): {}",
                 a.action, a.attempt, a.version, a.reference, a.retain_until
             )?;
+            let action = t.action(&a.action)?;
+            if a.id == format!("result.{}", action.intent.id)
+                && let Some(facts) = action.execution.as_ref().and_then(|e| e.facts.as_ref())
+            {
+                writeln!(
+                    out,
+                    "Result: {}",
+                    super::report::detail(&action.intent.baseline, facts)
+                )?;
+            }
         }
         _ => unreachable!(),
     }

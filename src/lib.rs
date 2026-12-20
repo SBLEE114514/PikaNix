@@ -7,6 +7,7 @@ mod application {
 }
 mod storage {
     mod context;
+    mod evidence;
     pub mod json;
     mod policy;
     mod progress;

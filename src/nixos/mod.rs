@@ -199,40 +199,22 @@ impl Host for NixOS {
         deadline: Instant,
         dispatch: &impl Dispatch,
     ) -> Result<Report> {
-        let report = |details: String| format!("running={baseline} | {details}");
         let (receipt, reference) = match job {
-            Job::Generations => (
-                "system links and boot evidence checked",
-                report(generations::inspect(baseline)?),
-            ),
-            Job::FailedServices => (
-                "system service state queried",
-                report(services::inspect(baseline, deadline, dispatch)?),
-            ),
-            Job::Space => (
-                "filesystem usage checked",
-                report(space::inspect(deadline)?),
-            ),
+            Job::Generations => return generations::inspect(baseline).map(Report::Facts),
+            Job::FailedServices => {
+                return services::inspect(baseline, deadline, dispatch).map(Report::Facts);
+            }
+            Job::Space => return space::inspect(deadline).map(Report::Facts),
             Job::Restart(mode) => {
                 let (system, unit) = baseline
                     .split_once(" | unit=")
                     .context("missing user service")?;
                 ensure!(Some(unit) == rule.unit.as_deref(), "user service changed");
-                match mode {
-                    Mode::Run => (
-                        "user service restart and new invocation checked",
-                        report(repair::restart(system, unit, deadline, dispatch)?),
-                    ),
-                    Mode::Reconcile => {
-                        let state = repair::status(system, unit, deadline, dispatch)?;
-                        (
-                            "current state only",
-                            report(format!(
-                                "{state} (current state only, restart outcome unknown)"
-                            )),
-                        )
-                    }
+                return match mode {
+                    Mode::Run => repair::restart(system, unit, deadline, dispatch),
+                    Mode::Reconcile => repair::status(system, unit, deadline, dispatch),
                 }
+                .map(Report::Facts);
             }
             Job::CurrentSystem => {
                 let current = dispatch.submit(current_system)?;
@@ -256,10 +238,7 @@ impl Host for NixOS {
                 verify_probe(rule, deadline, dispatch)?,
             ),
         };
-        Ok(Report {
-            receipt: receipt.into(),
-            reference,
-        })
+        Ok(Report::Path { receipt, reference })
     }
 }
 

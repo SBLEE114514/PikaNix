@@ -89,7 +89,10 @@ pub fn run(args: &ArgMatches) -> Result<()> {
             writeln!(
                 out,
                 "{}\t{}\t{}\nResult: {}",
-                call.task, call.action, reply.status, reply.evidence
+                call.task,
+                call.action,
+                reply.status,
+                super::report::result(&reply)
             )
             .with_context(|| {
                 format!(

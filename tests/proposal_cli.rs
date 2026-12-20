@@ -39,8 +39,7 @@ fn external_client_needs_only_a_static_catalog_and_cannot_assign_or_execute() {
     assert_eq!(
         info,
         json!({"protocol":1,"capabilities":[
-            {"pin":READ,"resource":"nixos:current-system","effect":"Inspect the running NixOS system store path"},
-            {"pin":BUILD,"resource":"nix:probe","effect":"Realise and verify the module's fixed offline probe"}
+            {"pin":READ,"resource":"nixos:current-system","effect":"Inspect the running NixOS system store path"}
         ]})
     );
     let pins: Vec<_> = info["capabilities"]
@@ -52,8 +51,9 @@ fn external_client_needs_only_a_static_catalog_and_cannot_assign_or_execute() {
         .collect();
     let body = json!({"protocol":1,"operations":pins}).to_string();
     let preview = success(review(&s, &[], body.as_bytes()));
-    assert!(preview.contains("Untrusted") && preview.contains("fixed offline probe"));
-    assert!(preview.find(BUILD).unwrap() < preview.find(READ).unwrap());
+    assert!(preview.contains("Untrusted") && preview.contains(READ) && !preview.contains(BUILD));
+    let full = s.ok(&["proposal", "catalog", "--include-probe"]);
+    assert!(full.contains(BUILD));
     assert!(!preview.contains("pikanix plan create") && !preview.contains("--confirm"));
     assert!(!s.file().parent().unwrap().exists());
     assert_eq!(s.ok(&["agent", "list"]), "pika\tPika Agent\tdefault\n");
@@ -90,6 +90,8 @@ fn owner_can_restrict_the_review_without_granting_permission() {
     let read = json!({"protocol":1,"operations":[READ]}).to_string();
     let both = json!({"protocol":1,"operations":[READ,BUILD]}).to_string();
     assert!(success(review(&s, &["--only", READ], read.as_bytes())).contains(READ));
+    rejected(review(&s, &[], both.as_bytes()));
+    assert!(success(review(&s, &["--only", READ, BUILD], both.as_bytes())).contains(BUILD));
     let expanded = review(&s, &["--only", READ], both.as_bytes());
     assert!(String::from_utf8_lossy(&expanded.stderr).contains("--only"));
     rejected(expanded);

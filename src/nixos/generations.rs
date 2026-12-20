@@ -1,6 +1,7 @@
 //! NixOS activation, boot and profile links describe separate facts.
 //! A boot loader can override the system profile, including for one boot.
 use super::policy::system_path;
+use crate::domain::evidence::{BootSource, Facts};
 use anyhow::{Result, ensure};
 use rustix::fs::{CWD, Dir, Mode, OFlags, ResolveFlags, openat2};
 use std::{
@@ -13,7 +14,7 @@ use std::{
 
 const PROFILES: &str = "nix/var/nix/profiles";
 
-pub(super) fn inspect(current: &str) -> Result<String> {
+pub(super) fn inspect(current: &str) -> Result<Facts> {
     inspect_at(Path::new("/"), current)
 }
 
@@ -68,7 +69,7 @@ fn read_boot_file(dir: impl AsFd, path: &Path, limit: u64) -> io::Result<Vec<u8>
     Ok(bytes)
 }
 
-fn requested_entry(root: &Path) -> Option<(&'static str, String)> {
+fn requested_entry(root: &Path) -> Option<(BootSource, String)> {
     let var = root
         .join("sys/firmware/efi/efivars/LoaderEntryOneShot-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f");
     match read_boot_file(CWD, &var, 1024) {
@@ -83,7 +84,7 @@ fn requested_entry(root: &Path) -> Option<(&'static str, String)> {
                 .iter()
                 .map(|&b| u16::from_le_bytes(b))
                 .collect::<Vec<_>>();
-            Some(("EFI one-shot", String::from_utf16(&id).ok()?))
+            Some((BootSource::OneShot, String::from_utf16(&id).ok()?))
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             let bytes = read_boot_file(CWD, &root.join("boot/loader/loader.conf"), 16384).ok()?;
@@ -91,7 +92,7 @@ fn requested_entry(root: &Path) -> Option<(&'static str, String)> {
             if config.contains('\0') || settings(config, "preferred").next().is_some() {
                 return None;
             }
-            Some(("loader.conf default", unique(config, "default")?.to_owned()))
+            Some((BootSource::Default, unique(config, "default")?.to_owned()))
         }
         Err(_) => None,
     }
@@ -139,7 +140,7 @@ fn read_entry(root: &Path, id: &str) -> Option<Vec<u8>> {
 
 // Restrict discovery to literal NixOS Type #1 entries under /boot. Neither
 // firmware selection nor the active ESP can be inferred from these files.
-fn boot_candidate(root: &Path) -> Option<(&'static str, String)> {
+fn boot_candidate(root: &Path) -> Option<(BootSource, String)> {
     let (source, id) = requested_entry(root)?;
     let bytes = read_entry(root, &id)?;
     let text = std::str::from_utf8(&bytes).ok()?;
@@ -179,7 +180,7 @@ fn unique<'a>(text: &'a str, key: &'a str) -> Option<&'a str> {
     values.next().is_none().then_some(first)
 }
 
-fn inspect_at(root: &Path, current: &str) -> Result<String> {
+fn inspect_at(root: &Path, current: &str) -> Result<Facts> {
     system_path(current)?;
     let check_running = || -> Result<()> {
         ensure!(
@@ -188,36 +189,21 @@ fn inspect_at(root: &Path, current: &str) -> Result<String> {
         );
         Ok(())
     };
-    let compare = |path: &str| {
-        if path == current {
-            "matches running"
-        } else {
-            "differs from running"
-        }
-    };
     check_running()?;
     let booted = fs::read_link(root.join("run/booted-system"))
         .ok()
-        .and_then(|target| closure(root, &target))
-        .map_or_else(
-            || "unknown".into(),
-            |path| format!("{path} ({})", compare(&path)),
-        );
-    let profile = profile(root).map_or_else(
-        || "unknown".into(),
-        |(generation, path)| {
-            let number = generation.map_or_else(|| "unknown".into(), |n| n.to_string());
-            format!("generation {number}, {path} ({})", compare(&path))
-        },
-    );
-    let evidence = boot_candidate(root).map_or_else(
-        || " (boot loader selection unverified)".to_owned(),
-        |(source, path)| format!(" | {source} candidate: {path} ({})", compare(&path)),
-    );
+        .and_then(|target| closure(root, &target));
+    let (generation, profile) = profile(root)
+        .map(|(generation, path)| (generation, Some(path)))
+        .unwrap_or_default();
+    let candidate = boot_candidate(root);
     check_running()?;
-    Ok(format!(
-        "booted: {booted} | system profile: {profile} | next boot: unknown{evidence}"
-    ))
+    Ok(Facts::Generations {
+        booted,
+        profile,
+        generation,
+        candidate,
+    })
 }
 
 #[cfg(test)]
@@ -231,7 +217,7 @@ mod tests {
     const A: &str = "/nix/store/0123456789abcdfghijklmnpqrsvwxyz-nixos-system-example-a";
     const B: &str = "/nix/store/0123456789abcdfghijklmnpqrsvwxyz-nixos-system-example-b";
 
-    fn report(booted: Option<&str>, profile: Option<&str>, generation: Option<&str>) -> String {
+    fn report(booted: Option<&str>, profile: Option<&str>, generation: Option<&str>) -> Facts {
         with_fixture(|root| {
             let profiles = root.join("nix/var/nix/profiles");
             if let Some(path) = booted {
@@ -246,7 +232,7 @@ mod tests {
         })
     }
 
-    fn with_fixture(setup: impl FnOnce(&Path)) -> String {
+    fn with_fixture(setup: impl FnOnce(&Path)) -> Facts {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
@@ -265,8 +251,6 @@ mod tests {
         assert!(inspect_at(&root, B).is_err());
         let result = inspect_at(&root, A).unwrap();
         fs::remove_dir_all(&root).unwrap();
-        assert!(result.len() <= 2048 && !result.chars().any(char::is_control));
-        assert!(result.contains("next boot: unknown"), "{result}");
         result
     }
 
@@ -300,22 +284,28 @@ mod tests {
 
     #[test]
     fn candidate_distinguishes_efi_request_from_configured_default() {
-        let text = with_fixture(|root| setup_loader(root, None));
-        assert!(
-            text.contains(&format!(
-                "loader.conf default candidate: {A} (matches running)"
-            )),
-            "{text}"
-        );
-        let text = with_fixture(|root| setup_loader(root, Some("nixos-generation-42.conf")));
-        assert!(
-            text.contains(&format!(
-                "EFI one-shot candidate: {B} (differs from running)"
-            )),
-            "{text}"
-        );
-        assert!(!text.contains("hidden") && !text.contains("default candidate"));
+        for (id, source, path) in [
+            (None, BootSource::Default, A),
+            (Some("nixos-generation-42.conf"), BootSource::OneShot, B),
+        ] {
+            assert_eq!(
+                with_fixture(|root| setup_loader(root, id)),
+                Facts::Generations {
+                    booted: None,
+                    profile: None,
+                    generation: None,
+                    candidate: Some((source, path.into())),
+                }
+            );
+        }
     }
+
+    const UNKNOWN: Facts = Facts::Generations {
+        booted: None,
+        profile: None,
+        generation: None,
+        candidate: None,
+    };
 
     #[test]
     fn ambiguous_or_invalid_boot_evidence_is_never_guessed() {
@@ -325,8 +315,8 @@ mod tests {
             "nixos-missing.conf",
             "nixos-generation-42.conf\0hidden",
         ] {
-            let text = with_fixture(|root| setup_loader(root, Some(id)));
-            assert!(!text.contains("candidate") && !text.contains("hidden"));
+            let facts = with_fixture(|root| setup_loader(root, Some(id)));
+            assert_eq!(facts, UNKNOWN);
         }
         for extra in [
             " init=/private",
@@ -335,7 +325,7 @@ mod tests {
             "\nefi /other\nefi /again",
             " rdinit=/other",
         ] {
-            let text = with_fixture(|root| {
+            let facts = with_fixture(|root| {
                 setup_loader(root, Some(ENTRY));
                 fs::write(
                     root.join("boot/loader/entries").join(ENTRY),
@@ -343,9 +333,9 @@ mod tests {
                 )
                 .unwrap();
             });
-            assert!(!text.contains("candidate") && !text.contains("private"));
+            assert_eq!(facts, UNKNOWN);
         }
-        let text = with_fixture(|root| {
+        let facts = with_fixture(|root| {
             setup_loader(root, Some(ENTRY));
             fs::write(
                 root.join("boot/loader/entries")
@@ -354,24 +344,24 @@ mod tests {
             )
             .unwrap();
         });
-        assert!(!text.contains("candidate"));
+        assert_eq!(facts, UNKNOWN);
     }
 
     #[test]
     fn rejects_missing_init_and_linked_or_oversized_boot_files() {
-        let text = with_fixture(|root| {
+        let facts = with_fixture(|root| {
             setup_loader(root, None);
             fs::remove_file(root.join(&A[1..]).join("init")).unwrap();
         });
-        assert!(!text.contains("candidate"));
-        let text = with_fixture(|root| {
+        assert_eq!(facts, UNKNOWN);
+        let facts = with_fixture(|root| {
             setup_loader(root, None);
             let entry = root.join("boot/loader/entries").join(ENTRY);
             fs::remove_file(&entry).unwrap();
             symlink("nixos-generation-42.conf", entry).unwrap();
         });
-        assert!(!text.contains("candidate"));
-        let text = with_fixture(|root| {
+        assert_eq!(facts, UNKNOWN);
+        let facts = with_fixture(|root| {
             setup_loader(root, None);
             fs::write(
                 root.join("boot/loader/loader.conf"),
@@ -379,34 +369,51 @@ mod tests {
             )
             .unwrap();
         });
-        assert!(!text.contains("candidate"));
+        assert_eq!(facts, UNKNOWN);
     }
 
     #[test]
     fn a_matching_profile_cannot_predict_the_next_boot() {
-        let text = report(Some(A), Some("system-42-link"), Some(A));
-        assert!(text.contains("generation 42"));
-        assert_eq!(text.matches("matches running").count(), 2);
+        assert_eq!(
+            report(Some(A), Some("system-42-link"), Some(A)),
+            Facts::Generations {
+                booted: Some(A.into()),
+                profile: Some(A.into()),
+                generation: Some(42),
+                candidate: None,
+            }
+        );
     }
 
     #[test]
     fn booted_and_profile_can_differ_from_running_independently() {
-        let text = report(
-            Some(B),
-            Some("/nix/var/nix/profiles/system-42-link"),
-            Some(A),
-        );
-        assert!(text.contains(&format!("booted: {B} (differs from running)")));
-        assert!(text.contains(&format!("generation 42, {A} (matches running)")));
-        let text = report(Some(A), Some("system-42-link"), Some(B));
-        assert!(text.contains(&format!("generation 42, {B} (differs from running)")));
+        for (booted, link, profile) in [
+            (B, "/nix/var/nix/profiles/system-42-link", A),
+            (A, "system-42-link", B),
+        ] {
+            assert_eq!(
+                report(Some(booted), Some(link), Some(profile)),
+                Facts::Generations {
+                    booted: Some(booted.into()),
+                    profile: Some(profile.into()),
+                    generation: Some(42),
+                    candidate: None,
+                }
+            );
+        }
     }
 
     #[test]
     fn direct_profile_targets_do_not_imply_a_generation_number() {
-        let text = report(None, Some(A), None);
-        assert!(text.contains("booted: unknown"));
-        assert!(text.contains(&format!("generation unknown, {A} (matches running)")));
+        assert_eq!(
+            report(None, Some(A), None),
+            Facts::Generations {
+                booted: None,
+                profile: Some(A.into()),
+                generation: None,
+                candidate: None,
+            }
+        );
     }
 
     #[test]
@@ -427,12 +434,7 @@ mod tests {
             ),
             (Some("/not/a/system"), Some("system-042-link"), Some(A)),
         ] {
-            let text = report(booted, profile, generation);
-            assert!(
-                text.contains("booted: unknown") && text.contains("system profile: unknown"),
-                "{text}"
-            );
-            assert!(!text.contains("private"));
+            assert_eq!(report(booted, profile, generation), UNKNOWN);
         }
     }
 }

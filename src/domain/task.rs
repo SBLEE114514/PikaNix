@@ -372,10 +372,20 @@ impl Task {
                     .iter()
                     .filter(|a| a.action == action.intent.id)
                     .collect::<Vec<_>>();
+                let matches_reference = |reference: &str, unresolved: bool| {
+                    let baseline = &action.intent.baseline;
+                    match &execution.facts {
+                        None => cap.matches_untyped(baseline, reference, unresolved),
+                        Some(facts) => {
+                            facts.matches(cap, baseline, unresolved)
+                                && reference == super::evidence::reference(self.id, &action.intent)
+                        }
+                    }
+                };
                 if let Some(check) = &action.attempts[0].verification {
                     ensure!(
                         results.len() == 1
-                            && cap.matches_result(&action.intent.baseline, &check.evidence)
+                            && matches_reference(&check.evidence, false)
                             && results[0].reference == check.evidence
                             && results[0].id == format!("result.{}", action.intent.id)
                             && results[0].version == action.intent.capability_version,
@@ -384,13 +394,7 @@ impl Task {
                 } else {
                     if let Some(observation) = &action.attempts[0].receipt {
                         ensure!(
-                            cap == super::capability::Capability::Restart
-                                && observation
-                                    .evidence
-                                    .starts_with(&format!("running={} | ", action.intent.baseline))
-                                && observation
-                                    .evidence
-                                    .ends_with(" (current state only, restart outcome unknown)"),
+                            matches_reference(&observation.evidence, true),
                             "unexpected unresolved observation"
                         );
                     }

@@ -1,18 +1,14 @@
 //! A proposal names resources. Only the current task history determines
 //! whether there is new work, a job to inspect, or a result to review.
 use crate::domain::{
-    agent::Agent,
     capability::Capability,
     task::{Request, Status, Task},
 };
 use anyhow::{Context, Result, ensure};
 
-pub(crate) fn propose(task: &Task) -> Result<Capability> {
-    ensure!(
-        task.context.agent == Some(Agent::Pika),
-        "task {} is not assigned to Pika",
-        task.id
-    );
+// Resolve only a stored resource. The caller checks eligibility for the
+// requested entry point, including planner assignment and read-only scope.
+pub(crate) fn resolve_scope(task: &Task) -> Result<Capability> {
     let mut candidates = OPTIONS
         .into_iter()
         .filter(|c| c.resource() == task.request.scope);
@@ -108,25 +104,33 @@ pub(crate) trait Backend {
 }
 
 pub(crate) fn inference_options(selected: &[(&Task, Capability)]) -> Result<Vec<Capability>> {
+    let mut options = Vec::new();
+    for &(task, cap) in selected {
+        ensure!(
+            !task.paused && task.closure.is_none(),
+            "task {} is paused or closed",
+            task.id
+        );
+        options.push(cap);
+    }
+    check_model_options(Inference::Order, &options)?;
+    Ok(options)
+}
+
+fn check_model_options(mode: Inference, options: &[Capability]) -> Result<()> {
+    if mode == Inference::Order {
+        ensure!(
+            (2..=16).contains(&options.len()),
+            "local ordering needs 2 to 16 tasks"
+        );
+    }
     ensure!(
-        (2..=16).contains(&selected.len()),
-        "local ordering needs 2 to 16 tasks"
+        options
+            .iter()
+            .all(|cap| cap.read_only() && MODEL_OPTIONS.contains(cap)),
+        "operation unavailable for model inference"
     );
-    selected
-        .iter()
-        .map(|&(task, cap)| {
-            ensure!(
-                !task.paused && task.closure.is_none(),
-                "task {} is paused or closed",
-                task.id
-            );
-            ensure!(
-                MODEL_OPTIONS.contains(&cap),
-                "operation unavailable for model ordering"
-            );
-            Ok(cap)
-        })
-        .collect()
+    Ok(())
 }
 
 pub(crate) fn rank(
@@ -135,6 +139,7 @@ pub(crate) fn rank(
     options: &[Capability],
 ) -> Result<Vec<usize>> {
     check_instruction(instruction)?;
+    check_model_options(Inference::Order, options)?;
     let slots = backend.infer(Inference::Order, instruction, options)?;
     ensure!(
         slots.len() == options.len(),
@@ -162,8 +167,7 @@ fn positions(mut slots: Vec<usize>, options: &[Capability]) -> Result<Vec<usize>
     Ok(slots)
 }
 
-// Explicit opt-in list. Registering a new capability must not implicitly
-// expose it to model suggestions or to the task templates below.
+// Manual plans and recovery can include a pinned build probe.
 pub(crate) const OPTIONS: [Capability; 5] = [
     Capability::CurrentSystem,
     Capability::BuildProbe,
@@ -176,72 +180,23 @@ pub(crate) const HEALTH: [Capability; 3] = [
     Capability::FailedServices,
     Capability::Space,
 ];
-const MODEL_OPTIONS: [Capability; 2] = [Capability::CurrentSystem, Capability::BuildProbe];
+// Stable, one-based positions for suggestions. Registration and manual
+// plan support do not expose a capability to the model.
+const MODEL_OPTIONS: [Capability; 4] = [
+    Capability::CurrentSystem,
+    Capability::Generations,
+    Capability::FailedServices,
+    Capability::Space,
+];
 
-pub(crate) fn ask(instruction: &str, backend: Option<&dyn Backend>) -> Result<Vec<Capability>> {
+pub(crate) fn ask(instruction: &str, backend: &dyn Backend) -> Result<Vec<Capability>> {
     check_instruction(instruction)?;
-    if let Some(model) = backend {
-        let slots = model.infer(Inference::Suggest, instruction, &MODEL_OPTIONS)?;
-        return Ok(positions(slots, &MODEL_OPTIONS)?
-            .into_iter()
-            .map(|i| MODEL_OPTIONS[i])
-            .collect());
-    }
-
-    // Match whole clauses. Never extract a positive action from a negation,
-    // condition, or a request that contains unsupported work.
-    let text = instruction.to_ascii_lowercase().replace(' ', "");
-    let text = text.strip_suffix(['。', '.']).unwrap_or(&text);
-    let text = text.strip_prefix('请').unwrap_or(text);
-    let text = text.strip_prefix("帮我").unwrap_or(text);
-    let text = text.strip_prefix('先').unwrap_or(text);
-    if matches!(
-        text,
-        "检查系统是否需要关注" | "检查系统健康" | "checksystemhealth"
-    ) {
-        return Ok(HEALTH.to_vec());
-    }
-    let mut result = vec![];
-    let clauses = text
-        .replace('，', ",")
-        .replace("然后", "再")
-        .replace("并且", "并")
-        .replace(",再", "再")
-        .replace(",并", "并");
-    for clause in clauses.split(['再', '并', ',']) {
-        let cap = match clause {
-            "检查系统代际" | "检查启动目标" | "checkgenerations" => {
-                Capability::Generations
-            }
-            "检查失败服务" | "查看失败服务" | "检查失败的服务" | "checkfailedservices" => {
-                Capability::FailedServices
-            }
-            "检查磁盘空间" | "检查nixstore占用" | "checkdiskspace" => Capability::Space,
-            "看一下当前系统"
-            | "检查当前系统"
-            | "查看当前系统"
-            | "检查当前nixos系统"
-            | "查看当前nixos系统"
-            | "检查当前运行的系统"
-            | "检查当前运行的nixos系统"
-            | "查看当前运行的系统"
-            | "checkcurrentsystem" => Capability::CurrentSystem,
-            "核验构建探针"
-            | "运行构建探针"
-            | "验证构建能力"
-            | "验证构建探针"
-            | "检查构建能力"
-            | "验证nix构建能力"
-            | "验证本机的nix构建能力"
-            | "runbuildprobe" => Capability::BuildProbe,
-            _ => anyhow::bail!(
-                "unsupported request; try 检查系统是否需要关注 or inspect pikanix capability list"
-            ),
-        };
-        ensure!(!result.contains(&cap), "duplicate operation");
-        result.push(cap);
-    }
-    Ok(result)
+    check_model_options(Inference::Suggest, &MODEL_OPTIONS)?;
+    let slots = backend.infer(Inference::Suggest, instruction, &MODEL_OPTIONS)?;
+    Ok(positions(slots, &MODEL_OPTIONS)?
+        .into_iter()
+        .map(|i| MODEL_OPTIONS[i])
+        .collect())
 }
 
 pub(crate) fn request(cap: Capability) -> Request {
@@ -264,6 +219,19 @@ pub(crate) fn request(cap: Capability) -> Request {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use Capability::{BuildProbe, CurrentSystem, FailedServices, Generations, Restart, Space};
+
+    #[test]
+    fn scope_resolution_is_independent_of_planner_and_free_text() {
+        let mut task = Task::create(1, 1000, request(BuildProbe)).unwrap();
+        task.request.goal = "inspect disk space".into();
+        assert_eq!(resolve_scope(&task).unwrap(), BuildProbe);
+        task.request.scope = "nix:store-space".into();
+        assert_eq!(resolve_scope(&task).unwrap(), Space);
+        task.request.scope = "systemd:restart-user-service".into();
+        assert!(resolve_scope(&task).is_err());
+    }
+
     struct Fake(Inference, Vec<usize>);
     impl Backend for Fake {
         fn infer(
@@ -273,12 +241,44 @@ mod tests {
             options: &[Capability],
         ) -> Result<Vec<usize>> {
             assert_eq!(mode, self.0);
-            assert_eq!(instruction, "build first");
-            assert_eq!(
-                options,
-                &[Capability::CurrentSystem, Capability::BuildProbe]
-            );
+            assert_eq!(instruction, "space first");
+            let expected: &[Capability] = match mode {
+                Inference::Order => &[CurrentSystem, Space],
+                Inference::Suggest => &[CurrentSystem, Generations, FailedServices, Space],
+            };
+            assert_eq!(options, expected);
             Ok(self.1.clone())
+        }
+    }
+
+    #[test]
+    fn ordering_filters_writes_before_inference() {
+        let first = Task::create(1, 1000, request(CurrentSystem)).unwrap();
+        for cap in [Generations, FailedServices, Space, BuildProbe, Restart] {
+            let second = Task::create(2, 1000, request(cap)).unwrap();
+            let allowed = inference_options(&[(&first, CurrentSystem), (&second, cap)]);
+            if matches!(cap, BuildProbe | Restart) {
+                assert!(allowed.is_err());
+                assert!(
+                    rank(
+                        &Fake(Inference::Order, vec![2, 1]),
+                        "space first",
+                        &[CurrentSystem, cap],
+                    )
+                    .is_err()
+                );
+            } else {
+                assert_eq!(allowed.unwrap(), [CurrentSystem, cap]);
+            }
+        }
+    }
+
+    #[test]
+    fn ordering_rejects_invalid_batch_sizes_before_inference() {
+        for count in [0, 1, 17] {
+            let options = vec![CurrentSystem; count];
+            let backend = Fake(Inference::Order, vec![]);
+            assert!(rank(&backend, "space first", &options).is_err());
         }
     }
 
@@ -287,13 +287,14 @@ mod tests {
         let order = |ids| {
             rank(
                 &Fake(Inference::Order, ids),
-                "build first",
-                &[Capability::CurrentSystem, Capability::BuildProbe],
+                "space first",
+                &[CurrentSystem, Space],
             )
         };
         assert_eq!(order(vec![1, 2]).unwrap(), vec![0, 1]);
         assert_eq!(order(vec![2, 1]).unwrap(), vec![1, 0]);
         for bad in [
+            vec![],
             vec![2, 2],
             vec![2],
             vec![1, 2, 3],
@@ -307,14 +308,21 @@ mod tests {
 
     #[test]
     fn a_model_can_suggest_a_subset_or_abstain_but_never_add_slots() {
-        let suggest = |slots| ask("build first", Some(&Fake(Inference::Suggest, slots)));
+        let suggest = |slots| ask("space first", &Fake(Inference::Suggest, slots));
         assert!(suggest(vec![]).unwrap().is_empty());
-        assert_eq!(suggest(vec![2]).unwrap(), [Capability::BuildProbe]);
+        assert_eq!(suggest(vec![4]).unwrap(), [Space]);
+        assert_eq!(suggest(vec![4, 2]).unwrap(), [Space, Generations]);
         assert_eq!(
-            suggest(vec![2, 1]).unwrap(),
-            [Capability::BuildProbe, Capability::CurrentSystem]
+            suggest(vec![4, 2, 3, 1]).unwrap(),
+            [Space, Generations, FailedServices, CurrentSystem]
         );
-        for bad in [vec![0], vec![1, 1], vec![3], vec![1, 2, 3]] {
+        for bad in [
+            vec![0],
+            vec![1, 1],
+            vec![5],
+            vec![usize::MAX],
+            vec![1, 2, 3, 4, 1],
+        ] {
             assert!(suggest(bad).is_err());
         }
     }

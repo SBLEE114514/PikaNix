@@ -106,21 +106,24 @@ def check(root, cli):
 
     model = root / "fixture.gguf"
     model.write_bytes(tiny_model())
-    tasks = [
-        run("task", "create", "--agent", "pika", "--goal", "demo", "--scope", scope,
-            "--constraint", "local", "--acceptance", "checked").strip()
-        for scope in ("nixos:current-system", "nix:probe")
-    ]
+    draft = json.loads(run(
+        "plan", "create", "--read-only", "--agent", "pika",
+        "nixos.current-system@1", "nixos.system-generations@1",
+    ))
+    tasks = [str(step["task"]) for step in draft["steps"]]
     snapshot = root / "pikanix/tasks.json"
     original = snapshot.read_bytes()
-    expected = json.loads(run("agent", "plan", *tasks))
-    expected["steps"].reverse()
-    actual = run("agent", "plan", *tasks, "--local-model", model, text="build first\n")
-    if json.loads(actual) != expected or snapshot.read_bytes() != original:
+    if json.loads(run("agent", "plan", *tasks)) != draft:
+        raise RuntimeError("unable to recover read-only draft")
+    draft["steps"].reverse()
+    request = "compare generations first, then inspect the current system\n"
+    actual = run("agent", "plan", *tasks, "--local-model", model, text=request)
+    if json.loads(actual) != draft or snapshot.read_bytes() != original:
         raise RuntimeError("unexpected draft or task mutation")
-    suggestion = run("agent", "ask", "--local-model", model, text="build first, then inspect\n")
-    if ("pikanix plan create nix.build-probe@1 nixos.current-system@1" not in suggestion
-            or snapshot.read_bytes() != original):
+    suggestion = run("agent", "ask", "--local-model", model, text=request)
+    expected = ("pikanix plan create --read-only --agent pika "
+                "nixos.system-generations@1 nixos.current-system@1")
+    if expected not in suggestion.splitlines() or snapshot.read_bytes() != original:
         raise RuntimeError("unexpected suggestion or task mutation")
     print("Local GGUF suggested operations and reordered a draft without modifying tasks.")
 

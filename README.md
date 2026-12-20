@@ -28,15 +28,15 @@ PikaNix keeps the goal, permissions and evidence for each task on your machine. 
 
 ## Try the CLI
 
-From the repository root, use Rust 1.89+ and Cargo to preview a system check. This works without a running executor or a change to your NixOS configuration.
+From the repository root, use Rust 1.89+ and Cargo to inspect a system check. This works without a running executor or a change to your NixOS configuration.
 
 ```sh
 cargo build --locked
 ./target/debug/pikanix capability list
-printf '%s\n' 'check system health' | ./target/debug/pikanix agent ask
+./target/debug/pikanix capability show nixos.system-generations
 ```
 
-Look for `Proposal only`. The default parser recognizes a small set of complete phrases. It suggests three checks and describes their effects. **No tasks are created and no checks run.**
+Read `Scope`, `Effect` and `Authorization` to see what the generation check covers and which permissions it needs. **No tasks are created and no checks run.**
 
 | What you want to do | Where to start |
 | --- | --- |
@@ -106,7 +106,7 @@ pikanix plan check
 The CLI checks **system generations**, **failed system services** and **disk space** in order. When prompted, type `yes` to approve one task or press Enter to skip it. A standing rule may already allow a check. Skipped or blocked checks show `Unknown` and the other checks continue. For disk space alone, run `pikanix plan check nix.store-space@1`.
 
 > [!NOTE]
-> Each run saves new local tasks, approvals and results. The system checks are read-only. They leave services, boot settings and files in the Nix Store unchanged. To revisit a result, use the `action show` command printed with it.
+> Each run saves new local tasks, approvals and results. The system checks are read-only. They leave services, boot settings and files in the Nix Store unchanged. Reopen the group with `pikanix plan report 1 2 3` using the printed task IDs. Use `action show` for details.
 
 ### Available operations
 
@@ -149,8 +149,8 @@ If a receipt is missing, inspect the original job before retrying. Follow [recon
 <summary>Sessions, Pika Agent and reusable workflows</summary>
 
 - **Sessions** · `pikanix session create` returns an ID. Add `--session ID --agent pika` to `task create` to associate a task with both. Closing a session leaves tasks intact. A handoff invalidates the old executor’s authority.
-- **Planning** · `pika` is the only built-in planning identity. Use `pikanix agent plan 1 2` with actual Pika task IDs and save the output to a new file. Review the order before running it. An optional [local GGUF model](./docs/local-plans.md#可选的本地模型排序) can help with supported requests or ordering.
-- **Workflows** · `pikanix workflow register check@1 nixos.current-system@1 nix.build-probe@1` saves a sequence with pinned versions. Inspect it with `pikanix workflow show check@1`. Save the output of `pikanix workflow start check@1` to a new plan file.
+- **Planning** · `pika` is the only built-in planning identity. Tasks from `plan create` and `workflow start` are manual unless you add `--agent pika`. Use `plan export 1 2` to reconstruct a draft, or `pikanix agent plan 1 2` with actual read-only Pika task IDs and save the output to a new file. Review the order before running it. An optional [local GGUF model](./docs/local-plans.md#可选的本地模型排序) can help with supported requests or ordering.
+- **Workflows** · `pikanix workflow register check@1 nixos.current-system@1 nix.store-space@1` saves a sequence with pinned versions. Inspect it with `pikanix workflow show check@1`. Save the output of `pikanix workflow start check@1` to a new plan file.
 - **External proposals** · `pikanix proposal catalog` exports public definitions. Review a suggestion with `pikanix proposal review --only nixos.current-system@1 < suggestion.json`. This reads no task state and neither starts nor isolates the external client.
 
 </details>
@@ -166,7 +166,7 @@ Managed operations require task format v3 or newer, sessions and agent assignmen
 
 ## Design
 
-PikaNix builds on NixOS modules, the Nix Store, derivations, flakes and generations. The [architecture draft](./Agent-native-NixOS-v0.7.md) describes a shared path for direct commands and agent suggestions. The diagram shows the target design, including future desktop interfaces.
+PikaNix builds on NixOS modules, the Nix Store, derivations, flakes and generations. The [architecture draft](./Agent-native-NixOS-v0.8.md) describes a shared path for direct commands and agent suggestions. The diagram shows the target design, including future desktop interfaces.
 
 ```mermaid
 flowchart TD
@@ -203,7 +203,7 @@ The detailed guides are in Chinese.
 | [Diagnostics and repair](./docs/diagnostics.md) · [Managed execution](./docs/managed-execution.md) | Module configuration, permissions, checks, restart recovery and VM testing |
 | [Task progress](./docs/task-progress.md) · [Local plans](./docs/local-plans.md) | Receipts, migration, handoff, plan editing and local inference |
 | [Workflows](./docs/workflows.md) · [External proposals](./docs/external-proposals.md) | Pinned dependencies, revision comparison and offline JSON review |
-| [Architecture v0.7](./Agent-native-NixOS-v0.7.md) · [P5 review](./docs/p5-review.md) | Design principles, acceptance scenarios and the review that informed P6 |
+| [Architecture v0.8](./Agent-native-NixOS-v0.8.md) · [P5 review](./docs/p5-review.md) | Design principles, acceptance scenarios and the review that informed P6 |
 
 ## Contributing
 

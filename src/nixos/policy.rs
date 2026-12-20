@@ -44,32 +44,7 @@ struct Restart {
     unit: String,
 }
 
-pub(super) fn store_name(path: &str) -> Result<&str> {
-    let (hash, name) = path
-        .strip_prefix("/nix/store/")
-        .and_then(|s| s.split_once('-'))
-        .context("expected Nix store path")?;
-    ensure!(
-        hash.len() == 32
-            && hash
-                .bytes()
-                .all(|c| b"0123456789abcdfghijklmnpqrsvwxyz".contains(&c))
-            && (1..=211).contains(&name.len())
-            && name
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || b"+-._?=".contains(&c)),
-        "invalid store path"
-    );
-    Ok(name)
-}
-
-pub(super) fn system_path(path: &str) -> Result<()> {
-    ensure!(
-        store_name(path)?.starts_with("nixos-system-"),
-        "expected running NixOS system"
-    );
-    Ok(())
-}
+pub(super) use crate::domain::evidence::{store_name, system_path};
 
 pub(super) fn load_policy(system: &str) -> Result<Policy> {
     // This path belongs to the NixOS configuration, never to the requester.

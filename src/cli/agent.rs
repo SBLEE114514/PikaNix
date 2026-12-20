@@ -15,16 +15,16 @@ pub fn command() -> Command {
         .subcommand(Command::new("list"))
         .subcommand(
             Command::new("ask")
-                .about("Preview a request from stdin, e.g. 先检查当前系统，再核验构建探针。")
+                .about("Interpret stdin using an explicit local model. For direct checks use pikanix plan check")
                 .arg(
                     local_model
                         .clone()
-                        .help("Suggest registered operations using a local GGUF"),
+                        .help("Suggest read-only operations using a local GGUF"),
                 ),
         )
         .subcommand(
             Command::new("plan")
-                .about("Propose registered operations for tasks assigned to Pika (JSON)")
+                .about("Resolve exact read-only scopes assigned to Pika, optionally order with a model (JSON)")
                 .arg(
                     local_model.help(
                         "Order 2 to 16 tasks with a local GGUF and one instruction from stdin",
@@ -39,7 +39,7 @@ pub fn run(args: &ArgMatches) -> Result<()> {
     let mut out = io::stdout().lock();
     match args.subcommand() {
         Some(("ask", m)) => super::plan::ask(&mut out, m)?,
-        Some(("plan", m)) => super::plan::propose(&mut out, m)?,
+        Some(("plan", m)) => super::plan::agent_plan(&mut out, m)?,
         Some(("list", _)) => {
             for agent in BUILTINS {
                 writeln!(

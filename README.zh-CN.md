@@ -28,15 +28,15 @@ PikaNix 把每项任务的目标、授权和执行证据保存在本机。关闭
 
 ## 快速上手
 
-在仓库根目录使用 Rust 1.89 或更高版本和 Cargo，预览一次系统检查。这个示例无需启动执行器，也无需修改 NixOS 配置。
+在仓库根目录使用 Rust 1.89 或更高版本和 Cargo，查看系统代际检查的说明。这个示例无需启动执行器，也无需修改 NixOS 配置。
 
 ```sh
 cargo build --locked
 ./target/debug/pikanix capability list
-printf '%s\n' '检查系统是否需要关注' | ./target/debug/pikanix agent ask
+./target/debug/pikanix capability show nixos.system-generations
 ```
 
-看到 `Proposal only` 就表示预览成功。默认解析器按完整短语匹配，列出三项建议及其影响。**此时没有创建任务，也没有执行检查。**
+查看输出中的 `Scope`、`Effect` 和 `Authorization`，了解系统代际检查的范围、效果和授权要求。**此时没有创建任务，也没有执行检查。**
 
 | 你想做什么 | 从这里开始 |
 | --- | --- |
@@ -102,7 +102,7 @@ pikanix plan check
 命令依次检查**系统代际、失败的系统服务和磁盘空间**。遇到询问时，输入 `yes` 批准当前这一项，直接回车则跳过。匹配长期允许规则的检查可免去询问。跳过或受阻的项目显示 `Unknown`，其余检查继续。只想查空间时可运行 `pikanix plan check nix.store-space@1`。
 
 > [!NOTE]
-> 每次检查都会在本机保存新任务、批准记录和结果。只读限制针对系统操作，检查不会重启服务、修改启动设置或清理 Nix Store。回看原结果时，请用输出中列出的 `action show` 命令。
+> 每次检查都会在本机保存新任务、批准记录和结果。只读限制针对系统操作，检查不会重启服务、修改启动设置或清理 Nix Store。回看整组结果时，用输出中的 `pikanix plan report 1 2 3`，请换成实际任务编号。用 `action show` 展开证据。
 
 ### 可用操作
 
@@ -145,8 +145,8 @@ pikanix plan check
 <summary>会话、Pika Agent 与个人工作流</summary>
 
 - **会话** · `pikanix session create` 返回会话编号。在 `task create` 中加入 `--session ID --agent pika`，即可关联会话并指定规划者。关闭会话会保留任务，显式移交会使旧执行资格失效。
-- **规划** · 系统只内置 Pika Agent（`pika`）。将 `pikanix agent plan 1 2` 中的编号换成已交给 Pika 的任务编号，输出保存到新文件，核对顺序后再执行。可按需使用[本地 GGUF 模型](./docs/local-plans.md#可选的本地模型排序)建议支持的操作或调整顺序。
-- **工作流** · 用 `pikanix workflow register check@1 nixos.current-system@1 nix.build-probe@1` 保存固定版本的步骤，用 `pikanix workflow show check@1` 查看定义。要开始新一轮工作，将 `pikanix workflow start check@1` 的输出保存为新的计划文件。
+- **规划** · 系统只内置 Pika Agent（`pika`）。`plan create` 和 `workflow start` 默认手工管理，加 `--agent pika` 才交给 Pika。用 `plan export 1 2` 按任务编号顺序重建草稿。将 `pikanix agent plan 1 2` 中的编号换成已交给 Pika 的只读任务编号，输出保存到新文件，核对顺序后再执行。可按需使用[本地 GGUF 模型](./docs/local-plans.md#可选的本地模型排序)建议支持的操作或调整顺序。
+- **工作流** · 用 `pikanix workflow register check@1 nixos.current-system@1 nix.store-space@1` 保存固定版本的步骤，用 `pikanix workflow show check@1` 查看定义。要开始新一轮工作，将 `pikanix workflow start check@1` 的输出保存为新的计划文件。
 - **外部提案** · `pikanix proposal catalog` 导出公开定义。用 `pikanix proposal review --only nixos.current-system@1 < suggestion.json` 限定审阅范围。审阅不读取任务状态，也不会启动或隔离外部客户端。
 
 </details>
@@ -162,7 +162,7 @@ pikanix plan check
 
 ## 设计理念
 
-PikaNix 直接复用 NixOS 模块、Nix Store、派生、Flake 和系统代际。[架构草案](./Agent-native-NixOS-v0.7.md)希望让用户直接选择操作或采纳 Agent 建议时，都能沿用同一组任务、授权与恢复记录。下图展示目标架构，包含规划中的桌面入口。
+PikaNix 直接复用 NixOS 模块、Nix Store、派生、Flake 和系统代际。[架构草案](./Agent-native-NixOS-v0.8.md)希望让用户直接选择操作或采纳 Agent 建议时，都能沿用同一组任务、授权与恢复记录。下图展示目标架构，包含规划中的桌面入口。
 
 ```mermaid
 flowchart TD
@@ -197,7 +197,7 @@ flowchart TD
 | [系统诊断与修复](./docs/diagnostics.md) · [受管执行与恢复](./docs/managed-execution.md) | 模块配置、用户权限、检查报告、重启恢复和虚拟机验收 |
 | [任务进度与恢复](./docs/task-progress.md) · [本地计划](./docs/local-plans.md) | 回执、数据迁移、任务移交、计划编辑和本地推理 |
 | [个人工作流](./docs/workflows.md) · [外部提案](./docs/external-proposals.md) | 固定依赖版本、比较修订和离线审阅 JSON |
-| [架构草案 v0.7](./Agent-native-NixOS-v0.7.md) · [P5 体验审核](./docs/p5-review.md) | 设计原则、验收场景和 P6 的改进背景 |
+| [架构草案 v0.8](./Agent-native-NixOS-v0.8.md) · [P5 体验审核](./docs/p5-review.md) | 设计原则、验收场景和 P6 的改进背景 |
 
 ## 参与贡献
 

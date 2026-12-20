@@ -1,5 +1,6 @@
 //! Fixed, read-only disk diagnostics. A filesystem's usage includes data
 //! outside the Store. An inode's allocated blocks need not be reclaimable.
+use crate::domain::evidence::{Capacity, Facts};
 use anyhow::{Result, ensure};
 use rustix::fs::{
     CWD, Dir, FileType, Mode, OFlags, ResolveFlags, fstat, fstatvfs, openat2, statvfs,
@@ -11,33 +12,27 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub(super) fn inspect(deadline: Instant) -> Result<String> {
+pub(super) fn inspect(deadline: Instant) -> Result<Facts> {
     inspect_at(Path::new("/"), Path::new("/nix/store"), deadline, 300_000)
 }
 
-fn capacity(total: u64, available: u64, unit: u64) -> String {
+fn capacity(total: u64, available: u64, unit: u64) -> Option<Capacity> {
     if total == 0 || unit == 0 || available > total {
-        return "unknown".into();
+        return None;
     }
     let bytes = |blocks| u128::from(unit) * u128::from(blocks);
-    let low = if u128::from(available) * 10 < u128::from(total) {
-        "yes"
-    } else {
-        "no"
-    };
-    format!(
-        "total={} B available={} B low-space={low}",
-        bytes(total),
-        bytes(available)
-    )
+    Some(Capacity {
+        total: bytes(total),
+        available: bytes(available),
+    })
 }
 
-fn inspect_at(root: &Path, store: &Path, deadline: Instant, limit: usize) -> Result<String> {
+fn inspect_at(root: &Path, store: &Path, deadline: Instant, limit: usize) -> Result<Facts> {
     ensure!(Instant::now() < deadline, "space inspection expired");
     let fs = statvfs(root)?;
     let root = capacity(fs.f_blocks, fs.f_bavail, fs.f_frsize);
-    let mut filesystem = "unknown".into();
-    let mut allocated = "unknown".into();
+    let mut filesystem = None;
+    let mut allocated = None;
     if let Ok(fd) = openat2(
         CWD,
         store,
@@ -58,13 +53,15 @@ fn inspect_at(root: &Path, store: &Path, deadline: Instant, limit: usize) -> Res
             linked: HashSet::new(),
         };
         if let Ok(blocks) = scan.directory(fd, 0) {
-            allocated = format!("{} B", blocks * 512);
+            allocated = Some(blocks * 512);
         }
     }
     ensure!(Instant::now() < deadline, "space inspection expired");
-    Ok(format!(
-        "Filesystem / {root} | Filesystem /nix/store {filesystem} | Store allocated estimate={allocated} | reclaimable=unknown"
-    ))
+    Ok(Facts::Space {
+        root,
+        store: filesystem,
+        allocated,
+    })
 }
 
 const DIRECTORY: OFlags = OFlags::DIRECTORY
@@ -125,15 +122,25 @@ mod tests {
     };
 
     #[test]
-    fn warns_below_ten_percent_of_user_available_space_without_rounding_or_overflow() {
+    fn capacity_preserves_exact_bytes_and_rejects_inconsistent_counters() {
         assert_eq!(
             capacity(100, 9, 512),
-            "total=51200 B available=4608 B low-space=yes"
+            Some(Capacity {
+                total: 51200,
+                available: 4608
+            })
         );
-        assert!(capacity(100, 10, 512).ends_with("low-space=no"));
-        assert!(capacity(u64::MAX, u64::MAX, 4096).ends_with("low-space=no"));
-        assert_eq!(capacity(0, 0, 4096), "unknown");
-        assert_eq!(capacity(100, 101, 4096), "unknown");
+        let max = u128::from(u64::MAX) * 4096;
+        assert_eq!(
+            capacity(u64::MAX, u64::MAX, 4096),
+            Some(Capacity {
+                total: max,
+                available: max
+            })
+        );
+        assert_eq!(capacity(0, 0, 4096), None);
+        assert_eq!(capacity(100, 10, 0), None);
+        assert_eq!(capacity(100, 101, 4096), None);
     }
 
     #[test]
@@ -161,21 +168,34 @@ mod tests {
             .sum::<u64>();
         let deadline = Instant::now() + Duration::from_secs(10);
         let report = inspect_at(&root, &store, deadline, 4).unwrap();
-        assert!(report.contains("Filesystem / total="));
-        assert!(report.contains("Filesystem /nix/store total="));
-        assert!(
-            report.contains(&format!("Store allocated estimate={expected} B")),
-            "{report}"
-        );
-        assert!(report.contains("reclaimable=unknown"));
-        assert!(report.len() <= 2048 && !report.contains(char::is_control));
-        assert!(!report.contains("private"));
+        let Facts::Space {
+            root: Some(_),
+            store: Some(_),
+            allocated,
+        } = report
+        else {
+            panic!("missing filesystem capacity");
+        };
+        assert_eq!(allocated, Some(u128::from(expected)));
 
         let limited = inspect_at(&root, &store, deadline, 3).unwrap();
-        assert!(limited.contains("Store allocated estimate=unknown"));
+        assert!(matches!(
+            limited,
+            Facts::Space {
+                root: Some(_),
+                store: Some(_),
+                allocated: None
+            }
+        ));
         let bad = inspect_at(&root, &link, deadline, 10).unwrap();
-        assert!(bad.contains("Filesystem /nix/store unknown"));
-        assert!(bad.contains("Store allocated estimate=unknown"));
+        assert!(matches!(
+            bad,
+            Facts::Space {
+                root: Some(_),
+                store: None,
+                allocated: None
+            }
+        ));
         assert!(inspect_at(&root, &store, Instant::now(), 4).is_err());
         fs::remove_dir_all(root).unwrap();
     }

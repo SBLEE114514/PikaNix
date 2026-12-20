@@ -41,7 +41,14 @@ impl Capability {
             .any(|c| c.resource() == scope && c.read_only())
     }
 
-    pub(crate) fn matches_result(self, baseline: &str, reference: &str) -> bool {
+    // dev.10 diagnostic strings are accepted only when validating old records.
+    // Never interpret these strings to produce summaries or plan new work.
+    pub(crate) fn matches_untyped(self, baseline: &str, reference: &str, unresolved: bool) -> bool {
+        if unresolved {
+            return self == Self::Restart
+                && reference.starts_with(&format!("running={baseline} | "))
+                && reference.ends_with(" (current state only, restart outcome unknown)");
+        }
         match self {
             Self::Generations | Self::FailedServices | Self::Space | Self::Restart => {
                 let Some(details) = reference.strip_prefix(&format!("running={baseline} | "))

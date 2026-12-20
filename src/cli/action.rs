@@ -74,6 +74,13 @@ fn show(task: &Task, id: &str) -> Result<()> {
     )?;
     if let Some(exec) = &a.execution {
         writeln!(out, "Resource: {}", exec.resource)?;
+        if let Some(facts) = &exec.facts {
+            writeln!(
+                out,
+                "Result: {}",
+                super::report::detail(&a.intent.baseline, facts)
+            )?;
+        }
         for (label, stamp) in [
             ("Started", Some(&exec.started)),
             ("Checked", exec.checked.as_ref()),

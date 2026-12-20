@@ -165,7 +165,9 @@ impl Action {
                 );
             } else {
                 ensure!(
-                    attempt.receipt.is_none() && attempt.verification.is_none(),
+                    exec.facts.is_none()
+                        && attempt.receipt.is_none()
+                        && attempt.verification.is_none(),
                     "unverified managed result"
                 );
             }
@@ -206,4 +208,5 @@ pub struct Execution {
     pub resource: String,
     pub started: Stamp,
     pub checked: Option<Stamp>,
+    pub(crate) facts: Option<super::evidence::Facts>,
 }

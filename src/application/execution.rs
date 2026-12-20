@@ -80,9 +80,12 @@ pub(crate) struct Rule {
     pub unit: Option<String>,
 }
 
-pub(crate) struct Report {
-    pub receipt: String,
-    pub reference: String,
+pub(crate) enum Report {
+    Path {
+        receipt: &'static str,
+        reference: String,
+    },
+    Facts(crate::domain::evidence::Facts),
 }
 
 /// Submit a single bounded operation while the task is locked. Waiting for
@@ -172,13 +175,35 @@ impl Grant {
             .execution
             .as_mut()
             .context("expected managed action")?;
+        let cap = self.rule.capability;
+        let unresolved = self.mode == Mode::Reconcile && cap == Capability::Restart;
+        let (receipt, reference) = match report {
+            Report::Path { receipt, reference } => {
+                ensure!(
+                    matches!(cap, Capability::CurrentSystem | Capability::BuildProbe),
+                    "unexpected path report"
+                );
+                (receipt, reference)
+            }
+            Report::Facts(facts) => {
+                ensure!(
+                    facts.matches(cap, &self.intent.baseline, unresolved),
+                    "invalid observation"
+                );
+                execution.facts = Some(facts);
+                (
+                    "local observation recorded",
+                    crate::domain::evidence::reference(task.id, &self.intent),
+                )
+            }
+        };
         execution.checked = Some(self.stamp.clone());
-        if self.mode == Mode::Reconcile && self.rule.capability == Capability::Restart {
+        if unresolved {
             // A status read can never prove a restart, even if the unit is
             // active. Save the observation without a successful verification.
             current.attempts[0].receipt = Some(Observation {
                 outcome: Outcome::Unknown,
-                evidence: report.reference,
+                evidence: reference,
             });
             task.executor = None;
             return Ok(());
@@ -190,7 +215,7 @@ impl Grant {
                     Mode::Reconcile => Outcome::Unknown,
                 },
                 evidence: match self.mode {
-                    Mode::Run => report.receipt,
+                    Mode::Run => receipt.into(),
                     Mode::Reconcile => {
                         "original outcome unknown; current state checked after handoff".into()
                     }
@@ -198,7 +223,7 @@ impl Grant {
             }),
             verification: Some(Observation {
                 outcome: Outcome::Succeeded,
-                evidence: report.reference.clone(),
+                evidence: reference.clone(),
             }),
         };
         task.artifacts.push(Artifact {
@@ -206,7 +231,7 @@ impl Grant {
             action: self.intent.id.clone(),
             attempt: 1,
             version: self.intent.capability_version.clone(),
-            reference: report.reference,
+            reference,
             retain_until: self
                 .issued
                 .checked_add(86400)
@@ -395,6 +420,7 @@ fn reserve(
                 resource: call.capability.resource().into(),
                 started: stamp.clone(),
                 checked: None,
+                facts: None,
             }),
         });
     }

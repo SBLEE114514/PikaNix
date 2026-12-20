@@ -2,6 +2,7 @@ pub mod action;
 pub mod agent;
 pub mod artifact;
 pub mod capability;
+pub(crate) mod evidence;
 pub mod policy;
 pub mod session;
 pub mod task;

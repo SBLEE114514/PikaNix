@@ -1,4 +1,5 @@
 //! On-disk progress shared by v2 through v5. Attempt numbers are one-based; order is significant.
+use super::evidence::RecordedFacts;
 use crate::domain::{
     action::{Action, Attempt, Execution, Intent, Observation, Outcome, Stamp},
     artifact::Artifact,
@@ -33,6 +34,8 @@ struct ExecutionRecord {
     resource: String,
     started: StampRecord,
     checked: Option<StampRecord>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    facts: Option<RecordedFacts>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -134,6 +137,7 @@ impl From<&Task> for ProgressRecord {
                     execution: a.execution.as_ref().map(|m| ExecutionRecord {
                         resource: m.resource.clone(),
                         started: (&m.started).into(),
+                        facts: m.facts.clone().map(RecordedFacts::V1),
                         checked: m.checked.as_ref().map(Into::into),
                     }),
                     id: a.intent.id.clone(),
@@ -202,6 +206,7 @@ impl ProgressRecord {
                 execution: a.execution.map(|m| Execution {
                     resource: m.resource,
                     started: m.started.into(),
+                    facts: m.facts.map(|RecordedFacts::V1(f)| f),
                     checked: m.checked.map(Into::into),
                 }),
                 intent: Intent {

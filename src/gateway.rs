@@ -90,6 +90,8 @@ fn read_frame(mut stream: &UnixStream, budget: Duration) -> Result<Vec<u8>> {
 pub(crate) struct Verified {
     pub status: String,
     pub evidence: String,
+    pub baseline: String,
+    pub facts: Option<crate::domain::evidence::Facts>,
 }
 
 pub fn submit(store: &Store, call: &Call) -> Result<Verified> {
@@ -175,7 +177,7 @@ pub(crate) fn submit_at(
                 .clone())
         })?;
         anyhow::bail!(
-            "NeedsReview: {evidence}. Inspect pikanix action show {} {}. Do not replay.",
+            "NeedsReview: current state only, restart outcome unknown. Evidence: {evidence}. Inspect pikanix action show {} {}. Do not replay.",
             call.task,
             call.action
         );
@@ -187,7 +189,7 @@ pub(crate) fn submit_at(
         ),
         "executor declined or outcome uncertain; check task show and executor policy"
     );
-    let evidence = store.guarded((device, inode), call.task, |task, _| {
+    store.guarded((device, inode), call.task, |task, _| {
         let action = task.action(&call.action)?;
         ensure!(
             action.execution.is_some()
@@ -197,14 +199,15 @@ pub(crate) fn submit_at(
                 && task.handoff == call.handoff,
             "executor reply does not match durable action"
         );
-        Ok(task
-            .artifact(&format!("result.{}", call.action))?
-            .reference
-            .clone())
-    })?;
-    Ok(Verified {
-        status: reply.status,
-        evidence,
+        Ok(Verified {
+            status: reply.status,
+            baseline: action.intent.baseline.clone(),
+            facts: action.execution.as_ref().and_then(|e| e.facts.clone()),
+            evidence: task
+                .artifact(&format!("result.{}", call.action))?
+                .reference
+                .clone(),
+        })
     })
 }
 

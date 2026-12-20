@@ -55,15 +55,30 @@ fn prompt(mode: Inference, instruction: &str, options: &[Capability]) -> Result<
 }
 
 fn grammar(mode: Inference, count: usize) -> String {
-    if mode == Inference::Suggest {
-        return r#"root ::= "[]" | "[1]" | "[2]" | "[1,2]" | "[2,1]""#.into();
+    if count == 0 {
+        return r#"root ::= "[]""#.into();
     }
     let positions = (1..=count)
         .map(|i| format!(r#""{i}""#))
         .collect::<Vec<_>>()
         .join(" | ");
-    let slots = vec!["slot"; count].join(r#" "," "#);
-    format!("root ::= \"[\" {slots} \"]\"\nslot ::= {positions}")
+    // Bound length here. The application also checks unique, valid
+    // positions independently of the backend and its grammar.
+    let lengths = match mode {
+        Inference::Order => count..=count,
+        Inference::Suggest => 0..=count,
+    };
+    let root = lengths
+        .map(|len| {
+            if len == 0 {
+                return r#""[]""#.to_owned();
+            }
+            let slots = vec!["slot"; len].join(r#" "," "#);
+            format!(r#""[" {slots} "]""#)
+        })
+        .collect::<Vec<_>>()
+        .join(" | ");
+    format!("root ::= {root}\nslot ::= {positions}")
 }
 
 fn decode(bytes: &[u8]) -> Result<Vec<usize>> {
@@ -258,19 +273,29 @@ mod tests {
     fn explicit_instruction_is_data_and_options_are_local_positions() {
         let mut prompt = prompt(
             Inference::Order,
-            "build \"first\"",
-            &[Capability::BuildProbe, Capability::CurrentSystem],
+            "space \"first\"",
+            &[Capability::Space, Capability::CurrentSystem],
         )
         .unwrap();
         let mut body = String::new();
         prompt.read_to_string(&mut body).unwrap();
         assert!(
-            body.contains("1. nix.build-probe@1:") && body.contains("2. nixos.current-system@1:")
+            body.contains("1. nix.store-space@1:") && body.contains("2. nixos.current-system@1:")
         );
-        assert!(body.ends_with("Request: \"build \\\"first\\\"\"\nOrder:"));
+        assert!(body.ends_with("Request: \"space \\\"first\\\"\"\nOrder:"));
         assert_eq!(
             grammar(Inference::Order, 2),
             "root ::= \"[\" slot \",\" slot \"]\"\nslot ::= \"1\" | \"2\""
+        );
+    }
+
+    #[test]
+    fn suggestion_grammar_permits_abstention_and_only_bounded_lists() {
+        assert_eq!(grammar(Inference::Suggest, 0), r#"root ::= "[]""#);
+        assert_eq!(
+            grammar(Inference::Suggest, 3),
+            r#"root ::= "[]" | "[" slot "]" | "[" slot "," slot "]" | "[" slot "," slot "," slot "]"
+slot ::= "1" | "2" | "3""#
         );
     }
 
