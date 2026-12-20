@@ -61,6 +61,8 @@ For two existing Pika tasks, save a proposal with `pikanix agent plan 1 2 > plan
 
 On a configured NixOS host, add `--local-model /path/to/model.gguf` to `agent ask` to suggest operations or to `agent plan` to reorder existing tasks. Supply one instruction on standard input. PikaNix validates its answer before producing a draft. See [requirements and isolation (中文)](./docs/local-plans.md#可选的本地模型排序).
 
+External clients can suggest operations using the static JSON from `pikanix proposal catalog`. Review a saved suggestion with `pikanix proposal review --only nixos.current-system@1 < suggestion.json`. This limits the review to inspecting the running system. The review reads no task state and grants no authority. See the [proposal format and client example (中文)](./docs/external-proposals.md).
+
 ## NixOS prototype
 
 From this checkout on `x86_64-linux` with flakes enabled, run `nix run .# -- capability list` to inspect the registry. Discovery works without the executor. Run `nix flake check` for the package, CLI, module and fixed probe checks. These commands leave the running system configuration unchanged.
@@ -156,7 +158,8 @@ The first milestone is one end-to-end workflow on NixOS, with failure cases test
 - [x] Editable local proposals with task handoff and recovery guidance.
 - [x] Opt-in local GGUF inference for ordering an existing selection of tasks.
 - [x] Bounded natural-language requests, explicit task creation and resumable plan execution.
-- [ ] Third-party integration and reusable workflows.
+- [x] Public capability catalog and read-only review of external JSON proposals.
+- [ ] Managed third-party clients and reusable workflows.
 - [ ] Optional AI components in a future ISO installer, backed by NixOS declarations.
 
 Later work can extend the set of capabilities, user-owned memory, service automation, and desktop integration. The roadmap may change as the prototype validates the design.
@@ -185,6 +188,8 @@ PikaNix 是一个仅面向 NixOS 的 Agent 原生系统项目，致力于让 AI 
 Rust CLI 已支持记录操作意图、每次尝试的回执和核验结果、产物来源，以及任务验收与取消。重新打开终端后，可以按原编号核对进度。参见[运行示例](#try-the-cli)和[任务进度与恢复指南](./docs/task-progress.md)。
 
 系统只内置 Pika Agent（`pika`）。当前支持任务归属、会话、显式移交和[可编辑的本地计划](./docs/local-plans.md)。用 `pikanix agent ask` 输入「先检查当前系统，再核验构建探针」。核对建议后可创建任务、编辑计划并按顺序执行。每步单独核验授权，中断后可跳过已核验的操作。默认关闭推理，可用 `--local-model` 为单次建议或排序指定本地 GGUF 模型。关闭会话不会取消任务。
+
+第三方工具可通过[离线提案协议](./docs/external-proposals.md)建议操作。审阅时可以限定能力和版本，无需披露任务或授权记录。当前只交换数据，不会启动或隔离外部客户端。
 
 受管操作默认询问。用 `pikanix policy explain 1 nixos.current-system --version 1` 查看任务 1 的申请范围、匹配规则与批准状态。用户可按任务批准，或按能力和规划归属设置长期规则。禁止优先于询问，询问优先于自动允许。请同时升级 CLI 与执行器。
 

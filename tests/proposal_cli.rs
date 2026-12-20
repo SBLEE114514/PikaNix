@@ -1,0 +1,188 @@
+mod common;
+use common::{CREATE, State, success};
+use serde_json::{Value, json};
+use std::{
+    fs,
+    io::Write,
+    process::{Output, Stdio},
+};
+
+const READ: &str = "nixos.current-system@1";
+const BUILD: &str = "nix.build-probe@1";
+
+fn review(s: &State, args: &[&str], data: &[u8]) -> Output {
+    let mut child = s
+        .cli(&["proposal", "review"])
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(data).unwrap();
+    child.wait_with_output().unwrap()
+}
+
+fn rejected(out: Output) {
+    assert!(
+        !out.status.success() && out.stdout.is_empty() && !out.stderr.is_empty(),
+        "{out:?}"
+    );
+    assert!(!String::from_utf8_lossy(&out.stderr).contains("private-line"));
+}
+
+#[test]
+fn external_client_needs_only_a_static_catalog_and_cannot_assign_or_execute() {
+    let s = State::new();
+    let catalog = s.ok(&["proposal", "catalog"]);
+    let info: Value = serde_json::from_str(&catalog).unwrap();
+    assert_eq!(
+        info,
+        json!({"protocol":1,"capabilities":[
+            {"pin":READ,"resource":"nixos:current-system","effect":"Inspect the running NixOS system store path"},
+            {"pin":BUILD,"resource":"nix:probe","effect":"Realise and verify the module's fixed offline probe"}
+        ]})
+    );
+    let pins: Vec<_> = info["capabilities"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .rev()
+        .map(|v| &v["pin"])
+        .collect();
+    let body = json!({"protocol":1,"operations":pins}).to_string();
+    let preview = success(review(&s, &[], body.as_bytes()));
+    assert!(preview.contains("Untrusted") && preview.contains("fixed offline probe"));
+    assert!(preview.find(BUILD).unwrap() < preview.find(READ).unwrap());
+    assert!(!preview.contains("pikanix plan create") && !preview.contains("--confirm"));
+    assert!(!s.file().parent().unwrap().exists());
+    assert_eq!(s.ok(&["agent", "list"]), "pika\tPika Agent\tdefault\n");
+    let mut args = CREATE.to_vec();
+    args[5] = "nixos:current-system";
+    args.extend(["--agent", "pika"]);
+    s.ok(&args);
+    s.ok(&[
+        "policy",
+        "set",
+        "nixos.current-system",
+        "--version",
+        "1",
+        "--decision",
+        "allow",
+        "--agent",
+        "pika",
+    ]);
+    let before = fs::read(s.file()).unwrap();
+    assert_eq!(catalog, s.ok(&["proposal", "catalog"]));
+    assert_eq!(preview, success(review(&s, &[], body.as_bytes())));
+    assert_eq!(before, fs::read(s.file()).unwrap());
+    let path = s.0.join("untrusted.json");
+    fs::write(&path, &body).unwrap();
+    s.fails(&["plan", "show", path.to_str().unwrap()]);
+    s.fails(&["plan", "run", path.to_str().unwrap(), "--confirm", "1@0"]);
+    rejected(review(&s, &[], s.ok(&["agent", "plan", "1"]).as_bytes()));
+    assert_eq!(before, fs::read(s.file()).unwrap());
+}
+
+#[test]
+fn owner_can_restrict_the_review_without_granting_permission() {
+    let s = State::new();
+    let read = json!({"protocol":1,"operations":[READ]}).to_string();
+    let both = json!({"protocol":1,"operations":[READ,BUILD]}).to_string();
+    assert!(success(review(&s, &["--only", READ], read.as_bytes())).contains(READ));
+    let expanded = review(&s, &["--only", READ], both.as_bytes());
+    assert!(String::from_utf8_lossy(&expanded.stderr).contains("--only"));
+    rejected(expanded);
+    for (args, body) in [
+        (vec!["--only", BUILD], read.as_bytes()),
+        (vec!["--only", "nixos.current-system@2"], read.as_bytes()),
+        (vec!["--only", READ, READ], read.as_bytes()),
+    ] {
+        rejected(review(&s, &args, body));
+    }
+    assert!(!s.file().exists());
+}
+
+#[test]
+fn malformed_or_privileged_input_is_rejected_in_full_without_echo() {
+    let s = State::new();
+    let valid = json!({"protocol":1,"operations":[READ]});
+    for key in [
+        "task",
+        "resource",
+        "owner",
+        "agent",
+        "session",
+        "approved",
+        "policy",
+        "command",
+        "handoff",
+        "executor",
+        "receipt",
+        "completed",
+        "summary",
+        "model",
+        "only",
+        "private-line",
+    ] {
+        let mut payload = valid.clone();
+        payload[key] = json!("private-line");
+        rejected(review(&s, &[], payload.to_string().as_bytes()));
+    }
+    for ops in [
+        json!([]),
+        json!([READ, READ]),
+        json!([READ, BUILD, READ]),
+        json!([READ, "nix.build-probe@2"]),
+        json!([READ, "private-line@1"]),
+        json!(["nix.build-probe"]),
+        json!([READ,{"pin":BUILD,"approved":true}]),
+        json!(["nix.build-probe@1\nprivate-line"]),
+    ] {
+        rejected(review(
+            &s,
+            &[],
+            json!({"protocol":1,"operations":ops})
+                .to_string()
+                .as_bytes(),
+        ));
+    }
+    for raw in [
+        r#"{"protocol":2,"operations":["nixos.current-system@1"]}"#,
+        r#"{"protocol":1,"protocol":1,"operations":["nixos.current-system@1"]}"#,
+        r#"{"protocol":1,"operations":[],"operations":["nixos.current-system@1"]}"#,
+        r#"[1,["nixos.current-system@1"]]"#,
+        r#"{"protocol":1,"operations":["nixos.current-system@1"]}{}"#,
+        r#"{"protocol":1,"operations":["nixos.current-system@1"]} private-line"#,
+    ] {
+        rejected(review(&s, &[], raw.as_bytes()));
+    }
+    let mut padded = valid.to_string().into_bytes();
+    padded.resize(4096, b' ');
+    success(review(&s, &[], &padded));
+    padded.push(b' ');
+    rejected(review(&s, &[], &padded));
+    rejected(review(&s, &[], b"\xff"));
+    assert!(!s.file().parent().unwrap().exists());
+}
+
+#[test]
+fn reviewing_never_needs_a_working_store_or_opens_the_executor_socket() {
+    use std::os::unix::{fs::PermissionsExt, net::UnixListener};
+    let s = State::new();
+    fs::set_permissions(&s.0, fs::Permissions::from_mode(0o700)).unwrap();
+    let listener = UnixListener::bind(s.0.join("pikanix-executor.sock")).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let catalog = s.ok(&["proposal", "catalog"]);
+    s.ok(CREATE);
+    fs::write(s.file(), b"private-line").unwrap();
+    assert_eq!(catalog, s.ok(&["proposal", "catalog"]));
+    let payload = json!({"protocol":1,"operations":[READ]}).to_string();
+    let preview = success(review(&s, &[], payload.as_bytes()));
+    assert!(!preview.contains("private-line"));
+    assert_eq!(fs::read(s.file()).unwrap(), b"private-line");
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+}

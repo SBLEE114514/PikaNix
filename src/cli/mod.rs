@@ -4,6 +4,7 @@ mod artifact;
 mod capability;
 mod plan;
 mod policy;
+mod proposal;
 mod session;
 mod task;
 use crate::{application::task::Tasks, storage::json::Store};
@@ -49,6 +50,7 @@ pub fn run() -> anyhow::Result<()> {
         .subcommand(session::command())
         .subcommand(capability::command())
         .subcommand(plan::command())
+        .subcommand(proposal::command())
         .subcommand(policy::command())
         .subcommand(task::command())
         .subcommand(action::command())
@@ -59,6 +61,9 @@ pub fn run() -> anyhow::Result<()> {
     }
     if let Some(args) = args.subcommand_matches("session") {
         return session::run(args, Store::local()?);
+    }
+    if let Some(args) = args.subcommand_matches("proposal") {
+        return proposal::run(args);
     }
     if let Some(args) = args.subcommand_matches("plan") {
         return plan::run(args);

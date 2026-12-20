@@ -1,0 +1,54 @@
+# 审阅第三方 Agent 的建议
+
+从 `0.1.0-dev.8` 起，用户可以在本地审阅外部工具生成的 JSON 提案。第三方只需要知道公开的能力名和版本。PikaNix 根据本机内置的定义展示效果、范围、约束和验收条件。即使已有长期允许规则，审阅也不会建立任务或派发操作。
+
+## 只接受查看系统的建议
+
+下面的例子不需要模型、网络、任务目录或执行器。在安装了 CLI 的终端运行，或在仓库里先运行 `cargo build --locked` 并将 `pikanix` 换为 `./target/debug/pikanix`。
+
+```sh
+printf '%s\n' '{"protocol":1,"operations":["nixos.current-system@1"]}' |
+  pikanix proposal review --only nixos.current-system@1
+```
+
+输出标为 `Untrusted external proposal`。用户会看到该操作只核验正在运行的 NixOS 系统在 Store 中的路径。若建议里夹带构建探针，下面的命令会失败，标准输出为空。
+
+```sh
+printf '%s\n' '{"protocol":1,"operations":["nixos.current-system@1","nix.build-probe@1"]}' |
+  pikanix proposal review --only nixos.current-system@1
+```
+
+`--only` 由本地用户指定，限定本次审阅可接受的能力和版本，允许子集。省略时可以审阅公开目录中的任意组合。该参数不会修改长期规则或批准任务，也不会限制外部程序自身的权限。
+
+## 为客户端生成提案
+
+运行 `pikanix proposal catalog` 获取协议版本和静态能力目录。每项包括 `pin`、`resource` 和 `effect`，不包含用户编号、真实 Store 路径、任务、会话、策略或当前可用性。用户可以事先复制这份公开目录，客户端无需访问 PikaNix 的状态目录或执行器。
+
+下面用一段可检查的 Python 代码模拟外部客户端。它从目录选取明确支持的版本，缺失时停止。输入只有公开目录，输出只有提案。
+
+```sh
+pikanix proposal catalog |
+  python3 -c '
+import json, sys
+catalog = json.load(sys.stdin)
+wanted = "nixos.current-system@1"
+if catalog["protocol"] != 1 or wanted not in [c["pin"] for c in catalog["capabilities"]]:
+    sys.exit("unsupported catalog")
+print(json.dumps({"protocol": 1, "operations": [wanted]}))
+' | pikanix proposal review --only nixos.current-system@1
+```
+
+协议 1 从标准输入读取一个 UTF-8 JSON 对象，到文件结束为止。总大小含空白和换行不超过 4096 字节。可用 `pikanix proposal review < suggestion.json` 审阅已保存的文件。
+
+| 字段 | 规则 |
+| --- | --- |
+| `protocol` | 整数 1。独立于本地计划格式和执行器协议。 |
+| `operations` | 按建议顺序列出 1 至 2 个不同的 `能力名@版本` 字符串，须逐项匹配公开目录。 |
+
+其他字段、重复键、未知版本、越界能力、空列表和尾随对象都会导致整份提案被拒绝。提案无法指定任务、规划者、资源路径、命令、批准或回执。审阅失败时保留原文件，修正后重新审阅。旧 CLI 可以忽略独立的提案文件，任务数据无需迁移。
+
+## 由用户决定是否采纳
+
+- **新工作**。核对后手动选择能力。例如，运行 `pikanix plan create nixos.current-system@1` 会创建一个归属 Pika 的新任务并输出本地计划。请将计划保存到新文件，按[计划指南](./local-plans.md)单独确认和授权。不要将外部内容拼接成 Shell 命令。
+- **已有工作**。沿用原任务编号和可编辑的本地计划，先看进度与回执。审阅不会自动匹配已有任务、移交任务、修改默认 Agent 或替用户重试。不要为同一工作重复建任务。
+- **信任范围**。提案不证明发送者身份。这里仅支持手动交换数据，没有安装、启动、登录或隔离第三方客户端。普通程序可能自行联网，同一 UID 的程序仍能利用该账号已有的文件和进程权限。不要向未获准的客户端发送本地计划、任务内容、日志或凭据。受管接入和外传控制见[架构 v0.6](../Agent-native-NixOS-v0.6.md)。

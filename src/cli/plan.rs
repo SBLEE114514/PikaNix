@@ -104,6 +104,16 @@ pub(super) fn ask(out: &mut impl Write, args: &ArgMatches) -> Result<()> {
         out,
         "Proposal only. Check the scope and effects before creating tasks."
     )?;
+    preview(out, &caps)?;
+    write!(out, "pikanix plan create")?;
+    for cap in caps {
+        write!(out, " {}@{}", cap.name(), cap.version())?;
+    }
+    writeln!(out)?;
+    Ok(())
+}
+
+pub(super) fn preview(out: &mut impl Write, caps: &[Capability]) -> Result<()> {
     for (i, &cap) in caps.iter().enumerate() {
         let request = plan::request(cap);
         writeln!(
@@ -118,26 +128,33 @@ pub(super) fn ask(out: &mut impl Write, args: &ArgMatches) -> Result<()> {
             request.acceptance
         )?;
     }
-    write!(out, "pikanix plan create")?;
-    for cap in caps {
-        write!(out, " {}@{}", cap.name(), cap.version())?;
-    }
-    writeln!(out)?;
     Ok(())
 }
 
-fn create(out: &mut impl Write, args: &ArgMatches) -> Result<()> {
+pub(super) fn selection<'a>(
+    pins: impl IntoIterator<Item = &'a String>,
+    allowed: &[Capability],
+) -> Result<Vec<Capability>> {
     let mut caps = vec![];
-    for pin in args.get_many::<String>("pin").expect("required pins") {
+    for pin in pins {
         let (name, version) = pin.split_once('@').context("expected capability@version")?;
         let cap = Capability::lookup(name)?;
         ensure!(
-            plan::OPTIONS.contains(&cap) && cap.version() == version,
+            allowed.contains(&cap) && cap.version() == version,
             "unsupported operation or version"
         );
         ensure!(!caps.contains(&cap), "duplicate operation");
         caps.push(cap);
     }
+    ensure!(!caps.is_empty(), "empty operation selection");
+    Ok(caps)
+}
+
+fn create(out: &mut impl Write, args: &ArgMatches) -> Result<()> {
+    let caps = selection(
+        args.get_many::<String>("pin").expect("required pins"),
+        &plan::OPTIONS,
+    )?;
     let context = TaskContext {
         agent: Some(Agent::Pika),
         session: args.get_one::<u64>("session").copied(),
