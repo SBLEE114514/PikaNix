@@ -148,8 +148,15 @@ impl Action {
                     // A later observation verifies present state only.
                     Outcome::Unknown
                 };
+                let required_step = if expected == Outcome::Unknown
+                    && self.intent.capability == super::capability::Capability::Restart.name()
+                {
+                    Step::NeedsReview
+                } else {
+                    Step::Verified
+                };
                 ensure!(
-                    attempt.step() == Step::Verified
+                    attempt.step() == required_step
                         && attempt
                             .receipt
                             .as_ref()

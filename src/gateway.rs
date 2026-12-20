@@ -47,6 +47,12 @@ struct Reply {
     status: String,
 }
 
+pub(crate) fn socket_present() -> bool {
+    socket()
+        .and_then(|path| Ok(fs::symlink_metadata(path)?))
+        .is_ok_and(|meta| meta.file_type().is_socket() && meta.uid() == geteuid().as_raw())
+}
+
 fn socket() -> Result<PathBuf> {
     let dir = PathBuf::from(
         env::var_os("XDG_RUNTIME_DIR").context("executor unavailable: missing XDG_RUNTIME_DIR")?,
@@ -81,7 +87,12 @@ fn read_frame(mut stream: &UnixStream, budget: Duration) -> Result<Vec<u8>> {
     }
 }
 
-pub fn submit(store: &Store, call: &Call) -> Result<String> {
+pub(crate) struct Verified {
+    pub status: String,
+    pub evidence: String,
+}
+
+pub fn submit(store: &Store, call: &Call) -> Result<Verified> {
     call.validate()?;
     let (device, inode) = store.identity()?;
     let policy_revision = store.guarded((device, inode), call.task, |task, _| {
@@ -97,7 +108,7 @@ pub(crate) fn submit_at(
     call: &Call,
     (device, inode): (u64, u64),
     policy_revision: u64,
-) -> Result<String> {
+) -> Result<Verified> {
     call.validate()?;
     let mut stream =
         UnixStream::connect(socket()?).context("executor unavailable; no local fallback")?;
@@ -143,6 +154,32 @@ pub(crate) fn submit_at(
         reply.status != "Expired",
         "request expired in queue before reservation; check task show before resubmitting"
     );
+    if reply.status == "NeedsReview"
+        && call.mode == Mode::Reconcile
+        && call.capability == Capability::Restart
+    {
+        let evidence = store.guarded((device, inode), call.task, |task, _| {
+            let action = task.action(&call.action)?;
+            ensure!(
+                action.execution.is_some()
+                    && action.latest() == Step::NeedsReview
+                    && action.intent.capability == call.capability.name()
+                    && task.handoff == call.handoff,
+                "executor reply does not match unresolved action"
+            );
+            Ok(action.attempts[0]
+                .receipt
+                .as_ref()
+                .context("missing observation")?
+                .evidence
+                .clone())
+        })?;
+        anyhow::bail!(
+            "NeedsReview: {evidence}. Inspect pikanix action show {} {}. Do not replay.",
+            call.task,
+            call.action
+        );
+    }
     ensure!(
         matches!(
             (call.mode, reply.status.as_str()),
@@ -150,7 +187,7 @@ pub(crate) fn submit_at(
         ),
         "executor declined or outcome uncertain; check task show and executor policy"
     );
-    store.guarded((device, inode), call.task, |task, _| {
+    let evidence = store.guarded((device, inode), call.task, |task, _| {
         let action = task.action(&call.action)?;
         ensure!(
             action.execution.is_some()
@@ -160,9 +197,15 @@ pub(crate) fn submit_at(
                 && task.handoff == call.handoff,
             "executor reply does not match durable action"
         );
-        Ok(())
+        Ok(task
+            .artifact(&format!("result.{}", call.action))?
+            .reference
+            .clone())
     })?;
-    Ok(reply.status)
+    Ok(Verified {
+        status: reply.status,
+        evidence,
+    })
 }
 
 fn decode(frame: &[u8]) -> Result<((u64, u64), u64, Call)> {

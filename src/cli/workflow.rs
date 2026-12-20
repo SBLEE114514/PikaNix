@@ -104,7 +104,7 @@ pub(super) fn run(args: &ArgMatches, store: Store) -> Result<()> {
         Ok(caps) => {
             writeln!(
                 out,
-                "{}  Available\nPlanner: pika\nEach task requires separate authorization.",
+                "{}  Available (dependencies only)\nSystem access and executor readiness are checked separately.\nPlanner: pika\nEach task requires separate authorization.",
                 w.id
             )?;
             plan::preview(&mut out, &caps)?;

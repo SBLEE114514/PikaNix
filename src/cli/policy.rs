@@ -54,6 +54,11 @@ pub fn command() -> Command {
         .subcommand(
             request("approve")
                 .about("Approve this task and handoff for the current baseline")
+                .arg(
+                    Arg::new("unit")
+                        .long("unit")
+                        .help("Exact configured user service, required only for restart"),
+                )
                 .arg(field("handoff").value_parser(clap::value_parser!(u64))),
         )
 }
@@ -100,7 +105,14 @@ pub fn run(args: &ArgMatches, store: Store) -> Result<()> {
         "approve" => {
             let id = number(m, "task");
             store.guarded(store.identity()?, id, |t, rules| {
-                approve(t, rules, number(m, "handoff"), cap, &NixOS)
+                approve(
+                    t,
+                    rules,
+                    number(m, "handoff"),
+                    cap,
+                    &NixOS,
+                    m.get_one::<String>("unit").map(String::as_str),
+                )
             })?;
             return super::saved(
                 id,
@@ -139,6 +151,7 @@ fn explain(out: &mut impl Write, t: &Task, rules: &[Preference], cap: Capability
         t.handoff,
         cap.description()
     )?;
+    super::request_details(out, t)?;
     let mut matched = false;
     for r in rules.iter().filter(|r| r.matches(t, cap)) {
         writeln!(out, "Match: {}", describe(r))?;
@@ -149,7 +162,24 @@ fn explain(out: &mut impl Write, t: &Task, rules: &[Preference], cap: Capability
     }
     let decision = decide(rules, t, cap);
     writeln!(out, "User decision: {}", decision.name())?;
-    let system = system_rule(&NixOS, t.owner, cap).and_then(|rule| NixOS.baseline(&rule));
+    let rule = system_rule(&NixOS, t.owner, cap);
+    let mut target = String::new();
+    if let Ok(r) = &rule
+        && let Some(unit) = &r.unit
+    {
+        writeln!(
+            out,
+            "User service: {unit} (systemd --user, dependencies may also be affected)"
+        )?;
+        if !t.actions.is_empty() {
+            writeln!(
+                out,
+                "Existing action: check status only, no second restart."
+            )?;
+        }
+        target = format!(" --unit {unit}");
+    }
+    let system = rule.and_then(|rule| NixOS.baseline(&rule));
     match &system {
         Ok(_) => writeln!(out, "System: eligible")?,
         Err(e) => writeln!(out, "System: blocked ({e})")?,
@@ -173,7 +203,7 @@ fn explain(out: &mut impl Write, t: &Task, rules: &[Preference], cap: Capability
             Ok(()) => writeln!(out, "Authorization: eligible for executor checks")?,
             Err(e) if e.is::<ApprovalRequired>() => writeln!(
                 out,
-                "Authorization: approval required\nApprove: pikanix policy approve {} {} --version {} --handoff {}",
+                "Authorization: approval required\nApprove: pikanix policy approve {} {} --version {} --handoff {}{target}",
                 t.id,
                 cap.name(),
                 cap.version(),

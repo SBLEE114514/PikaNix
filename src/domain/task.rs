@@ -382,6 +382,18 @@ impl Task {
                         "managed artifact mismatch"
                     );
                 } else {
+                    if let Some(observation) = &action.attempts[0].receipt {
+                        ensure!(
+                            cap == super::capability::Capability::Restart
+                                && observation
+                                    .evidence
+                                    .starts_with(&format!("running={} | ", action.intent.baseline))
+                                && observation
+                                    .evidence
+                                    .ends_with(" (current state only, restart outcome unknown)"),
+                            "unexpected unresolved observation"
+                        );
+                    }
                     ensure!(
                         results.is_empty()
                             && self

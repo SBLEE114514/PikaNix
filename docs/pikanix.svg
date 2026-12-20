@@ -1,32 +1,77 @@
 <svg xmlns:xlink="http://www.w3.org/1999/xlink" xmlns="http://www.w3.org/2000/svg" width="1200" height="320" viewBox="0 0 1200 320" role="img" aria-labelledby="title desc">
   <title id="title">PikaNix</title>
-  <desc id="desc">Built to evolve. Designed to recover. A lightning bolt above three stacked system generations.</desc>
+  <desc id="desc">Built to evolve. Designed to recover. A golden fruit with a curled stem and a flash of light at the heart of a blue snowflake.</desc>
   <defs>
-    <linearGradient id="sky" x2="1" y2=".4">
-      <stop stop-color="#081225"/><stop offset="1" stop-color="#15335c"/>
+    <radialGradient id="sky" cx="75%" cy="52%" r="64%" gradientTransform="translate(0 -1.43) scale(1 3.75)">
+      <stop stop-color="#254e80"/><stop offset=".44" stop-color="#132d54"/><stop offset="1" stop-color="#081225"/>
+    </radialGradient>
+    <path id="ray" d="M173 0L224 -3L292 0L224 3Z"/>
+    <g id="rays">
+      <use xlink:href="#ray"/>
+      <use xlink:href="#ray" transform="rotate(10) scale(.84)"/>
+      <use xlink:href="#ray" transform="rotate(35) scale(.78)"/>
+      <use xlink:href="#ray" transform="rotate(-12) scale(.82)"/>
+      <use xlink:href="#ray" transform="rotate(-32) translate(76) scale(.72)"/>
+    </g>
+    <!-- Inline docs/pikanix-icon.svg so the README banner renders without external resources. -->
+    <linearGradient id="fruit" x2=".25" y2="1">
+      <stop stop-color="#fff598"/><stop offset=".52" stop-color="#ffcd31"/><stop offset="1" stop-color="#ffac19"/>
     </linearGradient>
-    <linearGradient id="ice" x2="1" y2=".8">
-      <stop stop-color="#9efce8"/><stop offset="1" stop-color="#59abff"/>
+    <linearGradient id="ice" x2="0" y2="1">
+      <stop stop-color="#94f8ff"/><stop offset="1" stop-color="#44b5f9"/>
     </linearGradient>
-    <pattern id="grid" width="120" height="60" patternUnits="userSpaceOnUse">
-      <path d="M0 0L120 60M120 0L0 60" stroke="#86baff" fill="none"/>
-    </pattern>
-    <g id="layer" stroke-linejoin="round">
-      <path d="M-148 0V16L0 90 148 16V0" fill="#3263b7"/>
-      <path d="M0 74V90L148 16V0" fill="#214183"/>
-      <path d="M0 -74L148 0 0 74 -148 0Z" stroke="#b9faff" stroke-width="2"/>
+    <linearGradient id="blue" x2="1" y2=".3">
+      <stop stop-color="#579fff"/><stop offset="1" stop-color="#3359cd"/>
+    </linearGradient>
+    <path id="curl" transform="rotate(-20) translate(0 -41) scale(.79)" d="M-40 -145C-23 -184 30 -178 30 -138A22 22 0 0 1-14 -138C-14 -151 3 -153 5 -141" fill="none" stroke="#e97a0c" stroke-width="11.5" stroke-linecap="round"/>
+    <path id="branch" d="M-129 -49L-111 -80H-75L-93 -111L-84 -126H-66L-39 -80H8L26 -49Z"/>
+    <path id="rind" d="M0 -180C70 -211 144 -174 165 -112C223 -78 229 20 187 66C181 140 109 195 46 183Q0 201 -46 183C-109 195 -181 140 -187 66C-229 20 -223 -78 -165 -112C-144 -174 -70 -211 0 -180Z"/>
+    <path id="flash" d="M0 -50Q5 -6 46 0Q5 6 0 50Q-5 6 -46 0Q-5 -6 0 -50Z"/>
+    <g id="pair">
+      <use xlink:href="#branch" fill="url(#blue)"/>
+      <use xlink:href="#branch" transform="rotate(60)" fill="url(#ice)"/>
     </g>
   </defs>
   <rect width="1200" height="320" rx="20" fill="url(#sky)"/>
-  <path d="M420 0H1200V320H420Z" fill="url(#grid)" opacity=".11"/>
-  <g transform="translate(900 104)">
-    <use xlink:href="#layer" y="104" fill="#28478d" opacity=".55"/>
-    <use xlink:href="#layer" y="52" fill="#326bd2" opacity=".8"/>
-    <use xlink:href="#layer" fill="url(#ice)"/>
-    <path d="M36 -54L-69 8H-7L-36 54 69 -8H7Z" fill="#0b2147"/>
+  <g transform="translate(900 176)">
+    <g fill="#84bcff" opacity=".24">
+      <use xlink:href="#rays" transform="scale(.92)"/>
+      <use xlink:href="#rays" transform="scale(-1 1)"/>
+    </g>
+    <use xlink:href="#flash" transform="translate(-135 -71) scale(.53)" fill="#ffcf49"/>
+    <use xlink:href="#flash" transform="translate(126 -96) scale(.26)" fill="#a4ecff"/>
+    <use xlink:href="#flash" transform="translate(155 60) scale(.44)" fill="#ffdf62"/>
+    <use xlink:href="#flash" transform="translate(-152 66) scale(.25)" fill="#a4ecff"/>
+  </g>
+  <g transform="translate(764 24) scale(.53125)">
+    <g transform="translate(256 296)" stroke="#102446" stroke-width="14" stroke-linejoin="round">
+      <path fill="url(#ice)" d="M-19 -164C-18 -205 -15 -229 12 -262C44 -302 111 -282 106 -238C103 -204 54 -199 52 -228C51 -239 62 -246 72 -240C72 -260 43 -256 33 -235C23 -214 29 -188 35 -164Z"/>
+      <path fill="url(#ice)" d="M-1 -169C-71 -153 -105 -189 -127 -247C-80 -242 -17 -251 -1 -169Z"/>
+      <path fill="#102446" stroke="none" d="M-94 -225Q-39 -210 -4 -176L-12 -161Z"/>
+      <g stroke="none">
+        <use xlink:href="#rind" fill="url(#fruit)"/>
+        <path fill="#fffbc6" d="M-165 -112C-144 -174 -70 -211 0 -180C70 -211 144 -174 165 -112Q110 -188 0 -163Q-104 -196 -165 -112Z"/>
+        <path fill="#ff9218" d="M-187 66Q-146 148 -55 143Q-9 170 47 146Q146 146 187 66C181 140 109 195 46 183Q0 201 -46 183C-109 195 -181 140 -187 66Z"/>
+        <use xlink:href="#curl"/>
+        <use xlink:href="#curl" transform="rotate(60)"/>
+        <use xlink:href="#curl" transform="rotate(120)"/>
+        <use xlink:href="#curl" transform="rotate(180)"/>
+        <use xlink:href="#curl" transform="rotate(240)"/>
+        <use xlink:href="#curl" transform="rotate(300)"/>
+      </g>
+      <use xlink:href="#rind" fill="none"/>
+      <g transform="scale(.9)" stroke-width="10">
+        <circle r="63" fill="#102446"/>
+        <use xlink:href="#pair"/>
+        <use xlink:href="#pair" transform="rotate(120)"/>
+        <use xlink:href="#pair" transform="rotate(240)"/>
+        <use xlink:href="#flash" fill="#ffc432" stroke="none"/>
+        <use xlink:href="#flash" transform="scale(.76)" fill="#fffef0" stroke="none"/>
+      </g>
+    </g>
   </g>
   <g font-family="DejaVu Sans, sans-serif">
-    <text x="72" y="163" font-size="112" font-weight="bold" letter-spacing="-6" fill="#f3f8ff">Pika<tspan fill="#88edee">Nix</tspan></text>
+    <text x="72" y="163" font-size="112" font-weight="bold" letter-spacing="-6" fill="#ffcf42">Pika<tspan fill="#8bdeff">Nix</tspan></text>
     <text x="80" y="228" font-size="29" fill="#cfdef7">Built to evolve. Designed to recover.</text>
   </g>
 </svg>

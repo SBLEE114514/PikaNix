@@ -13,6 +13,14 @@ pub(super) struct Policy {
     ttl: u64,
     current_system: Readers,
     build_probe: Option<Builders>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    generation_readers: Option<Readers>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    service_readers: Option<Readers>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    space_readers: Option<Readers>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    restart_user_service: Option<Restart>,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -27,6 +35,13 @@ struct Builders {
     version: String,
     derivation: String,
     output: String,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Restart {
+    users: Vec<u32>,
+    version: String,
+    unit: String,
 }
 
 pub(super) fn store_name(path: &str) -> Result<&str> {
@@ -103,34 +118,73 @@ pub(super) fn parse_policy(bytes: &[u8]) -> Result<Policy> {
             "invalid probe policy"
         );
     }
+    let valid_users =
+        |users: &[u32]| !users.is_empty() && users.iter().all(|&uid| uid != 0 && uid != u32::MAX);
+    for (cap, readers) in [
+        (Capability::Generations, &p.generation_readers),
+        (Capability::FailedServices, &p.service_readers),
+        (Capability::Space, &p.space_readers),
+    ] {
+        if let Some(r) = readers {
+            ensure!(
+                r.version == cap.version() && valid_users(&r.users),
+                "invalid diagnostic policy"
+            );
+        }
+    }
+    if let Some(r) = &p.restart_user_service {
+        ensure!(
+            r.version == Capability::Restart.version()
+                && valid_users(&r.users)
+                && super::services::valid_service(&r.unit)
+                && r.unit != "pikanix-executor.service",
+            "invalid restart policy"
+        );
+    }
     Ok(p)
 }
 
 impl Policy {
     pub(super) fn rule(self, capability: Capability, system: &str) -> Result<Rule> {
-        let (users, version, probe) = match capability {
-            Capability::CurrentSystem => {
-                (self.current_system.users, self.current_system.version, None)
+        let mut probe = None;
+        let mut unit = None;
+        let users = match capability {
+            Capability::CurrentSystem => self.current_system.users,
+            Capability::Generations => {
+                self.generation_readers
+                    .context("generation check disabled")?
+                    .users
+            }
+            Capability::FailedServices => {
+                self.service_readers
+                    .context("service check disabled")?
+                    .users
+            }
+            Capability::Space => self.space_readers.context("space check disabled")?.users,
+            Capability::Restart => {
+                let r = self
+                    .restart_user_service
+                    .context("restart disabled by policy")?;
+                unit = Some(r.unit);
+                r.users
             }
             Capability::BuildProbe => {
                 let b = self.build_probe.context("build disabled by policy")?;
-                (
-                    b.users,
-                    b.version,
-                    Some(Probe {
-                        system: system.to_owned(),
-                        derivation: b.derivation,
-                        output: b.output,
-                    }),
-                )
+                probe = Some(Probe {
+                    system: system.to_owned(),
+                    derivation: b.derivation,
+                    output: b.output,
+                });
+                b.users
             }
         };
         Ok(Rule {
             capability,
-            version,
+            version: capability.version().into(),
             users,
             ttl: self.ttl,
             probe,
+            unit,
         })
     }
 }

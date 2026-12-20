@@ -28,6 +28,21 @@ let
   };
   active = evaluate settings { };
   unsafeBuild = evaluate settings { nix.settings.sandbox = false; };
+  diagnostics = evaluate {
+    enable = true;
+    generationReaders = [ 1101 ];
+    serviceReaders = [ 1102 ];
+    spaceReaders = [ 1103 ];
+    restartUsers = [ 1104 ];
+    restartUnit = "backup@daily.service";
+  } { };
+  restart =
+    unit:
+    evaluate {
+      enable = true;
+      restartUsers = [ 1104 ];
+      restartUnit = unit;
+    } { };
   rejects =
     cfg:
     builtins.any (a: !a.assertion && pkgs.lib.hasPrefix "services.pikanix" a.message) cfg.assertions;
@@ -49,11 +64,29 @@ in
     assert active.nix.settings.trusted-users == off.nix.settings.trusted-users;
     assert !(rejects active);
     assert rejects unsafeBuild;
+    assert !(rejects diagnostics);
+    assert diagnostics.systemd.user.services.pikanix-executor.unitConfig.ConditionUser == [
+      "|1101"
+      "|1102"
+      "|1103"
+      "|1104"
+    ];
+    assert rejects (restart null);
+    assert rejects (restart "pikanix-executor.service");
+    assert rejects (restart "--all.service");
     pkgs.runCommand "pikanix-module-check" { } ''
       grep -F '"buildProbe":null' ${policy empty}
       grep -F '"currentSystem":{"users":[],"version":"1"}' ${policy empty}
       grep -F '"currentSystem":{"users":[1000],"version":"1"}' ${policy active}
       grep -F 'pikanix-probe-v1.drv' ${policy active}
+      if grep -E 'generationReaders|serviceReaders|spaceReaders|restartUserService' ${policy empty} ${policy active}; then
+        exit 1
+      fi
+      grep -F '"currentSystem":{"users":[],"version":"1"}' ${policy diagnostics}
+      grep -F '"generationReaders":{"users":[1101],"version":"1"}' ${policy diagnostics}
+      grep -F '"serviceReaders":{"users":[1102],"version":"1"}' ${policy diagnostics}
+      grep -F '"spaceReaders":{"users":[1103],"version":"1"}' ${policy diagnostics}
+      grep -F '"restartUserService":{"unit":"backup@daily.service","users":[1104],"version":"1"}' ${policy diagnostics}
       cp ${policy active} "$out"
     '';
   cli = pkgs.runCommand "pikanix-cli-check" { nativeBuildInputs = [ package ]; } ''

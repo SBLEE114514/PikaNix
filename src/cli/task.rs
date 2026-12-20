@@ -57,6 +57,7 @@ pub fn command() -> Command {
                         .long("session")
                         .help("Link to an open session"),
                 )
+                .arg(super::read_only())
                 .arg(Arg::new("goal").long("goal").required(true))
                 .arg(Arg::new("scope").long("scope").required(true))
                 .arg(
@@ -89,10 +90,16 @@ pub fn command() -> Command {
 pub fn run(args: &ArgMatches, tasks: Tasks<impl Repository>) -> Result<()> {
     match args.subcommand() {
         Some(("create", m)) => {
+            let scope = string(m, "scope");
+            anyhow::ensure!(
+                !m.get_flag("read-only")
+                    || crate::domain::capability::Capability::read_only_scope(&scope),
+                "expected an exact read-only scope"
+            );
             let task = tasks.create(
                 Request {
                     goal: string(m, "goal"),
-                    scope: string(m, "scope"),
+                    scope,
                     constraints: m
                         .get_many::<String>("constraint")
                         .unwrap()
@@ -185,6 +192,16 @@ pub fn run(args: &ArgMatches, tasks: Tasks<impl Repository>) -> Result<()> {
                         writeln!(
                             out,
                             "Next: check the original job and use action verify to record the result."
+                        )?;
+                    } else if action
+                        .execution
+                        .as_ref()
+                        .is_some_and(|e| e.checked.is_some())
+                    {
+                        writeln!(
+                            out,
+                            "Next: restart outcome unknown. Inspect action show {} {} and service state. Do not replay. Cancel the record if it cannot be resolved.",
+                            t.id, action.intent.id
                         )?;
                     } else if t.executor.is_some() {
                         writeln!(

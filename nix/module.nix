@@ -13,17 +13,25 @@ let
       default = [ ];
       inherit description;
     };
-  users = lib.unique (cfg.readers ++ cfg.builders);
+  users = lib.unique (
+    cfg.readers
+    ++ cfg.builders
+    ++ cfg.generationReaders
+    ++ cfg.serviceReaders
+    ++ cfg.spaceReaders
+    ++ cfg.restartUsers
+  );
   building = cfg.builders != [ ];
   probe = pkgs.callPackage ./probe.nix { };
-  policy = pkgs.writeText "pikanix-policy.json" (
-    builtins.toJSON {
+  rule = users: {
+    inherit users;
+    version = "1";
+  };
+  policyJSON = builtins.toJSON (
+    {
       schema = 1;
       ttl = cfg.ttlSeconds;
-      currentSystem = {
-        version = "1";
-        users = cfg.readers;
-      };
+      currentSystem = rule cfg.readers;
       buildProbe =
         if !building then
           null
@@ -36,7 +44,20 @@ let
             output = builtins.unsafeDiscardStringContext probe.outPath;
           };
     }
+    // lib.optionalAttrs (cfg.generationReaders != [ ]) {
+      generationReaders = rule cfg.generationReaders;
+    }
+    // lib.optionalAttrs (cfg.serviceReaders != [ ]) {
+      serviceReaders = rule cfg.serviceReaders;
+    }
+    // lib.optionalAttrs (cfg.spaceReaders != [ ]) {
+      spaceReaders = rule cfg.spaceReaders;
+    }
+    // lib.optionalAttrs (cfg.restartUsers != [ ] && cfg.restartUnit != null) {
+      restartUserService = rule cfg.restartUsers // { unit = cfg.restartUnit; };
+    }
   );
+  policy = pkgs.writeText "pikanix-policy.json" policyJSON;
 in
 {
   options.services.pikanix = {
@@ -49,6 +70,15 @@ in
     };
     readers = uidList "Local user IDs allowed to inspect the running NixOS system.";
     builders = uidList "Local user IDs allowed to realise only the fixed PikaNix probe.";
+    generationReaders = uidList "Local user IDs allowed to compare NixOS system generations.";
+    serviceReaders = uidList "Local user IDs allowed to inspect failed system services.";
+    spaceReaders = uidList "Local user IDs allowed to inspect filesystem and Nix Store usage.";
+    restartUsers = uidList "Local user IDs allowed to restart the specified user service.";
+    restartUnit = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      description = "One fixed systemd user service to restart, configured together with restartUsers.";
+    };
     ttlSeconds = lib.mkOption {
       type = lib.types.ints.between 1 120;
       default = 60;
@@ -71,8 +101,19 @@ in
         message = "services.pikanix.builders requires local sandboxed Nix builds without fallback.";
       }
       {
-        assertion = builtins.stringLength (builtins.toJSON (cfg.readers ++ cfg.builders)) < 64000;
-        message = "services.pikanix UID lists must fit in the executor's bounded policy file.";
+        assertion =
+          if cfg.restartUnit == null then
+            cfg.restartUsers == [ ]
+          else
+            cfg.restartUsers != [ ]
+            && cfg.restartUnit != "pikanix-executor.service"
+            && builtins.stringLength cfg.restartUnit <= 255
+            && builtins.match "[A-Za-z0-9_][A-Za-z0-9_.:-]*(@[A-Za-z0-9_.:-]+)?[.]service" cfg.restartUnit != null;
+        message = "services.pikanix.restartUsers and restartUnit must be set together. Choose one valid user service other than pikanix-executor.service.";
+      }
+      {
+        assertion = builtins.stringLength policyJSON <= 65536;
+        message = "services.pikanix policy must fit in the executor's bounded policy file.";
       }
     ];
     environment.systemPackages = [ cfg.package ];

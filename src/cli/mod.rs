@@ -13,6 +13,30 @@ use anyhow::Context;
 use clap::{Arg, ArgMatches, Command, value_parser};
 use std::io::{self, Write};
 
+fn read_only() -> Arg {
+    Arg::new("read-only")
+        .long("read-only")
+        .action(clap::ArgAction::SetTrue)
+        .help("Require an exact read-only capability scope, including with standing rules")
+}
+
+fn request_details(out: &mut impl Write, t: &crate::domain::task::Task) -> io::Result<()> {
+    let request = &t.request;
+    let limit = if crate::domain::capability::Capability::read_only_scope(&request.scope) {
+        "read-only"
+    } else {
+        "exact resource"
+    };
+    writeln!(
+        out,
+        "Goal: {}\nConstraints (for review, free text is not enforced): {}\nAcceptance: {}\nEnforced scope: {limit} ({})",
+        request.goal,
+        request.constraints.join(" / "),
+        request.acceptance,
+        request.scope
+    )
+}
+
 fn positive(key: &'static str) -> Arg {
     Arg::new(key)
         .required(true)

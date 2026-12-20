@@ -491,3 +491,119 @@ fn verified_steps_from_a_previous_executor_are_skipped_even_without_a_socket() {
         assert_eq!(fs::read(s.file()).unwrap(), before);
     }
 }
+
+#[test]
+fn diagnostic_tasks_are_read_only_and_preview_the_original_request() {
+    let s = State::new();
+    let mut args = CREATE.to_vec();
+    args.extend(["--read-only", "--agent", "pika"]);
+    s.ok(&[
+        "policy",
+        "set",
+        "nix.build-probe",
+        "--version",
+        "1",
+        "--decision",
+        "allow",
+    ]);
+    args[5] = "nix:probe";
+    s.fails(&args);
+    s.fails(&[
+        "plan",
+        "create",
+        "--read-only",
+        "nixos.current-system@1",
+        "nix.build-probe@1",
+    ]);
+    args[5] = "nixos:system-generations";
+    assert_eq!(s.ok(&args).trim(), "1");
+    let draft: Value = serde_json::from_str(&s.ok(&["agent", "plan", "1"])).unwrap();
+    let shown = show(&s, &draft);
+    for text in [
+        "编译项目",
+        "禁止外传",
+        "构建成功",
+        "read-only",
+        "Executor:",
+        "1@0=nixos.system-generations@1",
+    ] {
+        assert!(shown.contains(text), "{shown}");
+    }
+    let draft = s.ok(&[
+        "plan",
+        "create",
+        "--read-only",
+        "nixos.system-generations@1",
+        "systemd.failed-services@1",
+        "nix.store-space@1",
+    ]);
+    let preview = show(&s, &serde_json::from_str(&draft).unwrap());
+    assert!(preview.contains(
+        "2@0=nixos.system-generations@1,3@0=systemd.failed-services@1,4@0=nix.store-space@1"
+    ));
+}
+
+#[test]
+fn restart_never_enters_a_plan_or_standing_allow() {
+    let s = State::new();
+    let cap = "systemd.restart-user-service";
+    let mut args = CREATE.to_vec();
+    args[5] = "systemd:restart-user-service";
+    args.extend(["--agent", "pika"]);
+    s.ok(&args);
+    s.fails(&["agent", "plan", "1"]);
+    s.fails(&[
+        "policy",
+        "set",
+        cap,
+        "--version",
+        "1",
+        "--decision",
+        "allow",
+    ]);
+    s.fails(&[
+        "policy",
+        "approve",
+        "1",
+        cap,
+        "--version",
+        "1",
+        "--handoff",
+        "0",
+    ]);
+    s.fails(&["plan", "create", "systemd.restart-user-service@1"]);
+    s.fails(&[
+        "workflow",
+        "register",
+        "test@1",
+        "systemd.restart-user-service@1",
+    ]);
+    let forged = json!({"schema":1,"owner":rustix::process::geteuid().as_raw(),"steps":[{"task":1,"capability":cap,"version":"1","resource":args[5]}]});
+    let f = s.0.join("forged");
+    fs::write(&f, forged.to_string()).unwrap();
+    s.fails(&["plan", "show", f.to_str().unwrap()]);
+    s.ok(&["policy", "set", cap, "--version", "1", "--decision", "deny"]);
+}
+
+#[test]
+fn health_request_is_offline_and_check_never_approves_from_a_pipe() {
+    let s = State::new();
+    let expected = "nixos.system-generations@1 systemd.failed-services@1 nix.store-space@1";
+    let suggestion = common::success(ask(&s, &[], "请帮我检查系统是否需要关注。"));
+    assert!(suggestion.contains(expected));
+    assert!(suggestion.contains("pikanix plan check"));
+    assert!(!suggestion.contains("restart") && !suggestion.contains("probe"));
+    assert!(common::success(ask(&s, &[], "帮我看一下当前系统")).contains("nixos.current-system"));
+    for rejected in [
+        "不要检查失败服务",
+        "检查磁盘空间并删除旧代际",
+        "检查系统是否需要关注再重启服务",
+    ] {
+        let o = ask(&s, &[], rejected);
+        assert!(!o.status.success() && o.stdout.is_empty());
+        assert!(!String::from_utf8_lossy(&o.stderr).contains("构建"));
+    }
+    s.fails(&["plan", "check"]);
+    s.fails(&["plan", "check", "nix.build-probe@1"]);
+    assert!(!s.file().exists());
+}

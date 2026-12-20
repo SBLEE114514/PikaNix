@@ -1,5 +1,6 @@
 //! An editable local proposal, independent of task storage and gateway RPC.
 //! Never copy free text, credentials, approvals or execution history into it.
+mod check;
 use crate::{
     application::{
         execution::{Call, Host, Mode, authorize, boot_ms, system_rule},
@@ -67,6 +68,10 @@ fn validate<'a>(draft: &Draft, tasks: &'a [Task]) -> Result<Vec<(&'a Task, Capab
             ensure!(seen.insert(step.task), "duplicate task {}", step.task);
             let t = task(tasks, step.task)?;
             let cap = Capability::lookup(&step.capability)?;
+            ensure!(
+                plan::OPTIONS.contains(&cap),
+                "operation unavailable in plans"
+            );
             ensure!(t.owner == draft.owner, "plan owner mismatch");
             ensure!(
                 cap.version() == step.version
@@ -105,6 +110,12 @@ pub(super) fn ask(out: &mut impl Write, args: &ArgMatches) -> Result<()> {
         "Proposal only. Check the scope and effects before creating tasks."
     )?;
     preview(out, &caps)?;
+    if caps == plan::HEALTH {
+        writeln!(
+            out,
+            "Interactive read-only checks as owner: pikanix plan check"
+        )?;
+    }
     write!(out, "pikanix plan create")?;
     for cap in caps {
         write!(out, " {}@{}", cap.name(), cap.version())?;
@@ -155,6 +166,10 @@ fn create(out: &mut impl Write, args: &ArgMatches) -> Result<()> {
         args.get_many::<String>("pin").expect("required pins"),
         &plan::OPTIONS,
     )?;
+    ensure!(
+        !args.get_flag("read-only") || caps.iter().all(|c| c.read_only()),
+        "read-only plan cannot include a write"
+    );
     let requests = caps.iter().copied().map(plan::request).collect();
     let tasks = Store::local()?.insert_many(requests, context(args))?;
     write_created(out, &tasks, caps)
@@ -254,8 +269,14 @@ pub fn command() -> Command {
         .about("Create, inspect and run an editable local proposal")
         .subcommand_required(true)
         .subcommand(
+            Command::new("check")
+                .about("Create local read-only tasks as owner, review permissions and see results in this terminal")
+                .arg(pins().required(false)),
+        )
+        .subcommand(
             Command::new("create")
                 .about("Create new Pika tasks for the selected operations and print a JSON draft")
+                .arg(super::read_only())
                 .arg(pins())
                 .arg(super::positive("session").long("session").required(false)),
         )
@@ -270,7 +291,7 @@ pub fn command() -> Command {
                 .arg(file)
                 .arg(
                     super::field("confirm")
-                        .help("Ordered task@handoff list from plan show, grants no permissions"),
+                        .help("Exact confirmation from plan show, grants no permissions"),
                 ),
         )
 }
@@ -278,6 +299,9 @@ pub fn command() -> Command {
 pub fn run(args: &ArgMatches) -> Result<()> {
     let (op, m) = args.subcommand().expect("required plan command");
     let mut out = io::stdout().lock();
+    if op == "check" {
+        return check::run(&mut out, m);
+    }
     if op == "create" {
         return create(&mut out, m);
     }
@@ -300,7 +324,13 @@ pub fn run(args: &ArgMatches) -> Result<()> {
     let steps = validate(&draft, &snapshot.tasks)?;
     let confirmation = steps
         .iter()
-        .map(|(t, _)| format!("{}@{}", t.id, t.handoff))
+        .map(|(t, c)| {
+            let id = format!("{}@{}", t.id, t.handoff);
+            match c {
+                Capability::CurrentSystem | Capability::BuildProbe => id,
+                _ => format!("{id}={}@{}", c.name(), c.version()),
+            }
+        })
         .collect::<Vec<_>>()
         .join(",");
     if op == "run" {
@@ -361,32 +391,50 @@ fn dispatch(
             }
         }
         let id = expected.id;
-        let baseline = system_rule(&NixOS, expected.owner, cap)
-            .and_then(|rule| NixOS.baseline(&rule))
-            .with_context(|| format!("task {id}: system blocked or unavailable"))?;
-        authorize(expected, &snapshot.rules, cap, &baseline).with_context(|| {
-            format!(
-                "task {id} stopped; inspect pikanix policy explain {id} {} --version {}",
-                cap.name(),
-                cap.version()
-            )
-        })?;
-        let call = Call {
-            task: id,
-            action: plan::action_id(cap).into(),
-            capability: cap,
-            version: cap.version().into(),
-            handoff: expected.handoff,
-            mode: Mode::Run,
-            submitted_ms: boot_ms()?,
-        };
-        let reply = crate::gateway::submit_at(store, &call, identity, expected.authority.revision)
-            .with_context(|| format!("task {id} stopped; inspect pikanix task show {id}"))?;
-        writeln!(out, "{id}\t{}\t{reply}", call.action)
-            .and_then(|_| out.flush())
-            .with_context(|| format!("task {id} verified but output failed; check plan show"))?;
+        let reply = run_step(store, identity, expected, cap, &snapshot.rules)?;
+        writeln!(
+            out,
+            "{id}\t{}\t{}\nResult: {}",
+            plan::action_id(cap),
+            reply.status,
+            reply.evidence
+        )
+        .and_then(|_| out.flush())
+        .with_context(|| format!("task {id} verified but output failed; check plan show"))?;
     }
     Ok(())
+}
+
+fn run_step(
+    store: &Store,
+    identity: (u64, u64),
+    expected: &Task,
+    cap: Capability,
+    rules: &[Preference],
+) -> Result<crate::gateway::Verified> {
+    let id = expected.id;
+    let baseline = system_rule(&NixOS, expected.owner, cap)
+        .and_then(|rule| NixOS.baseline(&rule))
+        .with_context(|| format!("task {id}: system blocked or unavailable"))?;
+    authorize(expected, rules, cap, &baseline).with_context(|| {
+        format!(
+            "task {id} stopped; inspect pikanix policy explain {id} {} --version {}",
+            cap.name(),
+            cap.version()
+        )
+    })?;
+    let call = Call {
+        task: id,
+        action: plan::action_id(cap).into(),
+        capability: cap,
+        version: cap.version().into(),
+        handoff: expected.handoff,
+        mode: Mode::Run,
+        submitted_ms: boot_ms()?,
+    };
+    let reply = crate::gateway::submit_at(store, &call, identity, expected.authority.revision)
+        .with_context(|| format!("task {id} stopped; inspect pikanix task show {id}"))?;
+    Ok(reply)
 }
 
 fn show(
@@ -412,6 +460,16 @@ fn show(
         t.handoff,
         cap.description(),
         decide(rules, t, cap).name()
+    )?;
+    super::request_details(out, t)?;
+    writeln!(
+        out,
+        "Executor: {}",
+        if crate::gateway::socket_present() {
+            "socket present, live checks at dispatch"
+        } else {
+            "socket unavailable, check systemctl --user status pikanix-executor.service"
+        }
     )?;
     if t.paused {
         writeln!(
@@ -464,21 +522,27 @@ fn show(
     )?;
     let baseline = system_rule(host, t.owner, cap).and_then(|r| host.baseline(&r));
     match baseline {
-        Err(_) => writeln!(out, "System: blocked or unavailable")?,
+        Err(e) => writeln!(
+            out,
+            "System: blocked or unavailable ({e}). Check the NixOS module and UID permissions."
+        )?,
         Ok(b) if op == "reconcile" && t.action(action)?.intent.baseline != b => {
             writeln!(out, "Baseline changed. Inspect the original job.")?
         }
-        Ok(b) => match authorize(t, rules, cap, &b) {
-            Err(e) => writeln!(out, "Authorization: {e}")?,
-            Ok(()) => writeln!(
-                out,
-                "Next: pikanix capability {op} {} {action} {} --version {} --handoff {}",
-                t.id,
-                cap.name(),
-                cap.version(),
-                t.handoff
-            )?,
-        },
+        Ok(b) => {
+            writeln!(out, "System: eligible")?;
+            match authorize(t, rules, cap, &b) {
+                Err(e) => writeln!(out, "Authorization: {e}")?,
+                Ok(()) => writeln!(
+                    out,
+                    "Next: pikanix capability {op} {} {action} {} --version {} --handoff {}",
+                    t.id,
+                    cap.name(),
+                    cap.version(),
+                    t.handoff
+                )?,
+            }
+        }
     }
     Ok(())
 }

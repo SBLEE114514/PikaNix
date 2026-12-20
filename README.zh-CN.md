@@ -1,0 +1,218 @@
+<p align="center">
+  <img src="./docs/pikanix.svg" width="100%" alt="PikaNix — 可演进，可恢复">
+</p>
+
+<p align="center">
+  <a href="./README.md">English</a> · <strong>简体中文</strong>
+</p>
+
+<p align="center">
+  <strong>面向 NixOS 的 Agent 原生系统</strong><br>
+  检查系统状态，决定哪些操作可以执行，中断后从上次停下的地方继续。
+</p>
+
+<p align="center">
+  <a href="#快速上手">快速上手</a> ·
+  <a href="#检查系统">检查系统</a> ·
+  <a href="#计划与恢复">计划与恢复</a> ·
+  <a href="#设计理念">设计理念</a> ·
+  <a href="#路线图">路线图</a> ·
+  <a href="#文档导航">文档导航</a>
+</p>
+
+**开发预览版** · Rust CLI · 适用于 `x86_64-linux` 的 NixOS 模块与 Flake
+
+PikaNix 把每项任务的目标、授权和执行证据保存在本机。关闭会话、重启电脑或从 Pika Agent 手中接管工作后，你仍能查到原来的记录。默认关闭模型推理，不会自动下载模型，直接用命令行就能完成系统检查。
+
+## 快速上手
+
+在仓库根目录使用 Rust 1.89 或更高版本和 Cargo，预览一次系统检查。这个示例无需启动执行器，也无需修改 NixOS 配置。
+
+```sh
+cargo build --locked
+./target/debug/pikanix capability list
+printf '%s\n' '检查系统是否需要关注' | ./target/debug/pikanix agent ask
+```
+
+看到 `Proposal only` 就表示预览成功。默认解析器按完整短语匹配，列出三项建议及其影响。**此时没有创建任务，也没有执行检查。**
+
+| 你想做什么 | 从这里开始 |
+| --- | --- |
+| 先看看具体会查什么、需要哪些权限 | [预览本地计划](#预览本地计划) |
+| 在已配置的机器上直接查看结果 | [检查系统](#检查系统) |
+| 找到中断前的任务并继续 | [计划与恢复](#计划与恢复) |
+
+### 预览本地计划
+
+下面的示例会在新的临时目录里创建三个只读任务，保存计划并显示预览。示例结束后保留记录和计划文件，方便回看。整个过程停在授权和执行之前。
+
+```sh
+(
+  set -eu
+  umask 077
+  XDG_STATE_HOME=$(mktemp -d)
+  export XDG_STATE_HOME
+  p=./target/debug/pikanix
+  draft="$XDG_STATE_HOME/plan.json"
+  "$p" plan create --read-only nixos.system-generations@1 \
+    systemd.failed-services@1 nix.store-space@1 > "$draft"
+  "$p" plan show "$draft"
+  "$p" task list
+  printf '计划文件位于 %s\n' "$draft"
+)
+```
+
+三个任务都应显示 `Created`。如果尚未配置模块，出现 `System: blocked or unavailable` 属于预期情况，仍可查看操作范围和授权要求。要重新打开示例，可在单独的终端中把 `XDG_STATE_HOME` 设为上面输出的计划文件所在目录。
+
+<details>
+<summary>试一试手工记录构建、核验结果和产物引用</summary>
+
+下面用任务所有者提供的示例证据记录一次构建。命令不会启动构建或打开报告。手工操作只有在核实上次尝试未执行后才能重试。
+
+```sh
+(
+  set -eu
+  XDG_STATE_HOME=$(mktemp -d)
+  export XDG_STATE_HOME
+  p=./target/debug/pikanix
+  id=$("$p" task create --goal "构建当前项目" --scope "./" \
+    --constraint "源码保留在本机" --acceptance "测试通过")
+  "$p" action begin "$id" build --capability project.build --capability-version 1 --baseline rev-42
+  "$p" action receipt "$id" build --attempt 1 --outcome succeeded --evidence job-17
+  "$p" artifact add "$id" report --action build --attempt 1 --version 1 \
+    --reference report-17 --retain-until 2000000000
+  "$p" action verify "$id" build --attempt 1 --outcome succeeded --evidence tests-17
+  "$p" task complete "$id" --through build --evidence review-17
+  "$p" task show "$id"
+)
+```
+
+</details>
+
+## 检查系统
+
+**这台机器有哪些地方需要关注？** 按[诊断指南](./docs/diagnostics.md)配置用户权限后，以该用户身份在交互式终端运行下面的命令。后续示例假定 `pikanix` 已在 `PATH` 中。
+
+```sh
+pikanix plan check
+```
+
+命令依次检查**系统代际、失败的系统服务和磁盘空间**。遇到询问时，输入 `yes` 批准当前这一项，直接回车则跳过。匹配长期允许规则的检查可免去询问。跳过或受阻的项目显示 `Unknown`，其余检查继续。只想查空间时可运行 `pikanix plan check nix.store-space@1`。
+
+> [!NOTE]
+> 每次检查都会在本机保存新任务、批准记录和结果。只读限制针对系统操作，检查不会重启服务、修改启动设置或清理 Nix Store。回看原结果时，请用输出中列出的 `action show` 命令。
+
+### 可用操作
+
+[NixOS 模块](./nix/module.nix)默认关闭。管理员按操作分别配置允许使用的本地用户 ID。启用 Nix Flakes 后，在仓库根目录运行 `nix run .# -- capability list` 就能查看能力列表，无需启动执行器。
+
+| 能力与版本 | 任务的精确范围 | 作用与限制 |
+| --- | --- | --- |
+| `nixos.system-generations@1` | `nixos:system-generations` | 对比本次启动的系统、当前运行系统和系统配置档。下次实际启动目标可能仍为未知。 |
+| `systemd.failed-services@1` | `systemd:failed-services` | 列出失败的系统服务和可读到的结果码，不采集服务日志。 |
+| `nix.store-space@1` | `nix:store-space` | 查看文件系统容量、估算 Store 占用，不清理文件。 |
+| `nixos.current-system@1` | `nixos:current-system` | 核验当前运行系统在 Nix Store 中的路径。 |
+| `nix.build-probe@1` | `nix:probe` | 构建或复用固定的本地探针，核验输出、来源派生及内容。仅限测试配方，无法构建任意项目。 |
+| `systemd.restart-user-service@1` | `systemd:restart-user-service` | 重启一个预先指定的**用户服务**，核实新实例已在运行。 |
+
+> [!WARNING]
+> 重启服务可能中断工作或改变应用数据。每次都需按任务单独批准并明确指定单元名，长期允许规则不能代替批准。诊断中列出的系统服务不属于这项修复的范围。
+
+### 权限如何生效
+
+每位用户的执行器都会核对调用者、任务、交接序号、资源范围、时限、基线和策略。同一 UID 下的程序共享信任边界。执行器不接受任意 Shell 命令或 Flake 地址。
+
+- **查看权限** · 对核验当前系统路径的任务，运行 `pikanix policy explain TASK nixos.current-system --version 1`，将 `TASK` 替换为实际编号。受管操作默认询问，禁止优先于询问，询问优先于允许。
+- **限定只读** · 在 `task create` 或 `plan create` 中加入 `--read-only`，只接受已注册的精确只读范围。自由文本约束供人核对，执行器无法自动强制落实。
+- **逐项批准** · 单次批准绑定任务当前的交接序号和基线。确认计划只表示同意按该顺序推进，执行器仍会逐项检查授权。
+
+## 计划与恢复
+
+**保留原计划。** 如果执行途中关闭了终端，先用原账号和原状态目录运行 `pikanix task list`。把下表中的 `TASK`、`ACTION`、`ARTIFACT` 和 `FILE` 分别换成实际的任务编号、操作编号、产物编号和计划文件路径。
+
+| 要核对的内容 | 命令 |
+| --- | --- |
+| 任务交给了谁，目前是什么状态？ | `pikanix task show TASK` |
+| 操作有回执吗，效果核验过吗？ | `pikanix action show TASK ACTION` |
+| 产物来自哪一次尝试？ | `pikanix artifact show TASK ARTIFACT` |
+| 原计划还剩哪些步骤？ | `pikanix plan show FILE` |
+
+如果缺少回执，先检查原作业，按[受管执行与恢复指南](./docs/managed-execution.md)核对未知结果，避免重复执行。确认可以继续后，将最近一次预览给出的完整确认值代入 `pikanix plan run FILE --confirm VALUE`。执行已保存的计划时，遇到阻塞就会停止，接续时跳过已核验的步骤。重新启动工作流会创建一组新任务。
+
+<details>
+<summary>会话、Pika Agent 与个人工作流</summary>
+
+- **会话** · `pikanix session create` 返回会话编号。在 `task create` 中加入 `--session ID --agent pika`，即可关联会话并指定规划者。关闭会话会保留任务，显式移交会使旧执行资格失效。
+- **规划** · 系统只内置 Pika Agent（`pika`）。将 `pikanix agent plan 1 2` 中的编号换成已交给 Pika 的任务编号，输出保存到新文件，核对顺序后再执行。可按需使用[本地 GGUF 模型](./docs/local-plans.md#可选的本地模型排序)建议支持的操作或调整顺序。
+- **工作流** · 用 `pikanix workflow register check@1 nixos.current-system@1 nix.build-probe@1` 保存固定版本的步骤，用 `pikanix workflow show check@1` 查看定义。要开始新一轮工作，将 `pikanix workflow start check@1` 的输出保存为新的计划文件。
+- **外部提案** · `pikanix proposal catalog` 导出公开定义。用 `pikanix proposal review --only nixos.current-system@1 < suggestion.json` 限定审阅范围。审阅不读取任务状态，也不会启动或隔离外部客户端。
+
+</details>
+
+<details>
+<summary>本地数据、升级与回退</summary>
+
+任务保存在 `$XDG_STATE_HOME/pikanix/tasks.json`。环境变量未设置或使用相对路径时，默认目录为 `~/.local/state/pikanix/`。工作流保存在同目录下的 `workflows.json`。请另行保存计划文件，不要将凭据写入命令参数或证据。
+
+受管操作至少需要任务格式 v3，创建会话或指定 Agent 至少需要 v4，保存规则或批准需要 v5。升级时会逐字节备份原文件。请同步升级 CLI、模块和执行器，保持执行协议 v2 一致。降级前保留完整状态目录与计划，按[迁移指南](./docs/task-progress.md#升级备份和回退)在副本中核对备份，避免重放历史操作。
+
+</details>
+
+## 设计理念
+
+PikaNix 直接复用 NixOS 模块、Nix Store、派生、Flake 和系统代际。[架构草案](./Agent-native-NixOS-v0.7.md)希望让用户直接选择操作或采纳 Agent 建议时，都能沿用同一组任务、授权与恢复记录。下图展示目标架构，包含规划中的桌面入口。
+
+```mermaid
+flowchart TD
+    U["命令行 · 图形界面 · Agent 界面"] --> D["直接选择操作"]
+    U --> A["请 Agent 提出建议"]
+    A --> D
+    D --> T["核对任务和预期影响"]
+    T --> G["通过网关逐项核验授权"]
+    G --> E["执行器复核范围和基线"]
+    E --> N["NixOS · Nix · systemd"]
+    N --> R["记录回执与核验结果"]
+    R -->|接续| T
+```
+
+**Agent** 负责规划，**会话**保存交互上下文，**服务**可以长期监听并触发工作。每个**任务**有独立的目标和授权，**操作**记录每次尝试及结果，**产物**记录版本和来源。持有编号本身不授予访问权限。
+
+## 路线图
+
+| 阶段 | 进展与目标 |
+| --- | --- |
+| **已实现至 P6** | 本地任务与证据、会话与移交、逐项批准、可编辑计划、工作流、离线提案、系统检查和单独批准的用户服务重启。 |
+| **P7 · 计划中** | 增加关闭 AI 也能直接使用的高级操作，保留低层 CLI 供脚本、核对和恢复使用。 |
+| **P8 · 计划中** | 澄清含糊请求，允许用户在执行前修订建议、作用范围和预期影响。 |
+| **后续方向** | 受管第三方客户端、桌面集成、服务自动化、用户掌控的长期记忆，以及可跳过 AI 配置的 ISO 安装向导。 |
+
+在临时工具链中构建任意项目、受管激活全机配置仍是未来场景。当前构建探针只运行固定配方。即使将来可以回退系统代际，也需要单独处理应用数据恢复。
+
+## 文档导航
+
+| 阅读入口 | 主要内容 |
+| --- | --- |
+| [系统诊断与修复](./docs/diagnostics.md) · [受管执行与恢复](./docs/managed-execution.md) | 模块配置、用户权限、检查报告、重启恢复和虚拟机验收 |
+| [任务进度与恢复](./docs/task-progress.md) · [本地计划](./docs/local-plans.md) | 回执、数据迁移、任务移交、计划编辑和本地推理 |
+| [个人工作流](./docs/workflows.md) · [外部提案](./docs/external-proposals.md) | 固定依赖版本、比较修订和离线审阅 JSON |
+| [架构草案 v0.7](./Agent-native-NixOS-v0.7.md) · [P5 体验审核](./docs/p5-review.md) | 设计原则、验收场景和 P6 的改进背景 |
+
+## 参与贡献
+
+PikaNix 是独立的早期项目。欢迎提交架构建议、NixOS 集成反馈和小范围改进。请先阅读[开发与验证指引](./AGENTS.md)，尽量让每项改动都能独立验证。
+
+```sh
+cargo fmt --all -- --check
+cargo check --workspace --locked
+cargo test --workspace --locked
+```
+
+用 `nix flake check` 检查软件包、CLI、模块和构建探针。[NixOS 虚拟机测试](./nix/vm-test.nix)另行验证用户间隔离和重启恢复。构建机具备 `kvm` 与 `nixos-test` 特性时，可运行 `nix build .#vm-test --no-link -L`。
+
+## 许可证
+
+可任选 [MIT](./LICENSE-MIT) 或 [Apache-2.0](./LICENSE-APACHE) 许可证使用本项目。
+
+<p align="center">
+  <a href="./README.md">English</a> · <a href="#快速上手">返回快速上手</a>
+</p>

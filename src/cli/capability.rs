@@ -5,7 +5,7 @@ use crate::{
     gateway,
     storage::json::Store,
 };
-use anyhow::Result;
+use anyhow::{Context, Result};
 use clap::{Arg, ArgMatches, Command};
 use std::io::{self, Write};
 
@@ -86,7 +86,17 @@ pub fn run(args: &ArgMatches) -> Result<()> {
                 },
             };
             let reply = gateway::submit(&store, &call)?;
-            writeln!(out, "{}\t{}\t{}", call.task, call.action, reply)?;
+            writeln!(
+                out,
+                "{}\t{}\t{}\nResult: {}",
+                call.task, call.action, reply.status, reply.evidence
+            )
+            .with_context(|| {
+                format!(
+                    "result saved; inspect pikanix action show {} {}",
+                    call.task, call.action
+                )
+            })?;
         }
         _ => unreachable!(),
     }

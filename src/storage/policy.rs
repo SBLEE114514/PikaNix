@@ -68,10 +68,12 @@ impl PolicyRecord {
                     .any(|p: &Preference| p.capability == capability && p.agent == agent),
                 "duplicate user rule"
             );
+            let decision = Decision::parse(&r.decision)?;
+            decision.check_for(capability)?;
             rules.push(Preference {
                 capability,
                 agent,
-                decision: Decision::parse(&r.decision)?,
+                decision,
             });
         }
         Ok(rules)

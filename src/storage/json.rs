@@ -252,6 +252,9 @@ impl Store {
     ) -> Result<()> {
         let dir = self.lock()?;
         let mut state = self.load(&dir)?;
+        if let Some(decision) = decision {
+            decision.check_for(capability)?;
+        }
         let pos = state
             .rules
             .iter()

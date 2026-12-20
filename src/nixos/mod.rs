@@ -1,7 +1,11 @@
 //! NixOS-only adapter. No argument, file name or expression from an RPC is
 //! passed to Nix. The only derivation is pinned by the installed module.
+mod generations;
 pub(crate) mod inference;
 mod policy;
+mod repair;
+mod services;
+mod space;
 use crate::{
     application::execution::{Dispatch, Host, Mode, Report, Rule},
     domain::capability::{Capability, probe_baseline},
@@ -21,6 +25,10 @@ const PROBE_RESULT: &[u8] = b"PikaNix build probe v1\n";
 pub(crate) struct NixOS;
 pub(crate) enum Job {
     CurrentSystem,
+    Generations,
+    FailedServices,
+    Space,
+    Restart(Mode),
     Build(Child),
     InspectOutput,
 }
@@ -141,7 +149,15 @@ impl Host for NixOS {
     }
     fn baseline(&self, rule: &Rule) -> Result<String> {
         match rule.capability {
-            Capability::CurrentSystem => current_system(),
+            Capability::CurrentSystem
+            | Capability::Generations
+            | Capability::FailedServices
+            | Capability::Space => current_system(),
+            Capability::Restart => Ok(format!(
+                "{} | unit={}",
+                current_system()?,
+                rule.unit.as_deref().context("missing user service")?
+            )),
             Capability::BuildProbe => {
                 let probe = rule.probe.as_ref().context("probe disabled")?;
                 ensure!(
@@ -158,6 +174,10 @@ impl Host for NixOS {
     }
     fn start(&self, rule: &Rule, mode: Mode, _: &str, deadline: Instant) -> Result<Job> {
         match (rule.capability, mode) {
+            (Capability::Generations, _) => Ok(Job::Generations),
+            (Capability::FailedServices, _) => Ok(Job::FailedServices),
+            (Capability::Space, _) => Ok(Job::Space),
+            (Capability::Restart, mode) => Ok(Job::Restart(mode)),
             (Capability::CurrentSystem, _) => Ok(Job::CurrentSystem),
             (Capability::BuildProbe, Mode::Reconcile) => Ok(Job::InspectOutput),
             (Capability::BuildProbe, Mode::Run) => {
@@ -179,7 +199,41 @@ impl Host for NixOS {
         deadline: Instant,
         dispatch: &impl Dispatch,
     ) -> Result<Report> {
+        let report = |details: String| format!("running={baseline} | {details}");
         let (receipt, reference) = match job {
+            Job::Generations => (
+                "system links and boot evidence checked",
+                report(generations::inspect(baseline)?),
+            ),
+            Job::FailedServices => (
+                "system service state queried",
+                report(services::inspect(baseline, deadline, dispatch)?),
+            ),
+            Job::Space => (
+                "filesystem usage checked",
+                report(space::inspect(deadline)?),
+            ),
+            Job::Restart(mode) => {
+                let (system, unit) = baseline
+                    .split_once(" | unit=")
+                    .context("missing user service")?;
+                ensure!(Some(unit) == rule.unit.as_deref(), "user service changed");
+                match mode {
+                    Mode::Run => (
+                        "user service restart and new invocation checked",
+                        report(repair::restart(system, unit, deadline, dispatch)?),
+                    ),
+                    Mode::Reconcile => {
+                        let state = repair::status(system, unit, deadline, dispatch)?;
+                        (
+                            "current state only",
+                            report(format!(
+                                "{state} (current state only, restart outcome unknown)"
+                            )),
+                        )
+                    }
+                }
+            }
             Job::CurrentSystem => {
                 let current = dispatch.submit(current_system)?;
                 ensure!(current == baseline, "running system changed");

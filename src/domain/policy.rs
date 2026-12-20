@@ -21,6 +21,14 @@ impl Decision {
         }
     }
 
+    pub(crate) fn check_for(self, cap: Capability) -> Result<()> {
+        ensure!(
+            cap != Capability::Restart || self != Self::Allow,
+            "service restart always requires task approval"
+        );
+        Ok(())
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Self::Allow => "allow",
@@ -83,6 +91,10 @@ impl Authority {
 }
 
 pub fn check_scope(task: &Task, capability: Capability) -> Result<()> {
+    ensure!(
+        !Capability::read_only_scope(&task.request.scope) || capability.read_only(),
+        "outside task scope (read-only task)"
+    );
     ensure!(
         task.request.scope == capability.resource(),
         "outside task scope"

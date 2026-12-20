@@ -5,9 +5,20 @@ use anyhow::{Context, Result};
 pub enum Capability {
     CurrentSystem,
     BuildProbe,
+    Generations,
+    FailedServices,
+    Space,
+    Restart,
 }
 
-pub const REGISTRY: [Capability; 2] = [Capability::CurrentSystem, Capability::BuildProbe];
+pub const REGISTRY: [Capability; 6] = [
+    Capability::CurrentSystem,
+    Capability::BuildProbe,
+    Capability::Generations,
+    Capability::FailedServices,
+    Capability::Space,
+    Capability::Restart,
+];
 
 /// The v1 probe pins its system, recipe, and expected output together.
 pub(crate) fn probe_baseline(system: &str, derivation: &str, output: &str) -> String {
@@ -15,8 +26,51 @@ pub(crate) fn probe_baseline(system: &str, derivation: &str, output: &str) -> St
 }
 
 impl Capability {
+    pub(crate) fn read_only(self) -> bool {
+        matches!(
+            self,
+            Self::CurrentSystem | Self::Generations | Self::FailedServices | Self::Space
+        )
+    }
+
+    // An exact, immutable resource is the persisted scope. No new task
+    // format or free-text interpretation is needed to enforce this limit.
+    pub(crate) fn read_only_scope(scope: &str) -> bool {
+        REGISTRY
+            .into_iter()
+            .any(|c| c.resource() == scope && c.read_only())
+    }
+
     pub(crate) fn matches_result(self, baseline: &str, reference: &str) -> bool {
         match self {
+            Self::Generations | Self::FailedServices | Self::Space | Self::Restart => {
+                let Some(details) = reference.strip_prefix(&format!("running={baseline} | "))
+                else {
+                    return false;
+                };
+                if baseline.is_empty() || reference.len() > 8192 {
+                    return false;
+                }
+                match self {
+                    Self::Generations => {
+                        details.starts_with("booted: ") && details.contains(" | next boot: ")
+                    }
+                    Self::FailedServices => {
+                        details == "No failed system services"
+                            || details.starts_with("Failed system services at initial check: ")
+                    }
+                    Self::Space => {
+                        details.starts_with("Filesystem / ")
+                            && details.contains(" | Filesystem /nix/store ")
+                    }
+                    Self::Restart => baseline.split_once(" | unit=").is_some_and(|(_, unit)| {
+                        !unit.is_empty()
+                            && details.starts_with(&format!("{unit}: "))
+                            && details.contains(" -> active/")
+                    }),
+                    _ => unreachable!(),
+                }
+            }
             Self::CurrentSystem => baseline == reference,
             Self::BuildProbe => {
                 let Some((system, recipe)) = baseline.split_once(" | ") else {
@@ -39,6 +93,10 @@ impl Capability {
 
     pub fn name(self) -> &'static str {
         match self {
+            Self::Generations => "nixos.system-generations",
+            Self::FailedServices => "systemd.failed-services",
+            Self::Space => "nix.store-space",
+            Self::Restart => "systemd.restart-user-service",
             Self::CurrentSystem => "nixos.current-system",
             Self::BuildProbe => "nix.build-probe",
         }
@@ -46,12 +104,21 @@ impl Capability {
 
     pub fn version(self) -> &'static str {
         match self {
-            Self::CurrentSystem | Self::BuildProbe => "1",
+            Self::CurrentSystem
+            | Self::BuildProbe
+            | Self::Generations
+            | Self::FailedServices
+            | Self::Space
+            | Self::Restart => "1",
         }
     }
 
     pub fn resource(self) -> &'static str {
         match self {
+            Self::Generations => "nixos:system-generations",
+            Self::FailedServices => "systemd:failed-services",
+            Self::Space => "nix:store-space",
+            Self::Restart => "systemd:restart-user-service",
             Self::CurrentSystem => "nixos:current-system",
             Self::BuildProbe => "nix:probe",
         }
@@ -59,6 +126,16 @@ impl Capability {
 
     pub fn description(self) -> &'static str {
         match self {
+            Self::Generations => {
+                "Compare the booted system, running system, system profile and next boot evidence"
+            }
+            Self::FailedServices => {
+                "List failed system services and bounded status codes without journal contents"
+            }
+            Self::Space => "Check disk space and estimate Store usage without removing anything",
+            Self::Restart => {
+                "Restart the pinned user service once, interrupting its work, and check its new invocation"
+            }
             Self::CurrentSystem => "Inspect the running NixOS system store path",
             Self::BuildProbe => "Realise and verify the module's fixed offline probe",
         }

@@ -16,6 +16,26 @@
         1001
       ];
       builders = [ 1000 ];
+      generationReaders = [ 1000 ];
+      serviceReaders = [ 1000 ];
+      spaceReaders = [ 1000 ];
+      restartUsers = [ 1000 ];
+      restartUnit = "demo.service";
+    };
+    # Start these units only in the final subtests.
+    systemd.services.pikanix-broken = {
+      description = "pikanix-private-description";
+      serviceConfig = {
+        Type = "oneshot";
+        ExecStart = "${pkgs.coreutils}/bin/false";
+      };
+    };
+    systemd.user.services.demo = {
+      description = "Disposable user restart target";
+      serviceConfig = {
+        Type = "exec";
+        ExecStart = "${pkgs.coreutils}/bin/sleep infinity";
+      };
     };
     users.users = {
       alice = {
@@ -283,5 +303,81 @@
         machine.fail(user("alice", f"pikanix capability run {held} stale {probe}"))
         alice(f"task cancel {held}")
         assert "Status: Cancelled" in alice(f"task show {held}")
+
+    def diagnostic(capability: str) -> str:
+        scope = capability.replace(".", ":")
+        args = f"{capability} --version 1 --handoff 0"
+        # Bob's existing current-system permission covers none of these reads.
+        denied = machine.succeed(user("bob", "pikanix " + create + scope + " --read-only")).strip()
+        machine.fail(user("bob", f"pikanix policy approve {denied} {args}"))
+        machine.fail(user("bob", f"pikanix capability run {denied} inspect {args}"))
+        task_id = alice(create + scope + " --read-only")
+        alice(f"policy approve {task_id} {args}")
+        report = alice(f"capability run {task_id} inspect {args}")
+        assert "Verified" in report, report
+        return report
+
+    with subtest("generation checks keep running, booted and next boot separate"):
+        generations = diagnostic("nixos.system-generations")
+        assert f"running={current}" in generations, generations
+        code, booted = machine.execute("readlink /run/booted-system")
+        expected = booted.strip() if code == 0 else "unknown"
+        assert f"booted: {expected}" in generations, generations
+        code, profile = machine.execute("readlink -e /nix/var/nix/profiles/system")
+        if code == 0:
+            assert "system profile: generation " in generations and f", {profile.strip()} (" in generations, generations
+        else:
+            assert "system profile: unknown" in generations, generations
+        assert "next boot: unknown" in generations, generations
+
+    with subtest("diagnosis names a failed system service without restarting it"):
+        machine.fail("systemctl start pikanix-broken.service")
+        try:
+            machine.succeed("systemctl is-failed --quiet pikanix-broken.service")
+            failures = diagnostic("systemd.failed-services")
+            assert "pikanix-broken.service: exit-code" in failures, failures
+            assert "pikanix-private-description" not in failures
+            machine.succeed("systemctl is-failed --quiet pikanix-broken.service")
+        finally:
+            machine.succeed("systemctl reset-failed pikanix-broken.service")
+
+    with subtest("space diagnosis distinguishes available and reclaimable space"):
+        space = diagnostic("nix.store-space")
+        assert re.search(r"Filesystem / total=[0-9]+ B available=[0-9]+ B", space), space
+        assert "Filesystem /nix/store" in space and "reclaimable=unknown" in space, space
+
+    def invocation(name: str) -> str:
+        machine.succeed(user(name, "systemctl --user is-active --quiet demo.service"))
+        value = machine.succeed(user(name, "systemctl --user show demo.service --property=InvocationID --value"))
+        assert re.fullmatch(r"[a-f0-9]{32}", value.strip()), value
+        return value.strip()
+
+    with subtest("a separate exact approval restarts only Alice's service and only once"):
+        for name in ("alice", "bob"):
+            machine.succeed(user(name, "systemctl --user start demo.service"))
+        old = invocation("alice")
+        untouched = invocation("bob")
+        scope = "systemd:restart-user-service"
+        restart = "systemd.restart-user-service --version 1 --handoff 0"
+        blocked = machine.succeed(user("bob", "pikanix " + create + scope)).strip()
+        machine.fail(user("bob", f"pikanix policy approve {blocked} {restart} --unit demo.service"))
+        machine.fail(user("bob", f"pikanix capability run {blocked} repair {restart}"))
+        machine.fail(user("alice", "pikanix " + create + scope + " --read-only"))
+        repair = alice(create + scope)
+        approve = f"policy approve {repair} {restart}"
+        run = f"capability run {repair} repair {restart}"
+        machine.fail(user("alice", f"pikanix {approve}"))
+        machine.fail(user("alice", f"pikanix {approve} --unit other.service"))
+        machine.fail(user("alice", f"pikanix {run}"))
+        assert invocation("alice") == old
+        alice(f"{approve} --unit demo.service")
+        result = alice(run)
+        new = invocation("alice")
+        assert new != old and "Verified" in result, result
+        assert "demo.service" in result and old in result and new in result, result
+        assert "Recorded" in alice(run)
+        machine.fail(user("alice", f"pikanix capability run {repair} second {restart}"))
+        assert invocation("alice") == new and invocation("bob") == untouched
+        assert machine.succeed("readlink /run/current-system").strip() == current
   '';
 }

@@ -30,6 +30,10 @@ impl Fixture {
         f
     }
     fn fresh(linked: bool) -> Self {
+        Self::for_cap(linked, Capability::CurrentSystem)
+    }
+
+    fn for_cap(linked: bool, cap: Capability) -> Self {
         let root = std::env::temp_dir().join(format!(
             "pikanix-executor-{}-{}",
             std::process::id(),
@@ -48,7 +52,7 @@ impl Fixture {
             .insert(
                 Request {
                     goal: "inspect".into(),
-                    scope: "nixos:current-system".into(),
+                    scope: cap.resource().into(),
                     constraints: vec!["local".into()],
                     acceptance: "known".into(),
                 },
@@ -59,7 +63,7 @@ impl Fixture {
             submitted_ms: boot_ms().unwrap(),
             task: task.id,
             action: "inspect".into(),
-            capability: Capability::CurrentSystem,
+            capability: cap,
             version: "1".into(),
             mode: Mode::Run,
             handoff: 0,
@@ -74,7 +78,7 @@ impl Fixture {
 
     fn approve(&self, id: u64, handoff: u64, cap: Capability, host: &impl Host) -> Result<()> {
         self.store.guarded(self.store.identity()?, id, |t, rules| {
-            approve(t, rules, handoff, cap, host)
+            approve(t, rules, handoff, cap, host, None)
         })
     }
 
@@ -158,6 +162,7 @@ impl Host for TestHost<'_> {
             version: "1".into(),
             ttl: 30,
             probe: None,
+            unit: (cap == Capability::Restart).then(|| "demo.service".into()),
         })
     }
     fn baseline(&self, _: &Rule) -> Result<String> {
@@ -173,8 +178,8 @@ impl Host for TestHost<'_> {
     fn finish(
         &self,
         _: (),
-        _: &Rule,
-        _: &str,
+        rule: &Rule,
+        baseline: &str,
         _: Instant,
         dispatch: &impl Dispatch,
     ) -> Result<Report> {
@@ -188,7 +193,13 @@ impl Host for TestHost<'_> {
         })?;
         Ok(Report {
             receipt: "checked live system".into(),
-            reference: "generation-A".into(),
+            reference: if rule.capability == Capability::Restart {
+                format!(
+                    "running={baseline} | demo.service: active/running invocation=11111111111111111111111111111111 (current state only, restart outcome unknown)"
+                )
+            } else {
+                "generation-A".into()
+            },
         })
     }
 }
@@ -784,4 +795,67 @@ fn workflow_expansion_does_not_copy_approvals_to_later_runs_or_added_effects() {
         }
     }
     assert_eq!(host.calls.get(), 1);
+}
+
+#[test]
+fn service_status_after_lost_response_never_proves_restart_or_permits_replay() {
+    let cap = Capability::Restart;
+    let mut f = Fixture::for_cap(false, cap);
+    let host = TestHost::new(&f);
+    host.baseline.set("generation-A | unit=demo.service");
+    let grant = |handoff, unit| {
+        f.store.guarded(f.store.identity()?, 1, |t, rules| {
+            approve(t, rules, handoff, cap, &host, unit)
+        })
+    };
+    assert!(grant(0, None).is_err());
+    assert!(grant(0, Some("other.service")).is_err());
+    grant(0, Some("demo.service")).unwrap();
+    host.baseline.set("generation-B | unit=demo.service");
+    assert!(f.run(&host).is_err());
+    host.baseline.set("generation-A | unit=demo.service");
+    host.lost.set(true);
+    assert!(f.run(&host).is_err());
+    host.lost.set(false);
+    f.store
+        .update(
+            1,
+            Change::Control {
+                operation: Control::Handoff(None),
+                after: 0,
+            },
+        )
+        .unwrap();
+    f.call.handoff = 1;
+    f.call.mode = Mode::Reconcile;
+    assert!(f.run(&host).is_err());
+    host.baseline.set("generation-B | unit=demo.service");
+    assert!(grant(1, Some("demo.service")).is_err());
+    assert!(
+        !authorize(&f.task(), &[], cap, host.baseline.get())
+            .unwrap_err()
+            .is::<ApprovalRequired>()
+    );
+    host.baseline.set("generation-A | unit=demo.service");
+    grant(1, Some("demo.service")).unwrap();
+    assert_eq!(f.run(&host).unwrap(), "NeedsReview");
+    let task = f.task();
+    assert_eq!(task.status(), Status::NeedsReview);
+    assert!(task.artifacts.is_empty());
+    assert!(task.executor.is_none());
+    assert_eq!(
+        task.actions[0].attempts[0]
+            .receipt
+            .as_ref()
+            .unwrap()
+            .outcome,
+        Outcome::Unknown
+    );
+    assert!(f.run(&host).is_err());
+    f.call.mode = Mode::Run;
+    assert!(f.run(&host).is_err());
+    f.call.action = "again".into();
+    assert!(f.run(&host).is_err());
+    assert_eq!(host.calls.get(), 1);
+    assert_eq!(host.checks.get(), 1);
 }

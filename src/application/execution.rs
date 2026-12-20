@@ -77,6 +77,7 @@ pub(crate) struct Rule {
     pub users: Vec<u32>,
     pub ttl: u64,
     pub probe: Option<Probe>,
+    pub unit: Option<String>,
 }
 
 pub(crate) struct Report {
@@ -172,6 +173,16 @@ impl Grant {
             .as_mut()
             .context("expected managed action")?;
         execution.checked = Some(self.stamp.clone());
+        if self.mode == Mode::Reconcile && self.rule.capability == Capability::Restart {
+            // A status read can never prove a restart, even if the unit is
+            // active. Save the observation without a successful verification.
+            current.attempts[0].receipt = Some(Observation {
+                outcome: Outcome::Unknown,
+                evidence: report.reference,
+            });
+            task.executor = None;
+            return Ok(());
+        }
         current.attempts[0] = Attempt {
             receipt: Some(Observation {
                 outcome: match self.mode {
@@ -252,6 +263,7 @@ pub(crate) fn approve(
     handoff: u64,
     cap: Capability,
     host: &impl Host,
+    unit: Option<&str>,
 ) -> Result<()> {
     ensure!(t.handoff == handoff, "stale handoff sequence");
     check_scope(t, cap)?;
@@ -260,7 +272,12 @@ pub(crate) fn approve(
         "approval requires an ask decision"
     );
     let rule = system_rule(host, t.owner, cap)?;
+    ensure!(
+        unit == rule.unit.as_deref() && unit.is_some() == (cap == Capability::Restart),
+        "expected --unit matching the exact configured user service for restart only"
+    );
     let baseline = host.baseline(&rule)?;
+    check_target(t, cap, &baseline)?;
     if !t.authority.approved(cap, &baseline) {
         t.authority.invalidate()?;
         t.authority.approval = Some(Approval {
@@ -271,13 +288,28 @@ pub(crate) fn approve(
     Ok(())
 }
 
+fn check_target(t: &Task, cap: Capability, baseline: &str) -> Result<()> {
+    if cap == Capability::Restart
+        && let Some(original) = t.actions.first()
+    {
+        ensure!(
+            original.execution.is_some() && original.intent.baseline == baseline,
+            "restart target or baseline changed"
+        );
+    }
+    Ok(())
+}
+
 pub(crate) fn authorize(
     t: &Task,
     rules: &[Preference],
     cap: Capability,
     baseline: &str,
 ) -> Result<()> {
-    match decide(rules, t, cap) {
+    check_target(t, cap, baseline)?;
+    let decision = decide(rules, t, cap);
+    decision.check_for(cap)?;
+    match decision {
         Decision::Deny => anyhow::bail!("user policy denies request"),
         Decision::Ask if !t.authority.approved(cap, baseline) => Err(ApprovalRequired.into()),
         Decision::Ask | Decision::Allow => Ok(()),
@@ -317,10 +349,16 @@ fn reserve(
             return Ok(None);
         }
         ensure!(
-            call.mode == Mode::Reconcile && call.handoff > execution.started.handoff,
+            execution.checked.is_none()
+                && call.mode == Mode::Reconcile
+                && call.handoff > execution.started.handoff,
             "unresolved action requires handoff and reconciliation"
         );
     } else {
+        ensure!(
+            call.capability != Capability::Restart || t.actions.is_empty(),
+            "only one restart per task"
+        );
         ensure!(
             call.mode == Mode::Run
                 && matches!(t.status(), Status::Created | Status::ReadyForAcceptance),
@@ -422,6 +460,7 @@ pub(crate) fn execute(
     })?;
     Ok(match call.mode {
         Mode::Run => "Verified",
+        Mode::Reconcile if call.capability == Capability::Restart => "NeedsReview",
         Mode::Reconcile => "Reconciled",
     })
 }

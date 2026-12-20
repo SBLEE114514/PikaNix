@@ -2,7 +2,7 @@
 //! whether there is new work, a job to inspect, or a result to review.
 use crate::domain::{
     agent::Agent,
-    capability::{Capability, REGISTRY},
+    capability::Capability,
     task::{Request, Status, Task},
 };
 use anyhow::{Context, Result, ensure};
@@ -13,12 +13,12 @@ pub(crate) fn propose(task: &Task) -> Result<Capability> {
         "task {} is not assigned to Pika",
         task.id
     );
-    let mut candidates = REGISTRY
+    let mut candidates = OPTIONS
         .into_iter()
         .filter(|c| c.resource() == task.request.scope);
     let cap = candidates.next().with_context(|| {
         format!(
-            "task {} has no registered capability for its scope",
+            "task {} has no operation available in plans for its scope",
             task.id
         )
     })?;
@@ -56,6 +56,10 @@ pub(crate) fn next(task: &Task) -> Next<'_> {
 
 pub(crate) fn action_id(cap: Capability) -> &'static str {
     match cap {
+        Capability::Generations => "generations",
+        Capability::FailedServices => "services",
+        Capability::Space => "space",
+        Capability::Restart => "restart",
         Capability::CurrentSystem => "inspect",
         Capability::BuildProbe => "probe",
     }
@@ -116,6 +120,10 @@ pub(crate) fn inference_options(selected: &[(&Task, Capability)]) -> Result<Vec<
                 "task {} is paused or closed",
                 task.id
             );
+            ensure!(
+                MODEL_OPTIONS.contains(&cap),
+                "operation unavailable for model ordering"
+            );
             Ok(cap)
         })
         .collect()
@@ -156,15 +164,27 @@ fn positions(mut slots: Vec<usize>, options: &[Capability]) -> Result<Vec<usize>
 
 // Explicit opt-in list. Registering a new capability must not implicitly
 // expose it to model suggestions or to the task templates below.
-pub(crate) const OPTIONS: [Capability; 2] = [Capability::CurrentSystem, Capability::BuildProbe];
+pub(crate) const OPTIONS: [Capability; 5] = [
+    Capability::CurrentSystem,
+    Capability::BuildProbe,
+    Capability::Generations,
+    Capability::FailedServices,
+    Capability::Space,
+];
+pub(crate) const HEALTH: [Capability; 3] = [
+    Capability::Generations,
+    Capability::FailedServices,
+    Capability::Space,
+];
+const MODEL_OPTIONS: [Capability; 2] = [Capability::CurrentSystem, Capability::BuildProbe];
 
 pub(crate) fn ask(instruction: &str, backend: Option<&dyn Backend>) -> Result<Vec<Capability>> {
     check_instruction(instruction)?;
     if let Some(model) = backend {
-        let slots = model.infer(Inference::Suggest, instruction, &OPTIONS)?;
-        return Ok(positions(slots, &OPTIONS)?
+        let slots = model.infer(Inference::Suggest, instruction, &MODEL_OPTIONS)?;
+        return Ok(positions(slots, &MODEL_OPTIONS)?
             .into_iter()
-            .map(|i| OPTIONS[i])
+            .map(|i| MODEL_OPTIONS[i])
             .collect());
     }
 
@@ -175,6 +195,12 @@ pub(crate) fn ask(instruction: &str, backend: Option<&dyn Backend>) -> Result<Ve
     let text = text.strip_prefix('请').unwrap_or(text);
     let text = text.strip_prefix("帮我").unwrap_or(text);
     let text = text.strip_prefix('先').unwrap_or(text);
+    if matches!(
+        text,
+        "检查系统是否需要关注" | "检查系统健康" | "checksystemhealth"
+    ) {
+        return Ok(HEALTH.to_vec());
+    }
     let mut result = vec![];
     let clauses = text
         .replace('，', ",")
@@ -184,7 +210,15 @@ pub(crate) fn ask(instruction: &str, backend: Option<&dyn Backend>) -> Result<Ve
         .replace(",并", "并");
     for clause in clauses.split(['再', '并', ',']) {
         let cap = match clause {
-            "检查当前系统"
+            "检查系统代际" | "检查启动目标" | "checkgenerations" => {
+                Capability::Generations
+            }
+            "检查失败服务" | "查看失败服务" | "检查失败的服务" | "checkfailedservices" => {
+                Capability::FailedServices
+            }
+            "检查磁盘空间" | "检查nixstore占用" | "checkdiskspace" => Capability::Space,
+            "看一下当前系统"
+            | "检查当前系统"
             | "查看当前系统"
             | "检查当前nixos系统"
             | "查看当前nixos系统"
@@ -200,7 +234,9 @@ pub(crate) fn ask(instruction: &str, backend: Option<&dyn Backend>) -> Result<Ve
             | "验证nix构建能力"
             | "验证本机的nix构建能力"
             | "runbuildprobe" => Capability::BuildProbe,
-            _ => anyhow::bail!("unsupported request; try 先检查当前系统，再核验构建探针。"),
+            _ => anyhow::bail!(
+                "unsupported request; try 检查系统是否需要关注 or inspect pikanix capability list"
+            ),
         };
         ensure!(!result.contains(&cap), "duplicate operation");
         result.push(cap);
@@ -210,6 +246,10 @@ pub(crate) fn ask(instruction: &str, backend: Option<&dyn Backend>) -> Result<Ve
 
 pub(crate) fn request(cap: Capability) -> Request {
     let acceptance = match cap {
+        Capability::Generations => "Report comparisons and unknown boot selection explicitly",
+        Capability::FailedServices => "Report failures, available reasons and missing details",
+        Capability::Space => "Report filesystem capacity separately from Store estimates",
+        Capability::Restart => "Check the new active invocation of the selected user service",
         Capability::CurrentSystem => "Running system store path verified against the baseline",
         Capability::BuildProbe => "Fixed probe derivation, output path and content verified",
     };
