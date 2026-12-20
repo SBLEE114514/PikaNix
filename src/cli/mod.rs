@@ -2,6 +2,7 @@ mod action;
 mod agent;
 mod artifact;
 mod capability;
+mod plan;
 mod policy;
 mod session;
 mod task;
@@ -47,6 +48,7 @@ pub fn run() -> anyhow::Result<()> {
         .subcommand(agent::command())
         .subcommand(session::command())
         .subcommand(capability::command())
+        .subcommand(plan::command())
         .subcommand(policy::command())
         .subcommand(task::command())
         .subcommand(action::command())
@@ -57,6 +59,9 @@ pub fn run() -> anyhow::Result<()> {
     }
     if let Some(args) = args.subcommand_matches("session") {
         return session::run(args, Store::local()?);
+    }
+    if let Some(args) = args.subcommand_matches("plan") {
+        return plan::run(args);
     }
     if let Some(args) = args.subcommand_matches("policy") {
         return policy::run(args, Store::local()?);

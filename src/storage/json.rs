@@ -222,6 +222,11 @@ impl crate::application::execution::ExecutionStore for Store {
     }
 }
 impl Store {
+    pub(crate) fn planning_snapshot(&self) -> Result<(Vec<Task>, Vec<Preference>)> {
+        let state = self.load(&self.lock()?)?;
+        Ok((state.tasks, state.rules))
+    }
+
     pub(crate) fn rules(&self) -> Result<Vec<Preference>> {
         Ok(self.load(&self.lock()?)?.rules)
     }

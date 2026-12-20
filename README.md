@@ -13,7 +13,7 @@
   <a href="#example">Example</a> ·
   <a href="#design">Design</a> ·
   <a href="#roadmap">Roadmap</a> ·
-  <a href="./Agent-native-NixOS-v0.5.md">Architecture v0.5</a> ·
+  <a href="./Agent-native-NixOS-v0.6.md">Architecture v0.6</a> ·
   <a href="#中文简介">中文简介</a>
 </p>
 
@@ -51,9 +51,11 @@ Run `cargo test --workspace --locked` to exercise the CLI in temporary directori
 
 ## Agents and sessions
 
-Pika Agent (`pika`) is the only built-in planning identity. Run `pikanix agent list` or `pikanix agent show pika` without a model or service. This preview records assignments and handoffs. It does not run inference, download a model or start a background agent.
+Pika Agent (`pika`) is the only built-in planning identity. Run `pikanix agent list` or `pikanix agent show pika` without a model or service. This preview uses the local registry to propose steps for tasks you assign to Pika. It does not run inference, download a model or start a background agent.
 
 Use `pikanix session create` to get a session ID and add `--session ID --agent pika` to `task create`. Both flags are optional. Closing a session keeps its tasks accessible. A handoff changes the planner and fences the old executor without issuing new permissions. See the [session walkthrough (中文)](./docs/task-progress.md).
+
+For two existing Pika tasks, save a proposal with `pikanix agent plan 1 2 > plan.json`. Reorder or remove steps, then run `pikanix plan show plan.json`. The CLI checks the entire draft against local tasks and shows what to inspect next. Neither command dispatches work. See the [local plan walkthrough (中文)](./docs/local-plans.md).
 
 ## NixOS prototype
 
@@ -146,8 +148,10 @@ The first milestone is one end-to-end workflow on NixOS, with failure cases test
 - [x] NixOS module and flake packaging for x86_64-linux.
 - [x] Boot the NixOS VM and verify user services, cross-user isolation and reboot recovery.
 - [x] Pika Agent identity, local sessions and explicit task handoff.
-- [ ] User rules and task-scoped approvals.
-- [ ] Agent runtime, inference backends, third-party integration and reusable workflows.
+- [x] User rules and task-scoped approvals.
+- [x] Editable local proposals with task handoff and recovery guidance.
+- [ ] Model-assisted planning, third-party integration and reusable workflows.
+- [ ] Optional AI components in a future ISO installer, backed by NixOS declarations.
 
 Later work can extend the set of capabilities, user-owned memory, service automation, and desktop integration. The roadmap may change as the prototype validates the design.
 
@@ -155,7 +159,7 @@ Later work can extend the set of capabilities, user-owned memory, service automa
 
 - [Task progress and recovery](./docs/task-progress.md) — CLI walkthrough, retry rules and storage migration (Chinese).
 - [Managed execution](./docs/managed-execution.md) — NixOS policy, local capabilities, handoff, recovery and VM checks (Chinese).
-- [Architecture v0.5](./Agent-native-NixOS-v0.5.md) — the complete design and proposed acceptance tests (Chinese).
+- [Architecture v0.6](./Agent-native-NixOS-v0.6.md) — the complete design and proposed acceptance tests (Chinese).
 - [AGENTS.md](./AGENTS.md) — engineering constraints and verification guidelines for Codex and contributors (Chinese).
 
 ## Contributing
@@ -174,7 +178,7 @@ PikaNix 是一个仅面向 NixOS 的 Agent 原生系统项目，致力于让 AI 
 
 Rust CLI 已支持记录操作意图、每次尝试的回执和核验结果、产物来源，以及任务验收与取消。重新打开终端后，可以按原编号核对进度。参见[运行示例](#try-the-cli)和[任务进度与恢复指南](./docs/task-progress.md)。
 
-系统只内置 Pika Agent（`pika`）。当前版本支持记录任务归属、会话和显式移交，尚未接入模型推理。关闭会话不会取消任务。
+系统只内置 Pika Agent（`pika`）。当前支持任务归属、会话、显式移交和[可编辑的本地计划](./docs/local-plans.md)。计划按任务范围匹配已注册能力，尚未接入模型推理。关闭会话不会取消任务。
 
 受管操作默认询问。用 `pikanix policy explain 1 nixos.current-system --version 1` 查看任务 1 的申请范围、匹配规则与批准状态。用户可按任务批准，或按能力和规划归属设置长期规则。禁止优先于询问，询问优先于自动允许。请同时升级 CLI 与执行器。
 
@@ -182,4 +186,6 @@ Rust CLI 已支持记录操作意图、每次尝试的回执和核验结果、�
 
 项目采用双许可证，可任选 [MIT](./LICENSE-MIT) 或 [Apache-2.0](./LICENSE-APACHE)。
 
-[阅读中文架构草案](./Agent-native-NixOS-v0.5.md) · [开发与验证指引](./AGENTS.md) · [查看路线图](#roadmap)
+未来的 ISO 安装向导允许跳过 AI 配置，按需选择第三方客户端、本地推理服务和小模型。安装后仍可调整。安装组件不会自动授权。
+
+[阅读中文架构草案](./Agent-native-NixOS-v0.6.md) · [开发与验证指引](./AGENTS.md) · [查看路线图](#roadmap)

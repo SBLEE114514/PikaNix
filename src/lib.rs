@@ -1,6 +1,7 @@
 mod domain;
 mod application {
     pub(crate) mod execution;
+    pub(crate) mod plan;
     pub mod task;
 }
 mod storage {

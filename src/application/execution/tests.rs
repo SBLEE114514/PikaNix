@@ -728,3 +728,25 @@ fn a_queued_request_cannot_use_a_later_approval_or_a_restored_rule() {
         assert_eq!(f.run_at(fresh, &host).unwrap(), "Verified");
     }
 }
+
+#[test]
+fn planning_after_a_verified_action_never_proposes_another_run() {
+    use crate::application::plan::{Next, next};
+    let f = Fixture::with_context(true);
+    let host = TestHost::new(&f);
+    assert_eq!(next(&f.task()), Next::Run);
+    assert_eq!(f.run(&host).unwrap(), "Verified");
+    assert_eq!(next(&f.task()), Next::Review("inspect"));
+    let task = f
+        .store
+        .update(
+            1,
+            Change::Control {
+                operation: Control::Handoff(None),
+                after: 0,
+            },
+        )
+        .unwrap();
+    assert_eq!(next(&task), Next::Review("inspect"));
+    assert_eq!(host.calls.get(), 1);
+}

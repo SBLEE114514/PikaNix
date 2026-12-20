@@ -6,15 +6,21 @@ use std::io::{self, Write};
 
 pub fn command() -> Command {
     Command::new("agent")
-        .about("Inspect built-in planning identities")
+        .about("Inspect planning identities and propose local steps")
         .subcommand_required(true)
         .subcommand(Command::new("list"))
+        .subcommand(
+            Command::new("plan")
+                .about("Propose registered operations for tasks assigned to Pika (JSON)")
+                .arg(super::positive("task").num_args(1..=super::plan::MAX_TASKS)),
+        )
         .subcommand(Command::new("show").arg(Arg::new("agent").required(true)))
 }
 
 pub fn run(args: &ArgMatches) -> Result<()> {
     let mut out = io::stdout().lock();
     match args.subcommand() {
+        Some(("plan", m)) => super::plan::propose(&mut out, m)?,
         Some(("list", _)) => {
             for agent in BUILTINS {
                 writeln!(
