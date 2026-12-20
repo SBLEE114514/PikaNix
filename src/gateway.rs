@@ -87,6 +87,18 @@ pub fn submit(store: &Store, call: &Call) -> Result<String> {
     let policy_revision = store.guarded((device, inode), call.task, |task, _| {
         Ok(task.authority.revision)
     })?;
+    submit_at(store, call, (device, inode), policy_revision)
+}
+
+// A plan can wait behind another step. Preserve the original store and
+// authority revision instead of adopting new permissions during the wait.
+pub(crate) fn submit_at(
+    store: &Store,
+    call: &Call,
+    (device, inode): (u64, u64),
+    policy_revision: u64,
+) -> Result<String> {
+    call.validate()?;
     let mut stream =
         UnixStream::connect(socket()?).context("executor unavailable; no local fallback")?;
     ensure!(

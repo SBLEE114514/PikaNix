@@ -5,21 +5,30 @@ use clap::{Arg, ArgMatches, Command};
 use std::io::{self, Write};
 
 pub fn command() -> Command {
+    let local_model = Arg::new("local-model")
+        .long("local-model")
+        .value_name("GGUF")
+        .value_parser(clap::value_parser!(std::path::PathBuf));
     Command::new("agent")
         .about("Inspect planning identities and propose local steps")
         .subcommand_required(true)
         .subcommand(Command::new("list"))
         .subcommand(
+            Command::new("ask")
+                .about("Preview a request from stdin, e.g. 先检查当前系统，再核验构建探针。")
+                .arg(
+                    local_model
+                        .clone()
+                        .help("Suggest registered operations using a local GGUF"),
+                ),
+        )
+        .subcommand(
             Command::new("plan")
                 .about("Propose registered operations for tasks assigned to Pika (JSON)")
                 .arg(
-                    Arg::new("local-model")
-                        .long("local-model")
-                        .value_name("GGUF")
-                        .value_parser(clap::value_parser!(std::path::PathBuf))
-                        .help(
-                            "Order 2 to 16 tasks with a local GGUF and one instruction from stdin",
-                        ),
+                    local_model.help(
+                        "Order 2 to 16 tasks with a local GGUF and one instruction from stdin",
+                    ),
                 )
                 .arg(super::positive("task").num_args(1..=super::plan::MAX_TASKS)),
         )
@@ -29,6 +38,7 @@ pub fn command() -> Command {
 pub fn run(args: &ArgMatches) -> Result<()> {
     let mut out = io::stdout().lock();
     match args.subcommand() {
+        Some(("ask", m)) => super::plan::ask(&mut out, m)?,
         Some(("plan", m)) => super::plan::propose(&mut out, m)?,
         Some(("list", _)) => {
             for agent in BUILTINS {

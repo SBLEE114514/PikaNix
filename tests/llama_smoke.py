@@ -118,7 +118,11 @@ def check(root, cli):
     actual = run("agent", "plan", *tasks, "--local-model", model, text="build first\n")
     if json.loads(actual) != expected or snapshot.read_bytes() != original:
         raise RuntimeError("unexpected draft or task mutation")
-    print("Local GGUF inference reordered the proposal without modifying tasks.")
+    suggestion = run("agent", "ask", "--local-model", model, text="build first, then inspect\n")
+    if ("pikanix plan create nix.build-probe@1 nixos.current-system@1" not in suggestion
+            or snapshot.read_bytes() != original):
+        raise RuntimeError("unexpected suggestion or task mutation")
+    print("Local GGUF suggested operations and reordered a draft without modifying tasks.")
 
 
 if __name__ == "__main__":

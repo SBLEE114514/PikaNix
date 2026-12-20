@@ -151,6 +151,7 @@ fn unresolved_managed_work_keeps_its_original_action_and_never_suggests_replay()
         .replace("1000", &rustix::process::geteuid().as_raw().to_string());
     fs::write(s.file(), &old).unwrap();
     let pending = show(&s, &draft);
+    assert_run_blocked(&s, "1@0", "NeedsReview");
     assert!(
         pending.contains("Inspect") && !pending.contains("capability run"),
         "{pending}"
@@ -158,6 +159,7 @@ fn unresolved_managed_work_keeps_its_original_action_and_never_suggests_replay()
     assert_eq!(fs::read_to_string(s.file()).unwrap(), old);
     s.ok(&["task", "handoff", "1", "--after", "0"]);
     let handoff = show(&s, &draft);
+    assert_run_blocked(&s, "1@1", "NeedsReview");
     assert!(
         handoff.contains("Reconcile")
             && handoff.contains("before")
@@ -204,6 +206,7 @@ fn manual_progress_cannot_be_treated_as_managed_evidence() {
         "old",
     ]);
     let view = show(&s, &draft);
+    assert_run_blocked(&s, "1@0", "InProgress");
     assert!(
         view.contains("Manual progress")
             && !view.contains("capability run")
@@ -290,5 +293,201 @@ fn stopped_tasks_are_inspectable_but_never_sent_to_an_inference_backend() {
                 && String::from_utf8_lossy(&o.stderr).contains("task 1 is paused or closed"),
             "{o:?}"
         );
+    }
+}
+
+fn ask(s: &State, args: &[&str], input: &str) -> std::process::Output {
+    use std::{io::Write, process::Stdio};
+    let mut child = s
+        .cli(&["agent", "ask"])
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    child.wait_with_output().unwrap()
+}
+
+#[test]
+fn ask_previews_only_complete_requests_without_retaining_input() {
+    let s = State::new();
+    let preview = common::success(ask(
+        &s,
+        &[],
+        "帮我检查当前运行的 NixOS 系统，并验证本机的 Nix 构建能力。\n",
+    ));
+    assert!(preview.contains("pikanix plan create nixos.current-system@1 nix.build-probe@1"));
+    assert!(preview.contains("nixos:current-system") && preview.contains("fixed offline probe"));
+    assert!(!preview.contains("帮我"));
+    let reverse = common::success(ask(&s, &[], "先核验构建探针，再检查当前系统。"));
+    assert!(reverse.contains("pikanix plan create nix.build-probe@1 nixos.current-system@1"));
+    let read = common::success(ask(&s, &[], "请查看当前系统\r\n"));
+    assert!(!read.contains("nix.build-probe"));
+    for input in [
+        "不要检查当前系统",
+        "检查当前系统并上传private-line",
+        "检查当前系统，再检查当前系统",
+        "检查当前系统\nprivate-line",
+        "检查当前系统；重启",
+        "",
+        &"x".repeat(1025),
+    ] {
+        let o = ask(&s, &[], input);
+        assert!(!o.status.success() && o.stdout.is_empty());
+        assert!(!String::from_utf8_lossy(&o.stderr).contains("private-line"));
+    }
+    let bad = ask(&s, &["--local-model", "relative.gguf"], "检查当前系统");
+    assert!(!bad.status.success() && bad.stdout.is_empty());
+    assert!(!s.file().exists());
+}
+
+#[test]
+fn plan_create_commits_all_pinned_tasks_together_and_reuses_v1_drafts() {
+    let s = State::new();
+    s.ok(&["session", "create"]);
+    let create = [
+        "plan",
+        "create",
+        "nixos.current-system@1",
+        "nix.build-probe@1",
+        "--session",
+        "1",
+    ];
+    s.ok(&["session", "close", "1"]);
+    let original = fs::read(s.file()).unwrap();
+    s.fails(&create);
+    for pin in [
+        "nix.build-probe",
+        "nix.build-probe@2",
+        "shell@1",
+        "nixos.current-system@1",
+    ] {
+        s.fails(&["plan", "create", "nixos.current-system@1", pin]);
+    }
+    assert_eq!(fs::read(s.file()).unwrap(), original);
+    s.ok(&["session", "reopen", "1"]);
+    let draft = s.ok(&create);
+    s.ok(&["session", "close", "1"]);
+    assert_eq!(draft, s.ok(&["agent", "plan", "1", "2"]));
+    let preview = show(&s, &serde_json::from_str(&draft).unwrap());
+    assert!(preview.contains("--confirm 1@0,2@0"));
+    assert_eq!(preview.matches("User decision: ask").count(), 2);
+    assert_eq!(preview.matches("Created").count(), 2);
+    assert!(s.ok(&["session", "show", "1"]).contains('2'));
+}
+
+#[test]
+fn run_validates_the_whole_plan_and_stops_on_changed_or_paused_work() {
+    let s = tasks();
+    let draft = s.ok(&["agent", "plan", "1", "2"]);
+    let path = s.0.join("plan.json");
+    fs::write(&path, &draft).unwrap();
+    let run = |confirm: &str, reason: &str| assert_run_blocked(&s, confirm, reason);
+    run("2@0,1@0", "confirmation");
+    run("1@0", "confirmation");
+    fs::write(&path, draft.replace("nix:probe", "*")).unwrap();
+    run("1@0,2@0", "task scope");
+    fs::write(&path, &draft).unwrap();
+    s.ok(&["task", "revoke", "2", "--after", "0"]);
+    run("1@0,2@0", "confirmation");
+    run("1@0,2@1", "Paused");
+    s.ok(&["task", "resume", "2", "--after", "1"]);
+    run("1@0,2@0", "confirmation");
+    s.ok(&["task", "cancel", "1"]);
+    run("1@0,2@2", "Cancelled");
+}
+
+#[test]
+fn a_lost_creation_reply_can_be_recovered_without_creating_more_tasks() {
+    let s = State::new();
+    let out = s
+        .cli(&[
+            "plan",
+            "create",
+            "nix.build-probe@1",
+            "nixos.current-system@1",
+        ])
+        .stdout(
+            fs::OpenOptions::new()
+                .write(true)
+                .open("/dev/full")
+                .unwrap(),
+        )
+        .output()
+        .unwrap();
+    assert!(
+        !out.status.success()
+            && String::from_utf8_lossy(&out.stderr).contains("pikanix agent plan 1 2")
+    );
+    let draft: Value = serde_json::from_str(&s.ok(&["agent", "plan", "1", "2"])).unwrap();
+    assert_eq!(draft["steps"][0]["resource"], "nix:probe");
+    assert_eq!(draft["steps"][1]["resource"], "nixos:current-system");
+    s.fails(&["task", "show", "3"]);
+}
+
+fn assert_run_blocked(s: &State, confirm: &str, reason: &str) {
+    let path = s.0.join("plan.json");
+    let before = fs::read(s.file()).unwrap();
+    let o = s
+        .cli(&["plan", "run", path.to_str().unwrap(), "--confirm", confirm])
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(
+        !o.status.success() && o.stdout.is_empty() && err.contains(reason),
+        "{err}"
+    );
+    assert_eq!(fs::read(s.file()).unwrap(), before);
+}
+
+#[test]
+fn verified_steps_from_a_previous_executor_are_skipped_even_without_a_socket() {
+    let s = tasks();
+    let mut old: Value = serde_json::from_str(
+        &include_str!("fixtures/tasks-v4.json")
+            .replace("1000", &rustix::process::geteuid().as_raw().to_string()),
+    )
+    .unwrap();
+    let t = &mut old["tasks"][0];
+    t["executor"] = Value::Null;
+    t["status"] = json!("ReadyForAcceptance");
+    let action = &mut t["progress"]["actions"][0];
+    action["execution"]["checked"] = action["execution"]["started"].clone();
+    for key in ["receipt", "verification"] {
+        action["attempts"][0][key] =
+            json!({"source":"local-executor","outcome":"succeeded","evidence":"old"});
+    }
+    t["progress"]["artifacts"] = json!([{
+        "id":"result.before","action":"before","attempt":1,"version":"1",
+        "reference":"old","visibility":"owner-only","retain_until":90000
+    }]);
+    fs::write(s.file(), serde_json::to_vec(&old).unwrap()).unwrap();
+    let path = s.0.join("plan.json");
+    fs::write(&path, s.ok(&["agent", "plan", "1"])).unwrap();
+    for completed in [false, true] {
+        if completed {
+            s.ok(&[
+                "task",
+                "complete",
+                "1",
+                "--through",
+                "before",
+                "--evidence",
+                "accepted",
+            ]);
+        }
+        let before = fs::read(s.file()).unwrap();
+        assert!(
+            s.ok(&["plan", "run", path.to_str().unwrap(), "--confirm", "1@0"])
+                .contains("Already verified")
+        );
+        assert_eq!(fs::read(s.file()).unwrap(), before);
     }
 }

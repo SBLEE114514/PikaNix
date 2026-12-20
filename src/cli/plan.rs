@@ -2,14 +2,14 @@
 //! Never copy free text, credentials, approvals or execution history into it.
 use crate::{
     application::{
-        execution::{Host, authorize, system_rule},
+        execution::{Call, Host, Mode, authorize, boot_ms, system_rule},
         plan::{self, Next},
     },
     domain::{
         agent::Agent,
         capability::Capability,
         policy::{Preference, decide},
-        task::Task,
+        task::{Task, TaskContext},
     },
     nixos::{NixOS, inference::LocalModel},
     storage::json::Store,
@@ -80,48 +80,124 @@ fn validate<'a>(draft: &Draft, tasks: &'a [Task]) -> Result<Vec<(&'a Task, Capab
         .collect()
 }
 
+fn step(task: u64, cap: Capability) -> Step {
+    Step {
+        task,
+        capability: cap.name().into(),
+        version: cap.version().into(),
+        resource: cap.resource().into(),
+    }
+}
+
+pub(super) fn ask(out: &mut impl Write, args: &ArgMatches) -> Result<()> {
+    let model = args
+        .get_one::<PathBuf>("local-model")
+        .map(|p| LocalModel(p));
+    let caps = plan::ask(
+        &instruction()?,
+        model.as_ref().map(|m| m as &dyn plan::Backend),
+    )?;
+    if caps.is_empty() {
+        return Ok(writeln!(out, "No matching proposal. No tasks created.")?);
+    }
+    writeln!(
+        out,
+        "Proposal only. Check the scope and effects before creating tasks."
+    )?;
+    for (i, &cap) in caps.iter().enumerate() {
+        let request = plan::request(cap);
+        writeln!(
+            out,
+            "{}. {}@{}  {}\n   {}\n   {}\n   Acceptance: {}",
+            i + 1,
+            cap.name(),
+            cap.version(),
+            request.scope,
+            request.goal,
+            request.constraints.join(", "),
+            request.acceptance
+        )?;
+    }
+    write!(out, "pikanix plan create")?;
+    for cap in caps {
+        write!(out, " {}@{}", cap.name(), cap.version())?;
+    }
+    writeln!(out)?;
+    Ok(())
+}
+
+fn create(out: &mut impl Write, args: &ArgMatches) -> Result<()> {
+    let mut caps = vec![];
+    for pin in args.get_many::<String>("pin").expect("required pins") {
+        let (name, version) = pin.split_once('@').context("expected capability@version")?;
+        let cap = Capability::lookup(name)?;
+        ensure!(
+            plan::OPTIONS.contains(&cap) && cap.version() == version,
+            "unsupported operation or version"
+        );
+        ensure!(!caps.contains(&cap), "duplicate operation");
+        caps.push(cap);
+    }
+    let context = TaskContext {
+        agent: Some(Agent::Pika),
+        session: args.get_one::<u64>("session").copied(),
+    };
+    let tasks =
+        Store::local()?.insert_many(caps.iter().copied().map(plan::request).collect(), context)?;
+    let draft = Draft {
+        schema: SCHEMA,
+        owner: tasks[0].owner,
+        steps: tasks.iter().zip(caps).map(|(t, c)| step(t.id, c)).collect(),
+    };
+    write_draft(out, &draft).with_context(|| {
+        let ids = tasks.iter().map(|t| t.id.to_string()).collect::<Vec<_>>().join(" ");
+        format!("tasks saved but output failed; recover with pikanix agent plan {ids} instead of repeating creation")
+    })
+}
+
+fn write_draft(out: &mut impl Write, draft: &Draft) -> Result<()> {
+    serde_json::to_writer_pretty(&mut *out, draft)?;
+    writeln!(out)?;
+    out.flush()?;
+    Ok(())
+}
+
 pub(super) fn propose(out: &mut impl Write, args: &ArgMatches) -> Result<()> {
     let store = Store::local()?;
-    let (tasks, _) = store.planning_snapshot()?;
+    let snapshot = store.planning_snapshot()?;
+    let tasks = &snapshot.tasks;
     let mut steps = vec![];
     for &id in args.get_many::<u64>("task").expect("required task IDs") {
-        let cap = plan::propose(task(&tasks, id)?)?;
-        steps.push(Step {
-            task: id,
-            capability: cap.name().into(),
-            version: cap.version().into(),
-            resource: cap.resource().into(),
-        });
+        let cap = plan::propose(task(tasks, id)?)?;
+        steps.push(step(id, cap));
     }
     let mut draft = Draft {
         schema: SCHEMA,
         owner: rustix::process::geteuid().as_raw(),
         steps,
     };
-    let selected = validate(&draft, &tasks)?;
+    let selected = validate(&draft, tasks)?;
     if let Some(path) = args.get_one::<PathBuf>("local-model") {
         let options = plan::inference_options(&selected)?;
         let instruction = instruction()?;
         let order = plan::rank(&LocalModel(path), &instruction, &options)?;
         // Inference can be slow. Never hold the store lock while waiting or
         // publish a proposal for a selection that changed under us.
-        let (latest, _) = store.planning_snapshot()?;
+        let latest = store.planning_snapshot()?;
         ensure!(
-            validate(&draft, &latest)? == selected,
+            latest.identity == snapshot.identity && validate(&draft, &latest.tasks)? == selected,
             "task changed during inference; inspect before replanning"
         );
         draft.steps = order.into_iter().map(|i| draft.steps[i].clone()).collect();
     }
-    serde_json::to_writer_pretty(&mut *out, &draft)?;
-    writeln!(out)?;
-    Ok(())
+    write_draft(out, &draft)
 }
 
 fn instruction() -> Result<String> {
     let input = io::stdin();
     let mut text = String::new();
     if input.is_terminal() {
-        eprintln!("Local ordering instruction (one line, no credentials):");
+        eprintln!("Local instruction (one line, no credentials):");
         input.lock().take(1026).read_line(&mut text)?;
     } else {
         input.lock().take(1027).read_to_string(&mut text)?;
@@ -136,24 +212,45 @@ fn instruction() -> Result<String> {
 }
 
 pub fn command() -> Command {
+    let file = Arg::new("file")
+        .required(true)
+        .value_parser(clap::value_parser!(PathBuf));
     Command::new("plan")
-        .about("Inspect an editable local proposal without executing it")
+        .about("Create, inspect and run an editable local proposal")
         .subcommand_required(true)
+        .subcommand(
+            Command::new("create")
+                .about("Create new Pika tasks for the selected operations and print a JSON draft")
+                .arg(
+                    Arg::new("pin")
+                        .value_name("CAPABILITY@VERSION")
+                        .required(true)
+                        .num_args(1..=plan::OPTIONS.len()),
+                )
+                .arg(super::positive("session").long("session").required(false)),
+        )
         .subcommand(
             Command::new("show")
                 .about("Validate all steps and show current progress and next actions")
+                .arg(file.clone()),
+        )
+        .subcommand(
+            Command::new("run")
+                .about("Run confirmed steps in order until blocked")
+                .arg(file)
                 .arg(
-                    Arg::new("file")
-                        .required(true)
-                        .value_parser(clap::value_parser!(PathBuf)),
+                    super::field("confirm")
+                        .help("Ordered task@handoff list from plan show, grants no permissions"),
                 ),
         )
 }
 
 pub fn run(args: &ArgMatches) -> Result<()> {
-    let m = args
-        .subcommand_matches("show")
-        .expect("required plan command");
+    let (op, m) = args.subcommand().expect("required plan command");
+    let mut out = io::stdout().lock();
+    if op == "create" {
+        return create(&mut out, m);
+    }
     let path = m.get_one::<PathBuf>("file").expect("required plan file");
     let file = File::options()
         .read(true)
@@ -168,14 +265,96 @@ pub fn run(args: &ArgMatches) -> Result<()> {
         serde_json::from_slice::<serde_json::Value>(&bytes)? == serde_json::to_value(&draft)?,
         "invalid plan shape"
     );
-    let (tasks, rules) = Store::local()?.planning_snapshot()?;
-    let steps = validate(&draft, &tasks)?;
-    let mut out = io::stdout().lock();
-    for (i, (t, cap)) in steps.into_iter().enumerate() {
+    let store = Store::local()?;
+    let snapshot = store.planning_snapshot()?;
+    let steps = validate(&draft, &snapshot.tasks)?;
+    let confirmation = steps
+        .iter()
+        .map(|(t, _)| format!("{}@{}", t.id, t.handoff))
+        .collect::<Vec<_>>()
+        .join(",");
+    if op == "run" {
+        ensure!(
+            super::string(m, "confirm") == confirmation,
+            "plan confirmation mismatch; check plan show"
+        );
+        return dispatch(&mut out, &store, snapshot.identity, &steps);
+    }
+    for (i, &(t, cap)) in steps.iter().enumerate() {
         if i > 0 {
             writeln!(out)?;
         }
-        show(&mut out, t, &rules, cap, &NixOS)?;
+        show(&mut out, t, &snapshot.rules, cap, &NixOS)?;
+    }
+    if steps.iter().all(|&(t, c)| plan::pending(t, c).is_ok()) {
+        writeln!(out, "\nPlan order and handoffs: --confirm {confirmation}")?;
+    }
+    Ok(())
+}
+
+fn dispatch(
+    out: &mut impl Write,
+    store: &Store,
+    identity: (u64, u64),
+    steps: &[(&Task, Capability)],
+) -> Result<()> {
+    // Inspect the entire selection before the first side effect.
+    let pending = steps
+        .iter()
+        .map(|&(t, c)| plan::pending(t, c))
+        .collect::<Result<Vec<_>>>()?;
+    for (index, &(expected, cap)) in steps.iter().enumerate() {
+        if !pending[index] {
+            writeln!(out, "{}\tAlready verified", expected.id)?;
+            continue;
+        }
+        // Do not hold the lock across RPC. Stop after a pause, handoff or
+        // cancellation, including changes to other steps while we waited.
+        let snapshot = store.planning_snapshot()?;
+        ensure!(
+            snapshot.identity == identity,
+            "different task store; check plan show"
+        );
+        for (i, &(original, operation)) in steps.iter().enumerate() {
+            let current = task(&snapshot.tasks, original.id)?;
+            ensure!(
+                current.handoff == original.handoff,
+                "handoff changed; check plan show"
+            );
+            if i < index {
+                ensure!(
+                    !plan::pending(current, operation)?,
+                    "missing verified result; check plan show"
+                );
+            } else {
+                ensure!(current == original, "task changed; check plan show");
+            }
+        }
+        let id = expected.id;
+        let baseline = system_rule(&NixOS, expected.owner, cap)
+            .and_then(|rule| NixOS.baseline(&rule))
+            .with_context(|| format!("task {id}: system blocked or unavailable"))?;
+        authorize(expected, &snapshot.rules, cap, &baseline).with_context(|| {
+            format!(
+                "task {id} stopped; inspect pikanix policy explain {id} {} --version {}",
+                cap.name(),
+                cap.version()
+            )
+        })?;
+        let call = Call {
+            task: id,
+            action: plan::action_id(cap).into(),
+            capability: cap,
+            version: cap.version().into(),
+            handoff: expected.handoff,
+            mode: Mode::Run,
+            submitted_ms: boot_ms()?,
+        };
+        let reply = crate::gateway::submit_at(store, &call, identity, expected.authority.revision)
+            .with_context(|| format!("task {id} stopped; inspect pikanix task show {id}"))?;
+        writeln!(out, "{id}\t{}\t{reply}", call.action)
+            .and_then(|_| out.flush())
+            .with_context(|| format!("task {id} verified but output failed; check plan show"))?;
     }
     Ok(())
 }
@@ -244,13 +423,7 @@ fn show(
             writeln!(out, "Reconcile {id} without replay.")?;
             ("reconcile", id)
         }
-        Next::Run => (
-            "run",
-            match cap {
-                Capability::CurrentSystem => "inspect",
-                Capability::BuildProbe => "probe",
-            },
-        ),
+        Next::Run => ("run", plan::action_id(cap)),
     };
     writeln!(
         out,

@@ -221,10 +221,22 @@ impl crate::application::execution::ExecutionStore for Store {
         Ok(result)
     }
 }
+pub(crate) struct PlanningSnapshot {
+    pub identity: (u64, u64),
+    pub tasks: Vec<Task>,
+    pub rules: Vec<Preference>,
+}
+
 impl Store {
-    pub(crate) fn planning_snapshot(&self) -> Result<(Vec<Task>, Vec<Preference>)> {
-        let state = self.load(&self.lock()?)?;
-        Ok((state.tasks, state.rules))
+    pub(crate) fn planning_snapshot(&self) -> Result<PlanningSnapshot> {
+        let dir = self.lock()?;
+        let meta = dir.metadata()?;
+        let state = self.load(&dir)?;
+        Ok(PlanningSnapshot {
+            identity: (meta.dev(), meta.ino()),
+            tasks: state.tasks,
+            rules: state.rules,
+        })
     }
 
     pub(crate) fn rules(&self) -> Result<Vec<Preference>> {
@@ -491,8 +503,13 @@ impl Store {
     }
 }
 
-impl Repository for Store {
-    fn insert(&self, request: Request, context: TaskContext) -> Result<Task> {
+impl Store {
+    pub(crate) fn insert_many(
+        &self,
+        requests: Vec<Request>,
+        context: TaskContext,
+    ) -> Result<Vec<Task>> {
+        ensure!(!requests.is_empty(), "empty task selection");
         let dir = self.lock()?;
         let mut state = self.load(&dir)?;
         if let Some(id) = context.session {
@@ -503,11 +520,23 @@ impl Repository for Store {
                 .context("session not found")?;
             ensure!(!session.closed, "session is closed");
         }
-        let mut task = Task::create(state.tasks.len() as u64 + 1, self.owner, request)?;
-        task.context = context;
-        state.tasks.push(task);
+        let start = state.tasks.len();
+        for request in requests {
+            let mut task = Task::create(state.tasks.len() as u64 + 1, self.owner, request)?;
+            task.context = context;
+            state.tasks.push(task);
+        }
         self.save(&dir, &state)?;
-        Ok(state.tasks.pop().expect("just inserted"))
+        Ok(state.tasks.split_off(start))
+    }
+}
+
+impl Repository for Store {
+    fn insert(&self, request: Request, context: TaskContext) -> Result<Task> {
+        Ok(self
+            .insert_many(vec![request], context)?
+            .pop()
+            .expect("just inserted"))
     }
     fn update(&self, id: u64, change: Change) -> Result<Task> {
         let dir = self.lock()?;

@@ -3,7 +3,7 @@
 use crate::domain::{
     agent::Agent,
     capability::{Capability, REGISTRY},
-    task::{Status, Task},
+    task::{Request, Status, Task},
 };
 use anyhow::{Context, Result, ensure};
 
@@ -54,10 +54,53 @@ pub(crate) fn next(task: &Task) -> Next<'_> {
     }
 }
 
+pub(crate) fn action_id(cap: Capability) -> &'static str {
+    match cap {
+        Capability::CurrentSystem => "inspect",
+        Capability::BuildProbe => "probe",
+    }
+}
+
+// Only verified managed evidence for this exact operation can advance a
+// plan. Even a completed manual task needs the owner's review.
+pub(crate) fn pending(task: &Task, cap: Capability) -> Result<bool> {
+    if task.status() == Status::Created {
+        return Ok(true);
+    }
+    ensure!(
+        matches!(
+            task.status(),
+            Status::ReadyForAcceptance | Status::Completed
+        ) && task
+            .actions
+            .last()
+            .is_some_and(|a| a.intent.capability == cap.name()
+                && a.intent.capability_version == cap.version()
+                && a.execution
+                    .as_ref()
+                    .is_some_and(|e| e.resource == cap.resource())),
+        "task {} is {:?}; inspect plan show before continuing",
+        task.id,
+        task.status()
+    );
+    Ok(false)
+}
+
 // The backend sees temporary positions and public capability descriptions.
 // It has no task repository, user identity, policy or dispatch interface.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Inference {
+    Order,
+    Suggest,
+}
+
 pub(crate) trait Backend {
-    fn order(&self, instruction: &str, options: &[Capability]) -> Result<Vec<usize>>;
+    fn infer(
+        &self,
+        mode: Inference,
+        instruction: &str,
+        options: &[Capability],
+    ) -> Result<Vec<usize>>;
 }
 
 pub(crate) fn inference_options(selected: &[(&Task, Capability)]) -> Result<Vec<Capability>> {
@@ -83,13 +126,21 @@ pub(crate) fn rank(
     instruction: &str,
     options: &[Capability],
 ) -> Result<Vec<usize>> {
-    ensure!(instruction.len() <= 1024, "instruction exceeds 1024 bytes");
-    crate::domain::text("instruction", instruction)?;
-    let mut slots = backend.order(instruction, options)?;
+    check_instruction(instruction)?;
+    let slots = backend.infer(Inference::Order, instruction, options)?;
     ensure!(
         slots.len() == options.len(),
         "incomplete or extra model output"
     );
+    positions(slots, options)
+}
+
+fn check_instruction(instruction: &str) -> Result<()> {
+    ensure!(instruction.len() <= 1024, "instruction exceeds 1024 bytes");
+    crate::domain::text("instruction", instruction)
+}
+
+fn positions(mut slots: Vec<usize>, options: &[Capability]) -> Result<Vec<usize>> {
     let mut seen = vec![false; options.len()];
     for slot in &mut slots {
         ensure!(
@@ -103,18 +154,91 @@ pub(crate) fn rank(
     Ok(slots)
 }
 
+// Explicit opt-in list. Registering a new capability must not implicitly
+// expose it to model suggestions or to the task templates below.
+pub(crate) const OPTIONS: [Capability; 2] = [Capability::CurrentSystem, Capability::BuildProbe];
+
+pub(crate) fn ask(instruction: &str, backend: Option<&dyn Backend>) -> Result<Vec<Capability>> {
+    check_instruction(instruction)?;
+    if let Some(model) = backend {
+        let slots = model.infer(Inference::Suggest, instruction, &OPTIONS)?;
+        return Ok(positions(slots, &OPTIONS)?
+            .into_iter()
+            .map(|i| OPTIONS[i])
+            .collect());
+    }
+
+    // Match whole clauses. Never extract a positive action from a negation,
+    // condition, or a request that contains unsupported work.
+    let text = instruction.to_ascii_lowercase().replace(' ', "");
+    let text = text.strip_suffix(['。', '.']).unwrap_or(&text);
+    let text = text.strip_prefix('请').unwrap_or(text);
+    let text = text.strip_prefix("帮我").unwrap_or(text);
+    let text = text.strip_prefix('先').unwrap_or(text);
+    let mut result = vec![];
+    let clauses = text
+        .replace('，', ",")
+        .replace("然后", "再")
+        .replace("并且", "并")
+        .replace(",再", "再")
+        .replace(",并", "并");
+    for clause in clauses.split(['再', '并', ',']) {
+        let cap = match clause {
+            "检查当前系统"
+            | "查看当前系统"
+            | "检查当前nixos系统"
+            | "查看当前nixos系统"
+            | "检查当前运行的系统"
+            | "检查当前运行的nixos系统"
+            | "查看当前运行的系统"
+            | "checkcurrentsystem" => Capability::CurrentSystem,
+            "核验构建探针"
+            | "运行构建探针"
+            | "验证构建能力"
+            | "验证构建探针"
+            | "检查构建能力"
+            | "验证nix构建能力"
+            | "验证本机的nix构建能力"
+            | "runbuildprobe" => Capability::BuildProbe,
+            _ => anyhow::bail!("unsupported request; try 先检查当前系统，再核验构建探针。"),
+        };
+        ensure!(!result.contains(&cap), "duplicate operation");
+        result.push(cap);
+    }
+    Ok(result)
+}
+
+pub(crate) fn request(cap: Capability) -> Request {
+    let acceptance = match cap {
+        Capability::CurrentSystem => "Running system store path verified against the baseline",
+        Capability::BuildProbe => "Fixed probe derivation, output path and content verified",
+    };
+    Request {
+        goal: cap.description().into(),
+        scope: cap.resource().into(),
+        constraints: vec!["Local only, no activation".into()],
+        acceptance: acceptance.into(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    struct Fake(Vec<usize>);
+    struct Fake(Inference, Vec<usize>);
     impl Backend for Fake {
-        fn order(&self, instruction: &str, options: &[Capability]) -> Result<Vec<usize>> {
+        fn infer(
+            &self,
+            mode: Inference,
+            instruction: &str,
+            options: &[Capability],
+        ) -> Result<Vec<usize>> {
+            assert_eq!(mode, self.0);
             assert_eq!(instruction, "build first");
             assert_eq!(
                 options,
                 &[Capability::CurrentSystem, Capability::BuildProbe]
             );
-            Ok(self.0.clone())
+            Ok(self.1.clone())
         }
     }
 
@@ -122,7 +246,7 @@ mod tests {
     fn replaceable_backends_can_only_permute_the_selected_slots() {
         let order = |ids| {
             rank(
-                &Fake(ids),
+                &Fake(Inference::Order, ids),
                 "build first",
                 &[Capability::CurrentSystem, Capability::BuildProbe],
             )
@@ -138,6 +262,20 @@ mod tests {
             vec![usize::MAX, 1],
         ] {
             assert!(order(bad).is_err());
+        }
+    }
+
+    #[test]
+    fn a_model_can_suggest_a_subset_or_abstain_but_never_add_slots() {
+        let suggest = |slots| ask("build first", Some(&Fake(Inference::Suggest, slots)));
+        assert!(suggest(vec![]).unwrap().is_empty());
+        assert_eq!(suggest(vec![2]).unwrap(), [Capability::BuildProbe]);
+        assert_eq!(
+            suggest(vec![2, 1]).unwrap(),
+            [Capability::BuildProbe, Capability::CurrentSystem]
+        );
+        for bad in [vec![0], vec![1, 1], vec![3], vec![1, 2, 3]] {
+            assert!(suggest(bad).is_err());
         }
     }
 }

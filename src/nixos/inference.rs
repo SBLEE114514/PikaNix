@@ -1,7 +1,10 @@
 //! Optional CPU inference. Only the NixOS generation selects the executable.
 //! The model can return positions, never a command, a task or an approval.
 use super::{current_system, policy::store_name};
-use crate::{application::plan::Backend, domain::capability::Capability};
+use crate::{
+    application::plan::{Backend, Inference},
+    domain::capability::Capability,
+};
 use anyhow::{Context, Result, ensure};
 use rustix::fs::{MemfdFlags, OFlags, fcntl_setfl, memfd_create};
 use std::{
@@ -21,12 +24,17 @@ use std::{
 
 pub(crate) struct LocalModel<'a>(pub &'a Path);
 
-fn prompt(instruction: &str, options: &[Capability]) -> Result<File> {
+fn prompt(mode: Inference, instruction: &str, options: &[Capability]) -> Result<File> {
     let mut file = File::from(memfd_create("pikanix-prompt", MemfdFlags::CLOEXEC)?);
-    writeln!(
-        file,
-        "Order these independent operations according to the request. Return a JSON array containing each position exactly once. Keep the original order when unsure."
-    )?;
+    let directive = match mode {
+        Inference::Order => {
+            "Order these independent operations according to the request. Return a JSON array containing each position exactly once. Keep the original order when unsure."
+        }
+        Inference::Suggest => {
+            "Select only operations explicitly requested, in the requested order. Return a JSON array of distinct positions. Return [] for questions, negations, unsupported or ambiguous requests."
+        }
+    };
+    writeln!(file, "{directive}")?;
     for (i, c) in options.iter().enumerate() {
         writeln!(
             file,
@@ -46,7 +54,10 @@ fn prompt(instruction: &str, options: &[Capability]) -> Result<File> {
     Ok(file)
 }
 
-fn grammar(count: usize) -> String {
+fn grammar(mode: Inference, count: usize) -> String {
+    if mode == Inference::Suggest {
+        return r#"root ::= "[]" | "[1]" | "[2]" | "[1,2]" | "[2,1]""#.into();
+    }
     let positions = (1..=count)
         .map(|i| format!(r#""{i}""#))
         .collect::<Vec<_>>()
@@ -96,7 +107,12 @@ fn runtime(system: &str, sandbox: &mut Command) -> Result<String> {
 }
 
 impl Backend for LocalModel<'_> {
-    fn order(&self, instruction: &str, options: &[Capability]) -> Result<Vec<usize>> {
+    fn infer(
+        &self,
+        mode: Inference,
+        instruction: &str,
+        options: &[Capability],
+    ) -> Result<Vec<usize>> {
         ensure!(
             self.0.is_absolute(),
             "expected an absolute local model file path"
@@ -138,7 +154,7 @@ impl Backend for LocalModel<'_> {
             .arg(model.as_raw_fd().to_string())
             .arg("/model.gguf");
         let engine = runtime(&system, &mut sandbox)?;
-        sandbox.stdin(prompt(instruction, options)?).args([
+        sandbox.stdin(prompt(mode, instruction, options)?).args([
             "--",
             &engine,
             "--model",
@@ -163,7 +179,7 @@ impl Backend for LocalModel<'_> {
             "-n",
             "128",
             "--grammar",
-            &grammar(options.len()),
+            &grammar(mode, options.len()),
         ]);
         let bytes = run(sandbox, Some(&model), Duration::from_secs(120), 1024)
             .context("isolated llama-completion failed; check bubblewrap, runtime and model")?;
@@ -241,6 +257,7 @@ mod tests {
     #[test]
     fn explicit_instruction_is_data_and_options_are_local_positions() {
         let mut prompt = prompt(
+            Inference::Order,
             "build \"first\"",
             &[Capability::BuildProbe, Capability::CurrentSystem],
         )
@@ -252,7 +269,7 @@ mod tests {
         );
         assert!(body.ends_with("Request: \"build \\\"first\\\"\"\nOrder:"));
         assert_eq!(
-            grammar(2),
+            grammar(Inference::Order, 2),
             "root ::= \"[\" slot \",\" slot \"]\"\nslot ::= \"1\" | \"2\""
         );
     }
