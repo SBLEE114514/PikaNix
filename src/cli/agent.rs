@@ -12,6 +12,15 @@ pub fn command() -> Command {
         .subcommand(
             Command::new("plan")
                 .about("Propose registered operations for tasks assigned to Pika (JSON)")
+                .arg(
+                    Arg::new("local-model")
+                        .long("local-model")
+                        .value_name("GGUF")
+                        .value_parser(clap::value_parser!(std::path::PathBuf))
+                        .help(
+                            "Order 2 to 16 tasks with a local GGUF and one instruction from stdin",
+                        ),
+                )
                 .arg(super::positive("task").num_args(1..=super::plan::MAX_TASKS)),
         )
         .subcommand(Command::new("show").arg(Arg::new("agent").required(true)))

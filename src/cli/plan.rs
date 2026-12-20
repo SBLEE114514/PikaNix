@@ -11,7 +11,7 @@ use crate::{
         policy::{Preference, decide},
         task::Task,
     },
-    nixos::NixOS,
+    nixos::{NixOS, inference::LocalModel},
     storage::json::Store,
 };
 use anyhow::{Context, Result, ensure};
@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::HashSet,
     fs::File,
-    io::{self, Read, Write},
+    io::{self, BufRead, IsTerminal, Read, Write},
     os::unix::fs::OpenOptionsExt,
     path::PathBuf,
 };
@@ -37,7 +37,7 @@ struct Draft {
     steps: Vec<Step>,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Step {
     task: u64,
@@ -81,7 +81,8 @@ fn validate<'a>(draft: &Draft, tasks: &'a [Task]) -> Result<Vec<(&'a Task, Capab
 }
 
 pub(super) fn propose(out: &mut impl Write, args: &ArgMatches) -> Result<()> {
-    let (tasks, _) = Store::local()?.planning_snapshot()?;
+    let store = Store::local()?;
+    let (tasks, _) = store.planning_snapshot()?;
     let mut steps = vec![];
     for &id in args.get_many::<u64>("task").expect("required task IDs") {
         let cap = plan::propose(task(&tasks, id)?)?;
@@ -92,15 +93,46 @@ pub(super) fn propose(out: &mut impl Write, args: &ArgMatches) -> Result<()> {
             resource: cap.resource().into(),
         });
     }
-    let draft = Draft {
+    let mut draft = Draft {
         schema: SCHEMA,
         owner: rustix::process::geteuid().as_raw(),
         steps,
     };
-    validate(&draft, &tasks)?;
+    let selected = validate(&draft, &tasks)?;
+    if let Some(path) = args.get_one::<PathBuf>("local-model") {
+        let options = plan::inference_options(&selected)?;
+        let instruction = instruction()?;
+        let order = plan::rank(&LocalModel(path), &instruction, &options)?;
+        // Inference can be slow. Never hold the store lock while waiting or
+        // publish a proposal for a selection that changed under us.
+        let (latest, _) = store.planning_snapshot()?;
+        ensure!(
+            validate(&draft, &latest)? == selected,
+            "task changed during inference; inspect before replanning"
+        );
+        draft.steps = order.into_iter().map(|i| draft.steps[i].clone()).collect();
+    }
     serde_json::to_writer_pretty(&mut *out, &draft)?;
     writeln!(out)?;
     Ok(())
+}
+
+fn instruction() -> Result<String> {
+    let input = io::stdin();
+    let mut text = String::new();
+    if input.is_terminal() {
+        eprintln!("Local ordering instruction (one line, no credentials):");
+        input.lock().take(1026).read_line(&mut text)?;
+    } else {
+        input.lock().take(1027).read_to_string(&mut text)?;
+    }
+    if text.ends_with('\n') {
+        text.pop();
+        if text.ends_with('\r') {
+            text.pop();
+        }
+    }
+    Ok(text)
 }
 
 pub fn command() -> Command {

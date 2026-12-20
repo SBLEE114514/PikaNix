@@ -211,3 +211,84 @@ fn manual_progress_cannot_be_treated_as_managed_evidence() {
         "{view}"
     );
 }
+
+#[test]
+fn local_inference_is_explicit_and_cannot_fall_back_or_change_tasks() {
+    use std::{io::Write, process::Stdio};
+    let s = tasks();
+    let plain = s.ok(&["agent", "plan", "1", "2"]);
+    let before = fs::read(s.file()).unwrap();
+    let help = s.ok(&["agent", "plan", "--help"]);
+    assert!(
+        help.contains("--local-model") && help.contains("stdin"),
+        "{help}"
+    );
+    let fake = s.0.join("missing.gguf");
+    for (input, reason) in [
+        ("\n", "instruction"),
+        ("private-line\nsecond line", "instruction"),
+        ("private-line", "model file"),
+    ] {
+        let mut child = s
+            .cli(&[
+                "agent",
+                "plan",
+                "1",
+                "2",
+                "--local-model",
+                fake.to_str().unwrap(),
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        let output = child.wait_with_output().unwrap();
+        let err = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !output.status.success() && output.stdout.is_empty() && err.contains(reason),
+            "{output:?}"
+        );
+        assert!(!err.contains("private-line"));
+    }
+    s.fails(&[
+        "agent",
+        "plan",
+        "1",
+        "2",
+        "--local-model",
+        "https://example.invalid/remote",
+    ]);
+    s.fails(&["agent", "plan", "1", "2", "--backend", "external"]);
+    assert_eq!(s.ok(&["agent", "plan", "1", "2"]), plain);
+    assert_eq!(fs::read(s.file()).unwrap(), before);
+}
+
+#[test]
+fn stopped_tasks_are_inspectable_but_never_sent_to_an_inference_backend() {
+    let s = tasks();
+    s.ok(&["task", "revoke", "1", "--after", "0"]);
+    for command in ["revoke", "cancel"] {
+        if command == "cancel" {
+            s.ok(&["task", "cancel", "1"]);
+        }
+        s.ok(&["agent", "plan", "1", "2"]);
+        let o = s
+            .cli(&["agent", "plan", "1", "2", "--local-model", "/missing.gguf"])
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        assert!(
+            !o.status.success()
+                && o.stdout.is_empty()
+                && String::from_utf8_lossy(&o.stderr).contains("task 1 is paused or closed"),
+            "{o:?}"
+        );
+    }
+}

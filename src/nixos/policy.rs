@@ -29,7 +29,7 @@ struct Builders {
     output: String,
 }
 
-fn store_name(path: &str) -> Result<&str> {
+pub(super) fn store_name(path: &str) -> Result<&str> {
     let (hash, name) = path
         .strip_prefix("/nix/store/")
         .and_then(|s| s.split_once('-'))

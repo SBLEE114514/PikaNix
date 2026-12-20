@@ -1,5 +1,6 @@
 //! NixOS-only adapter. No argument, file name or expression from an RPC is
 //! passed to Nix. The only derivation is pinned by the installed module.
+pub(crate) mod inference;
 mod policy;
 use crate::{
     application::execution::{Dispatch, Host, Mode, Report, Rule},

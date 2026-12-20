@@ -51,11 +51,13 @@ Run `cargo test --workspace --locked` to exercise the CLI in temporary directori
 
 ## Agents and sessions
 
-Pika Agent (`pika`) is the only built-in planning identity. Run `pikanix agent list` or `pikanix agent show pika` without a model or service. This preview uses the local registry to propose steps for tasks you assign to Pika. It does not run inference, download a model or start a background agent.
+Pika Agent (`pika`) is the only built-in planning identity. Run `pikanix agent list` or `pikanix agent show pika` without a model or service. This preview uses the local registry to propose steps for tasks you assign to Pika. Inference is off by default. PikaNix does not download models or start a background agent.
 
 Use `pikanix session create` to get a session ID and add `--session ID --agent pika` to `task create`. Both flags are optional. Closing a session keeps its tasks accessible. A handoff changes the planner and fences the old executor without issuing new permissions. See the [session walkthrough (中文)](./docs/task-progress.md).
 
 For two existing Pika tasks, save a proposal with `pikanix agent plan 1 2 > plan.json`. Reorder or remove steps, then run `pikanix plan show plan.json`. The CLI checks the entire draft against local tasks and shows what to inspect next. Neither command dispatches work. See the [local plan walkthrough (中文)](./docs/local-plans.md).
+
+On a configured NixOS host, add `--local-model /path/to/model.gguf` to `agent plan` and supply one ordering instruction on standard input. The optional local backend can only reorder the selected steps. PikaNix validates its answer before producing a draft. See [requirements and isolation (中文)](./docs/local-plans.md#可选的本地模型排序).
 
 ## NixOS prototype
 
@@ -150,7 +152,8 @@ The first milestone is one end-to-end workflow on NixOS, with failure cases test
 - [x] Pika Agent identity, local sessions and explicit task handoff.
 - [x] User rules and task-scoped approvals.
 - [x] Editable local proposals with task handoff and recovery guidance.
-- [ ] Model-assisted planning, third-party integration and reusable workflows.
+- [x] Opt-in local GGUF inference for ordering an existing selection of tasks.
+- [ ] Natural-language task creation, third-party integration and reusable workflows.
 - [ ] Optional AI components in a future ISO installer, backed by NixOS declarations.
 
 Later work can extend the set of capabilities, user-owned memory, service automation, and desktop integration. The roadmap may change as the prototype validates the design.
@@ -178,7 +181,7 @@ PikaNix 是一个仅面向 NixOS 的 Agent 原生系统项目，致力于让 AI 
 
 Rust CLI 已支持记录操作意图、每次尝试的回执和核验结果、产物来源，以及任务验收与取消。重新打开终端后，可以按原编号核对进度。参见[运行示例](#try-the-cli)和[任务进度与恢复指南](./docs/task-progress.md)。
 
-系统只内置 Pika Agent（`pika`）。当前支持任务归属、会话、显式移交和[可编辑的本地计划](./docs/local-plans.md)。计划按任务范围匹配已注册能力，尚未接入模型推理。关闭会话不会取消任务。
+系统只内置 Pika Agent（`pika`）。当前支持任务归属、会话、显式移交和[可编辑的本地计划](./docs/local-plans.md)。计划按任务范围匹配已注册能力。默认关闭推理，可通过 `--local-model` 为本次计划指定本地 GGUF 模型建议步骤顺序。关闭会话不会取消任务。
 
 受管操作默认询问。用 `pikanix policy explain 1 nixos.current-system --version 1` 查看任务 1 的申请范围、匹配规则与批准状态。用户可按任务批准，或按能力和规划归属设置长期规则。禁止优先于询问，询问优先于自动允许。请同时升级 CLI 与执行器。
 
