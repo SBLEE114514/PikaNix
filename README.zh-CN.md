@@ -1,5 +1,7 @@
 <p align="center">
-  <img src="./docs/pikanix.svg" width="100%" alt="PikaNix — 可演进，可恢复">
+  <a href="./docs/pikanix-icon.svg">
+    <img src="./docs/pikanix-fruit-banner.png" width="100%" alt="PikaNix — 可演进，可恢复">
+  </a>
 </p>
 
 <p align="center">
