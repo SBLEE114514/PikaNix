@@ -33,6 +33,8 @@ printf 'Plan saved in %s\n' "$draft"
 
 执行需要原账号、原状态目录、已配置的 [NixOS 模块与执行器](./managed-execution.md)。以下假定任务编号为 1 和 2，交接序号均为 0。
 
+> **先核对文字约束。** 手工任务的目标、限制和验收条件供人审阅。`plan show` 只展示操作效果和授权等信息，执行器不会自动把「禁止构建」等自由文本转成拒绝规则。若原请求只要求查看已有结果，请勿确认构建探针。
+
 1. 查看 `pikanix task show 1` 和 `pikanix task show 2`，再运行 `pikanix plan show "$draft"`。核对每步效果、当前规划者、授权与顺序。暂停、取消、存在手工记录或未决作业时，先处理阻塞项或另存一份删减后的计划。
 2. 确认后运行 `pikanix plan run "$draft" --confirm 1@0,2@0`。参数按顺序列出「任务编号@交接序号」，只表达本次执行意图。修改顺序、增删任务、移交或暂停恢复后需重新查看。它不能证明文件来源，也不会批准权限。
 3. 执行器逐项核验。若第一步已有长期允许规则而第二步需要询问，第一步会留下核验记录，随后命令停止。用 `pikanix policy explain 2 nix.build-probe --version 1` 查看具体原因。仅当系统允许、策略要求询问且你同意时，才运行 `pikanix policy approve 2 nix.build-probe --version 1 --handoff 0`。拒绝规则和系统上限仍然有效。

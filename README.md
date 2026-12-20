@@ -164,10 +164,11 @@ The first milestone is one end-to-end workflow on NixOS, with failure cases test
 - [x] Bounded natural-language requests, explicit task creation and resumable plan execution.
 - [x] Public capability catalog and read-only review of external JSON proposals.
 - [x] User workflows with pinned dependencies and revision comparison.
+- [ ] Expand [practical NixOS capabilities](./docs/p5-review.md), starting with read-only checks for generation and boot targets, failed services, and disk and Nix Store usage.
 - [ ] Managed third-party clients.
 - [ ] Optional AI components in a future ISO installer, backed by NixOS declarations.
 
-Later work can extend the set of capabilities, user-owned memory, service automation, and desktop integration. The roadmap may change as the prototype validates the design.
+Later work can extend user-owned memory, service automation, and desktop integration. The roadmap may change as the prototype validates the design.
 
 ## Documentation
 
@@ -189,6 +190,8 @@ You may use PikaNix under either the [MIT License](./LICENSE-MIT) or the [Apache
 PikaNix 是一个仅面向 NixOS 的 Agent 原生系统项目，致力于让 AI 通过确定、可组合、可验证的系统能力完成工作，并将授权、执行记录、用户记忆和恢复机制独立于具体 Agent 管理。设计目标是让用户自由切换 Agent，选择本地模型或远程 API，也可以继续通过传统 GUI 和 CLI 操作系统。
 
 例如，用户要求在临时环境中编译项目，并禁止外传源码。即使中途关闭会话，下一位获授权的执行者也应先检查原构建和回执，避免重复启动作业。
+
+初次试用可运行 `pikanix capability list`，再用 `pikanix agent ask` 输入「检查当前系统」预览建议。**补充更多实用的基础能力**已列入路线图。优先候选包括系统代际与启动目标核对、失败服务诊断、磁盘与 Nix Store 占用检查。参见 [P5 使用体验与架构审核](./docs/p5-review.md)。
 
 Rust CLI 已支持记录操作意图、每次尝试的回执和核验结果、产物来源，以及任务验收与取消。重新打开终端后，可以按原编号核对进度。参见[运行示例](#try-the-cli)和[任务进度与恢复指南](./docs/task-progress.md)。
 
