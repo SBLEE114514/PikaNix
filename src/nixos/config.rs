@@ -1,8 +1,10 @@
-//! Only the explicit, data-only projection from nix/preview.nix is accepted.
+//! Only the data-only projection from nix/preview.nix is accepted.
 //! This input is never passed to Nix, systemd or a privileged operation.
+mod installed;
 use super::closure::read_export;
 use crate::domain::evidence::{store_name, system_output};
 use anyhow::{Context, Result, ensure};
+pub(crate) use installed::Installed;
 use serde::{
     Deserialize, Deserializer,
     de::{Error, MapAccess, Visitor, value::MapAccessDeserializer},
@@ -128,6 +130,11 @@ impl Config {
         let Export(config) = serde_json::from_slice(&bytes)
             .ok()
             .context("invalid configuration export")?;
+        config.validate()
+    }
+
+    fn validate(self) -> Result<Self> {
+        let config = self;
         ensure!(
             config.schema == 1,
             "unsupported configuration export version"

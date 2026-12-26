@@ -55,6 +55,37 @@ exports=$(mktemp -d) &&
 
 声明差异不能证明运行状态或下一次启动目标。两份文件均未经认证，不授予执行权限。`plan diff --candidate` 接受下文的闭包清单。
 
+### 从本机系统产物读取声明
+
+从 `0.1.0-dev.18` 起，管理员可将精简声明随主机系统一起构建。这样在排查重启前后的变化时，只需检查组号，不必寻找两份旧的导出文件。**默认关闭。** 开启后，软件清单、服务名称与依赖、内核和启动设置会出现在可公开读取的 Nix Store 中，还可能随主机产物进入二进制缓存。清单不包含工作树、脚本内容、凭据或锁文件原文。
+
+下面是主机 flake 的 `nixosSystem.modules` 列表里的一项。假设 `self` 指向主机 flake，已经提交 `flake.lock`，并另行导入了 PikaNix 模块。
+
+```nix
+{
+  system.configurationRevision = self.rev or null;
+  services.pikanix = {
+    enable = true;
+    declarations.enable = true;
+    declarations.lockSha256 = builtins.hashFile "sha256" (self.outPath + "/flake.lock");
+  };
+}
+```
+
+若已设置 `system.configurationRevision`，保留原来的声明。锁文件摘要可省略。只记录 40 或 64 位小写十六进制提交号，缺失或其他格式显示为未知。这里的提交号和摘要来自构建时的配置。要复查来源，还要独立核对主机仓库、锁文件和实际构建参数。工作树有未提交修改、输入曾被覆盖或构建使用了不同参数时，不能用一个提交号或锁摘要断定构建可复现。
+
+确认两个系统构建时都启用了清单，再执行下面的预览。在可信目录中用 `readlink` 取得完整系统路径，`./result` 指向已经构建的候选系统。
+
+```sh
+before=$(readlink -e /run/current-system) &&
+  after=$(readlink -e ./result) &&
+  pikanix plan preview --from-store "$before" "$after"
+```
+
+只读每个系统目录下的 `pikanix-declarations.json`，上限 32 MiB。系统目录和文件都必须由 root 持有、无写权限。只接受符合 `nixos-system-*` 命名要求的完整 Store 路径，拒绝链接和 `.drv` 文件。普通派生也可以采用这种名称。`preview` 和 `track` 不会证明发布者身份或系统能否启动。需要信任本机 Store 和提供该产物的配置。命令没有重新构建、校验签名或检查当前仓库。若任一产物已被回收、没有发布清单或清单损坏，命令停止，仍可单独查看历史观测或使用已有导出。
+
+确认预览后可以在交互终端执行 `pikanix plan track --from-store "$after"`。只保留候选路径和原有的跟踪信息，不复制清单、不固定 GC 根。重启后先 `pikanix plan verify`，再用 `pikanix plan diff 1 2 --from-store`，将组号换成实际编号。详见[跟踪核验](./tracked-checks.md)。
+
 ### 构建后查看闭包
 
 已有构建好的 NixOS 候选系统时，可以在激活前比较两份闭包。下面假设 `./result` 指向候选系统。在可信目录中运行，先用 [Nix path-info](https://nix.dev/manual/nix/latest/command-ref/new-cli/nix3-path-info) 将两份清单保存在新临时目录，再交给 PikaNix 离线预览。

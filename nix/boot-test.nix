@@ -16,6 +16,14 @@
       environment.etc."machine-id".text = "1234567890abcdef1234567890abcdef\n";
       services.pikanix.activationOwners = [ 1001 ];
       services.pikanix.bootOwners = [ 1000 ];
+      services.pikanix.declarations = {
+        enable = true;
+        lockSha256 = builtins.hashString "sha256" "test inputs";
+      };
+      system.configurationRevision = lib.concatStrings (lib.replicate 40 "1");
+      specialisation.pika.configuration.system.configurationRevision = lib.mkForce (
+        lib.concatStrings (lib.replicate 40 "2")
+      );
       services.pikanix.criticalServiceReaders = [ 1000 ];
       services.pikanix.criticalServices = [ "pikanix-monitor.service" ];
       # Removing a boot dependency leaves a loaded, inactive service.
@@ -104,12 +112,24 @@
         trial = json.loads(machine.succeed(f"cat {pin}"))["output"]
         assert trial != base
         machine.succeed(f"{cli} build --owner 1000")
-        machine.succeed(as_alice(
-            f"nix --extra-experimental-features nix-command path-info --recursive --json {trial} > candidate.json"
-        ))
+    with subtest("the guest publishes data-only declarations alongside the exact system output"):
+        snapshot = "pikanix-declarations.json"
+        for system, rev in [(base, "1" * 40), (trial, "2" * 40)]:
+            machine.succeed(f"test -f {system}/{snapshot} && test ! -L {system}/{snapshot}")
+            machine.fail(as_alice(f"test -w {system}/{snapshot}"))
+            raw = machine.succeed(as_alice(f"cat {system}/{snapshot}"))
+            data = json.loads(raw)
+            assert data["configurationRevision"] == rev and len(data["lockSha256"]) == 64
+            assert "system" not in data and "sleep infinity" not in raw and "hold-loader" not in raw
+        preview = machine.succeed(as_alice(f"pikanix plan preview --from-store {base} {trial} --all"))
+        assert "Revision: different. Lock digest: match." in preview, preview
+        assert "Changed service: pikanix-monitor.service" in preview, preview
+        assert "Current checkout and effective build inputs: unverified" in preview, preview
+        machine.fail(as_alice("test -e .local/state/pikanix/tasks.json"))
         machine.wait_for_unit("pikanix-monitor.service")
-        tracked = checks("track --critical candidate.json")
+        tracked = checks(f"track --from-store --critical {trial}")
         assert "Check #1 saved" in tracked and tracked.count("Result: ") == 3, tracked
+        assert "Candidate declared configuration revision: " + "2" * 40 in tracked, tracked
         assert "Configured system services: pikanix-monitor.service" in tracked, tracked
         assert "pikanix-monitor.service: running" in tracked, tracked
         cap = "systemd.critical-services"
@@ -210,6 +230,13 @@
         assert "systemd-journald.service: outside selection -> running" in result, result
         saved = machine.succeed(as_alice("sha256sum .local/state/pikanix/tasks.json"))
         assert change_state in checks("verify 1")
+        related = machine.succeed(as_alice("pikanix plan diff 1 2 --from-store"))
+        assert "Revision: different. Lock digest: match." in related, related
+        # The generated unit also contains an [Install] section for WantedBy.
+        assert "pikanix-monitor.service: changed unit, wantedBy" in related, related
+        assert "Cause unverified" in related, related
+        plain = machine.succeed(as_alice("pikanix plan diff 1 2"))
+        assert change_state in plain and "System declarations" not in plain, plain
         assert machine.succeed(as_alice("sha256sum .local/state/pikanix/tasks.json")) == saved
 
     with subtest("restoring the former profile needs its own approval and a separate boot"):
@@ -232,6 +259,10 @@
         machine.wait_for_unit("pikanix-monitor.service")
         assert "pikanix-monitor.service: inactive -> running" in result, result
         assert "systemd-journald.service: running -> outside selection" in result, result
+        restored_source = machine.succeed(as_alice("pikanix plan diff 1 3 --from-store"))
+        assert "Revision: match. Lock digest: match." in restored_source, restored_source
+        assert "Running: different" in restored_source, restored_source
+        assert machine.succeed(as_alice("pikanix plan diff 1 2 --from-store")) == related
 
     with subtest("an interrupted loader receipt leaves a durable dispatch and cannot replay"):
         lost = instance(machine.succeed(prepare(8)))

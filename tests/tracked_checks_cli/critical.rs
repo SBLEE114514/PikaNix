@@ -222,6 +222,48 @@ fn a_service_can_stop_without_appearing_in_either_failed_list() {
 }
 
 #[test]
+fn an_unpaired_critical_read_cannot_replace_or_block_matching_failed_lists() {
+    let s = State::new();
+    let _socket = local_socket(&s);
+    let base = [
+        "plan",
+        "check",
+        "nixos.system-generations@1",
+        "systemd.failed-services@1",
+    ];
+    let mut first = base.to_vec();
+    first.push(CRITICAL);
+    terminal(&s, &first, "");
+    terminal(&s, &base, "");
+    let mut data = state(&s);
+    observe(&mut data, 0, ORIGINAL, ORIGINAL, json!([]));
+    critical(
+        &mut data,
+        0,
+        CANDIDATE,
+        json!([["other.service", "running"]]),
+    );
+    observe(
+        &mut data,
+        1,
+        CANDIDATE,
+        CANDIDATE,
+        json!([["new.service", "timeout"]]),
+    );
+    let before = save(&s, &data);
+    let left = write_config(&s, "old.json", ORIGINAL, json!({}));
+    let right = write_config(&s, "new.json", CANDIDATE, json!({}));
+    let report = s.ok(&["plan", "diff", "1", "2", "--config", &left, &right]);
+    assert!(
+        report.contains("new.service: absent from both exports"),
+        "{report}"
+    );
+    assert!(report.contains("different running systems"), "{report}");
+    assert!(!report.contains("Unverified declarations for changed critical services"));
+    assert_eq!(fs::read(s.file()).unwrap(), before);
+}
+
+#[test]
 fn malformed_critical_facts_are_never_treated_as_a_complete_check() {
     let s = State::new();
     let _socket = local_socket(&s);

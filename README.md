@@ -114,6 +114,7 @@ After an interruption, use **`pikanix plan resume`** to continue the latest unfi
 
 - **Before building** · Compare packages, system services and boot settings with `pikanix plan preview --config base-config.json new-config.json`. The [export guide](./docs/diagnostics.md#在构建前查看配置声明) uses the flake’s `lib.preview` function.
 - **Before a change** · Use `pikanix plan preview current.json candidate.json` to see which Store paths were added or removed across [two Nix closure exports](./docs/diagnostics.md#变更前预览和变更后对比).
+- **From local builds** · If both systems [publish declarations](./docs/diagnostics.md#从本机系统产物读取声明), run `pikanix plan preview --from-store OLD_SYSTEM NEW_SYSTEM` with the full Store paths. After verification, `pikanix plan diff 1 2 --from-store` compares declared revisions, lock digests and relevant service changes for those check groups.
 - **After a change** · Run a fresh `pikanix plan check`, then use `pikanix plan diff --last` to compare the latest two groups. Add `--candidate candidate.json` to see whether the booted and running systems match the candidate.
 
 To resume after a reboot, save a baseline with `pikanix plan track candidate.json`, then run `pikanix plan verify` on the next boot. Use `plan verify --live` after a temporary switch and `plan verify --recovery` after restoring it. The [tracking guide](./docs/tracked-checks.md) explains how to read the boot, runtime and service evidence.
@@ -127,7 +128,7 @@ A service can stop without appearing on the failed list. With [critical services
 
 With [tool trials enabled](./docs/environments.md), run `pikanix env try jq` or `pikanix env try ripgrep` in a terminal. An offline sandbox runs a built-in example. The result includes a command for opening your own ordinary shell with that exact tool.
 
-To keep it, enter your configuration directory and run `pikanix env keep 1 --scope project`, replacing `1` with the trial task number. Choose `project`, `user` or `system` explicitly. Adding `--apply` asks to save **one new declaration**. A trusted Nix configuration can read it through `lib.environment`. Installation and activation are separate steps. Use `pikanix env verify 2` with the new declaration task number to check which executable is available.
+To keep it, enter your configuration directory and run `pikanix env keep 1 --scope project`, replacing `1` with the trial task number. Choose `project`, `user` or `system` explicitly. Adding `--apply` asks to save **one new declaration**. A trusted Nix configuration can read it through `lib.environment`. Installation and activation are separate steps. Use `pikanix env verify 2` with the new declaration task number to check the original write receipt, declaration file and available executable separately.
 
 ### Available operations
 

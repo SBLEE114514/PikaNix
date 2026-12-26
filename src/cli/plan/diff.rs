@@ -13,17 +13,25 @@ use crate::{
         evidence::{CriticalState, Facts, system_path},
         task::Task,
     },
-    nixos::closure::Closure,
+    nixos::{
+        closure::Closure,
+        config::{Config, Installed},
+    },
     storage::json::{CheckGroup, PlanningSnapshot, Store},
 };
 use anyhow::{Context, Result, ensure};
 use std::{fmt::Display, io::Write, path::Path};
 
+pub(super) enum Declarations<'a> {
+    Exports(&'a Path, &'a Path),
+    Store,
+}
+
 pub(super) fn run(
     out: &mut impl Write,
     pair: Option<(u64, u64)>,
     candidate: Option<&Path>,
-    declarations: Option<(&Path, &Path)>,
+    declarations: Option<Declarations<'_>>,
 ) -> Result<()> {
     let snapshot = Store::local()?.planning_snapshot()?;
     let (before, after) = match (pair, snapshot.checks.as_slice()) {
@@ -40,9 +48,40 @@ pub(super) fn run(
             .with_context(|| format!("unknown check #{id}; inspect pikanix plan history"))
     };
     let (first, second) = (group(before)?, group(after)?);
-    let related = declarations
-        .map(|(left, right)| related_services(&snapshot.tasks, [first, second], left, right))
-        .transpose()?;
+    // Complete both reads before printing any association. The local
+    // Store path is taken exclusively from a verified generation record.
+    let groups = [first, second];
+    let mut installed = None;
+    let related = match declarations {
+        Some(Declarations::Exports(left, right)) => {
+            let exports = preview::declarations(left, right)?;
+            Some(related_services(
+                &snapshot.tasks,
+                groups,
+                exports.each_ref(),
+                true,
+            )?)
+        }
+        Some(Declarations::Store) => {
+            let path = |group: &CheckGroup| {
+                group
+                    .observed(&snapshot.tasks, Capability::Generations)
+                    .map(|(system, _)| Path::new(system))
+                    .context("need verified system generations from both checks")
+            };
+            let paths = [path(first)?, path(second)?];
+            let pair = [Installed::read(paths[0])?, Installed::read(paths[1])?];
+            let related = related_services(
+                &snapshot.tasks,
+                groups,
+                pair.each_ref().map(|s| &s.config),
+                false,
+            )?;
+            installed = Some(pair);
+            Some(related)
+        }
+        None => None,
+    };
     let supplied = candidate.map(Closure::read).transpose()?.map(|c| c.root);
     let expected = match (&first.tracking, &second.tracking) {
         (Some(a), Some(b)) if b.phase.follows(before) => {
@@ -51,16 +90,24 @@ pub(super) fn run(
             };
             ensure!(
                 supplied.as_ref().is_none_or(|other| other == root),
-                "candidate differs from the tracked export"
+                "candidate differs from the tracked path"
             );
             Some(root)
         }
         _ => supplied.as_ref(),
     };
-    writeln!(
-        out,
-        "Check #{before} -> Check #{after} (saved observations, no live queries)"
-    )?;
+    if let Some(pair) = &installed {
+        writeln!(
+            out,
+            "Check #{before} -> Check #{after} (saved observations and local system declarations)"
+        )?;
+        preview::sources(out, pair)?;
+    } else {
+        writeln!(
+            out,
+            "Check #{before} -> Check #{after} (saved observations, no live queries)"
+        )?;
+    }
     if let (Some(a), Some(b)) = (&first.tracking, &second.tracking) {
         writeln!(
             out,
@@ -77,7 +124,7 @@ pub(super) fn run(
         if cap == Capability::Generations
             && let Some(root) = expected
         {
-            writeln!(out, "\nUnverified export root: {root}")?;
+            writeln!(out, "\nUnverified candidate path: {root}")?;
             compare_candidate(out, after, new, root)?;
         }
         if old.is_none() && new.is_none() {
@@ -96,87 +143,113 @@ pub(super) fn run(
         }
     }
     if let Some(related) = related {
-        writeln!(out, "\nUnverified declarations for newly failed services")?;
-        if related.failed.is_empty() {
-            writeln!(out, "  No newly failed services to compare.")?;
-        }
-        for change in related.failed {
-            writeln!(out, "  {change}")?;
+        let label = if installed.is_some() {
+            "System declarations"
+        } else {
+            "Unverified declarations"
+        };
+        writeln!(out, "\n{label} for newly failed services")?;
+        if let Some(changes) = related.failed {
+            if changes.is_empty() {
+                writeln!(out, "  No newly failed services to compare.")?;
+            }
+            for change in changes {
+                writeln!(out, "  {change}")?;
+            }
+        } else {
+            writeln!(out, "  Unknown (need two complete failed service lists).")?;
         }
         if !related.critical.is_empty() {
-            writeln!(out, "Unverified declarations for changed critical services")?;
+            writeln!(out, "{label} for changed critical services")?;
             for change in related.critical {
                 writeln!(out, "  {change}")?;
             }
         }
-        writeln!(
-            out,
-            "Cause unverified. Inspect the full changes with pikanix plan preview --config BEFORE.json AFTER.json"
-        )?;
+        if let Some([a, b]) = installed {
+            writeln!(
+                out,
+                "Cause unverified. Inspect the full changes with pikanix plan preview --from-store '{}' '{}' --all",
+                a.config.system, b.config.system
+            )?;
+        } else {
+            writeln!(
+                out,
+                "Cause unverified. Inspect the full changes with pikanix plan preview --config BEFORE.json AFTER.json --all"
+            )?;
+        }
     }
     Ok(())
 }
 
 struct RelatedServices {
-    failed: Vec<String>,
+    failed: Option<Vec<String>>,
     critical: Vec<String>,
 }
 
-// An export is supplied by the user, not by the executor. Only associate
-// it with observations at that path. Never fill a missing fact from it.
+// Only associate declarations with observations at the same path. A
+// declaration cannot fill a missing runtime fact.
 fn related_services(
     tasks: &[Task],
     groups: [&CheckGroup; 2],
-    before: &Path,
-    after: &Path,
+    exports: [&Config; 2],
+    require_failures: bool,
 ) -> Result<RelatedServices> {
-    let exports = preview::declarations(before, after)?;
-    let services = |index: usize| {
-        let group = groups[index];
+    for (group, export) in groups.into_iter().zip(exports) {
         let (generation, _) = group
             .observed(tasks, Capability::Generations)
             .context("need verified generations from both checks")?;
-        let (running, failures) = group
-            .observed(tasks, Capability::FailedServices)
-            .context("need verified service lists from both checks")?;
         ensure!(
-            generation == running && running == exports[index].system,
+            generation == export.system,
             "declarations must match both observed running paths in check #{}",
             group.id
         );
-        Ok::<_, anyhow::Error>(failures)
-    };
-    let Difference::Services {
-        omitted: [0, 0],
-        units,
-        ..
-    } = difference(services(0)?, services(1)?)?
-    else {
-        anyhow::bail!("need complete failed service lists to compare declarations");
-    };
-    let declaration = |name: &str| format!("{name}: {}", preview::service_change(&exports, name));
-    let failed = units
-        .into_iter()
-        .filter(|(_, presence)| matches!(presence, Presence::New(_)))
-        .map(|(name, _)| declaration(name))
-        .collect();
-    let mut critical = Vec::new();
-    let selected = groups.map(|g| g.observed(tasks, Capability::CriticalServices));
-    if let [Some((old, left)), Some((new, right))] = selected {
+    }
+    let declaration = |name: &str| format!("{name}: {}", preview::service_change(exports, name));
+    // Only the observations used by this comparison must match the two
+    // roots. An unrelated unpaired read stays visible as missing evidence.
+    let pair = |cap| -> Result<Option<[&Facts; 2]>> {
+        let [Some((old, a)), Some((new, b))] = groups.map(|g| g.observed(tasks, cap)) else {
+            return Ok(None);
+        };
         ensure!(
             old == exports[0].system && new == exports[1].system,
-            "declarations must match both critical service observations"
+            "declarations must match both observed running paths for {}",
+            cap.name()
         );
-        if let Difference::Critical(units) = difference(left, right)? {
-            for (name, states) in units {
-                // A selection change or missing observation cannot establish
-                // that the service itself changed state.
-                if let [Some(a), Some(b)] = states
-                    && a != b
-                    && ![a, b].contains(&CriticalState::Unknown)
-                {
-                    critical.push(declaration(name));
-                }
+        Ok(Some([a, b]))
+    };
+    let failed = if let Some([a, b]) = pair(Capability::FailedServices)?
+        && let Difference::Services {
+            omitted: [0, 0],
+            units,
+            ..
+        } = difference(a, b)?
+    {
+        Some(
+            units
+                .into_iter()
+                .filter(|(_, presence)| matches!(presence, Presence::New(_)))
+                .map(|(name, _)| declaration(name))
+                .collect(),
+        )
+    } else {
+        ensure!(
+            !require_failures,
+            "need complete failed service lists to compare declarations"
+        );
+        None
+    };
+    let mut critical = Vec::new();
+    if let Some([left, right]) = pair(Capability::CriticalServices)?
+        && let Difference::Critical(units) = difference(left, right)?
+    {
+        for (name, states) in units {
+            // A selection change cannot establish a change of state.
+            if let [Some(a), Some(b)] = states
+                && a != b
+                && ![a, b].contains(&CriticalState::Unknown)
+            {
+                critical.push(declaration(name));
             }
         }
     }

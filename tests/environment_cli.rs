@@ -7,6 +7,155 @@ use serde_json::{Value, json};
 use std::fs;
 use terminal::{local_socket, terminal};
 
+const OUTPUT: &str = "/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-jq-1.0-bin";
+const NAME: &str = "pikanix.project.jq.json";
+
+// Keep the fixture independent of the host's system, package set and executor.
+fn declaration(s: &State) {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    fs::set_permissions(&s.0, fs::Permissions::from_mode(0o700)).unwrap();
+    let m = fs::metadata(&s.0).unwrap();
+    s.ok(CREATE);
+    let mut snapshot: Value =
+        serde_json::from_str(include_str!("fixtures/tasks-v5-diagnostic.json")).unwrap();
+    snapshot["version"] = 8.into();
+    snapshot["checks"] = json!([]);
+    snapshot["policy"]["owner"] = m.uid().into();
+    let trial = &mut snapshot["tasks"][0];
+    trial["owner"] = m.uid().into();
+    trial["scope"] = "nix:try-jq".into();
+    trial["authority"]["approval"] = Value::Null;
+    let action = &mut trial["progress"]["actions"][0];
+    let baseline = format!("{} | trial={OUTPUT}", action["baseline"].as_str().unwrap());
+    let reference = format!("pikanix:report:v1:1/inspect | {baseline}");
+    action["capability"] = "nix.try-jq".into();
+    action["baseline"] = baseline.into();
+    action["execution"]["resource"] = "nix:try-jq".into();
+    action["execution"]["facts"] = json!({"v1":{"trial":{"output":OUTPUT,"sample":"pika"}}});
+    action["attempts"][0]["verification"]["evidence"] = reference.clone().into();
+    trial["progress"]["artifacts"][0]["reference"] = reference.into();
+    let mut task = trial.clone();
+    let path = fs::canonicalize(&s.0).unwrap();
+    let baseline = format!(
+        "absent: {NAME} in {} ({}:{}) | trial=1/inspect@0 | {OUTPUT}",
+        path.display(),
+        m.dev(),
+        m.ino()
+    );
+    task["id"] = 2.into();
+    task["declaration_trial"] = 1.into();
+    task["scope"] = "declaration:project:jq".into();
+    task["status"] = "InProgress".into();
+    task["progress"]["artifacts"] = json!([]);
+    task["progress"]["actions"] = json!([{
+        "id":"declare","capability":"owner.declare","capability_version":"1","baseline":baseline,
+        "attempts":[{"number":1,"receipt":null,"verification":null}]
+    }]);
+    snapshot["tasks"].as_array_mut().unwrap().push(task);
+    snapshot["declarations"] = json!([{
+        "task":2,"trial":1,"action":"inspect","handoff":0,"scope":"project","tool":"jq",
+        "output":OUTPUT,"directory":path,"device":m.dev(),"inode":m.ino()
+    }]);
+    fs::write(s.file(), serde_json::to_vec(&snapshot).unwrap()).unwrap();
+    let file = json!({"output":OUTPUT,"schema":1,"scope":"project","tool":"jq"});
+    fs::write(s.0.join(NAME), format!("{file}\n")).unwrap();
+    fs::set_permissions(s.0.join(NAME), fs::Permissions::from_mode(0o600)).unwrap();
+}
+
+#[test]
+fn verification_reports_the_file_the_missing_receipt_and_the_executable_separately() {
+    let s = State::new();
+    declaration(&s);
+    let before = fs::read(s.file()).unwrap();
+    let output = s
+        .cli(&["env", "verify", "2"])
+        .current_dir(&s.0)
+        .env("PATH", &s.0)
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let report = String::from_utf8(output.stdout).unwrap();
+    for detail in [
+        "Scope: project",
+        "Trial task: 1",
+        "Original write receipt: unknown",
+        "File matches:",
+        "First executable: unavailable",
+        "Configuration source and installation history: unverified",
+        OUTPUT,
+    ] {
+        assert!(
+            report.contains(detail),
+            "{detail}: {report} {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    let history = s.ok(&["env", "show", "1"]);
+    assert!(
+        history.contains("Recorded trial") && history.contains("pikanix env try jq"),
+        "{history}"
+    );
+    let no_path = s
+        .cli(&["env", "verify", "2"])
+        .current_dir(&s.0)
+        .env_remove("PATH")
+        .output()
+        .unwrap();
+    assert!(!no_path.status.success());
+    let report = String::from_utf8(no_path.stdout).unwrap();
+    assert!(
+        report.contains("First executable: unverified (missing PATH)"),
+        "{report}"
+    );
+    assert_eq!(before, fs::read(s.file()).unwrap());
+}
+
+#[test]
+fn drift_does_not_hide_the_path_or_print_untrusted_text() {
+    use std::os::unix::{ffi::OsStrExt, fs::PermissionsExt};
+    let s = State::new();
+    declaration(&s);
+    let bin =
+        s.0.join(std::ffi::OsStr::from_bytes(b"shadow\n\x1b[31m\xff"));
+    fs::create_dir(&bin).unwrap();
+    fs::write(bin.join("jq"), "#!/bin/sh\necho ran > marker\n").unwrap();
+    fs::set_permissions(bin.join("jq"), fs::Permissions::from_mode(0o700)).unwrap();
+    let before = fs::read(s.file()).unwrap();
+    let file = s.0.join(NAME);
+    for status in ["changed", "missing", "unverified"] {
+        match status {
+            "changed" => fs::write(&file, "private edit").unwrap(),
+            "missing" => fs::remove_file(&file).unwrap(),
+            _ => std::os::unix::fs::symlink(bin.join("jq"), &file).unwrap(),
+        }
+        let output = s
+            .cli(&["env", "verify", "2"])
+            .current_dir(&s.0)
+            .env("PATH", &bin)
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert!(
+            text.contains(&format!("Declaration file: {status}")),
+            "{text}"
+        );
+        assert!(text.contains("Original write receipt: unknown"), "{text}");
+        assert!(
+            text.lines()
+                .any(|line| line.starts_with("First executable: ")
+                    && line.contains("shadow")
+                    && line.contains("/jq")),
+            "{text}"
+        );
+        assert!(
+            !text.contains("private edit") && !text.contains('\x1b') && !text.contains("shadow\n")
+        );
+        assert!(!s.0.join("marker").exists());
+        assert_eq!(before, fs::read(s.file()).unwrap());
+    }
+}
+
 fn data(s: &State) -> Value {
     serde_json::from_slice(&fs::read(s.file()).unwrap()).unwrap()
 }

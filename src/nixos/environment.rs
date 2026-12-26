@@ -8,43 +8,51 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Executable {
+    Matches(PathBuf),
+    Different(PathBuf),
+    Unverified(PathBuf),
+    Unavailable,
+}
+
 fn verify_first(
     dirs: impl IntoIterator<Item = PathBuf>,
     binary: &str,
     expected: &Path,
-) -> Result<()> {
-    let target = fs::canonicalize(expected).context("trial output unavailable")?;
+) -> Executable {
     for dir in dirs {
         let path = dir.join(binary);
         if !path.is_file() || accessat(CWD, &path, Access::EXEC_OK, AtFlags::EACCESS).is_err() {
             continue;
         }
-        ensure!(
-            fs::canonicalize(&path)? == target,
-            "another {binary} takes precedence"
-        );
-        return Ok(());
+        // Preserve the observed path even if GC removed the original output.
+        // The first executable decides, including when comparison fails.
+        return match (fs::canonicalize(&path), fs::canonicalize(expected)) {
+            (Ok(found), Ok(target)) if found == target => Executable::Matches(path),
+            (Ok(_), Ok(_)) => Executable::Different(path),
+            _ => Executable::Unverified(path),
+        };
     }
-    anyhow::bail!("{binary} unavailable")
+    Executable::Unavailable
 }
 
-pub(crate) fn verify(d: &Declaration) -> Result<&'static str> {
+pub(crate) fn verify(d: &Declaration) -> Result<Executable> {
     let binary = d.source.tool.binary();
     let expected = Path::new(&d.source.output).join("bin").join(binary);
     match d.scope {
         Scope::Project | Scope::User => {
             let paths = env::var_os("PATH").context("missing PATH")?;
-            verify_first(env::split_paths(&paths), binary, &expected)?;
-            Ok("this process's PATH")
+            Ok(verify_first(env::split_paths(&paths), binary, &expected))
         }
         Scope::System => {
             let running = super::current_system()?;
-            verify_first([Path::new(&running).join("sw/bin")], binary, &expected)?;
+            let first = verify_first([Path::new(&running).join("sw/bin")], binary, &expected);
             ensure!(
                 super::current_system()? == running,
                 "running system changed"
             );
-            Ok("the running system's sw/bin")
+            Ok(first)
         }
     }
 }
@@ -79,13 +87,15 @@ mod tests {
         fs::set_permissions(&original, fs::Permissions::from_mode(0o755)).unwrap();
         symlink(&original, &linked).unwrap();
         let check = || verify_first([root.clone(), bin.clone()], "jq", &original);
-        check().unwrap();
+        assert_eq!(check(), Executable::Matches(linked.clone()));
         fs::copy(&original, &shadow).unwrap();
-        assert!(check().is_err());
+        assert_eq!(check(), Executable::Different(shadow.clone()));
         fs::set_permissions(&shadow, fs::Permissions::from_mode(0o644)).unwrap();
-        check().unwrap();
+        assert_eq!(check(), Executable::Matches(linked));
         fs::remove_file(&original).unwrap();
-        assert!(check().is_err());
+        assert_eq!(check(), Executable::Unavailable);
+        fs::set_permissions(&shadow, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(check(), Executable::Unverified(shadow));
         assert!(!marker.exists());
         fs::remove_dir_all(root).unwrap();
     }

@@ -110,6 +110,7 @@ pikanix plan check
 
 - **构建前** · 用 `pikanix plan preview --config base-config.json new-config.json` 查看软件包、系统服务和启动设置的变化。用 flake 的 `lib.preview` [导出配置声明](./docs/diagnostics.md#在构建前查看配置声明)。
 - **变更前** · 用 `pikanix plan preview current.json candidate.json` 比较[两份 Nix 闭包清单](./docs/diagnostics.md#变更前预览和变更后对比)，查看新增和移除的 Store 路径。
+- **本机已构建** · 若两份系统产物都[发布了声明](./docs/diagnostics.md#从本机系统产物读取声明)，可直接用 `pikanix plan preview --from-store OLD_SYSTEM NEW_SYSTEM` 比较。变更后用 `pikanix plan diff 1 2 --from-store` 按检查组核对提交号、锁文件摘要和相关服务变化。
 - **变更后** · 重新运行 `pikanix plan check`，用 `pikanix plan diff --last` 对比最近两组检查。加 `--candidate candidate.json` 可核对实际启动和运行的系统是否与候选一致。
 
 需要跨重启接续时，先用 `pikanix plan track candidate.json` 保存基线，重启后运行 `pikanix plan verify`。试用期间可用 `plan verify --live`，恢复后用 `plan verify --recovery`。[跟踪指南](./docs/tracked-checks.md)说明了怎样区分运行系统、实际启动和服务状态。
@@ -123,7 +124,7 @@ pikanix plan check
 
 [配置试用权限](./docs/environments.md)后，在终端运行 `pikanix env try jq` 或 `pikanix env try ripgrep`。系统会在离线沙箱中运行内置示例，并给出使用同一版本进入普通 Shell 的命令。
 
-需要保留时，在声明目录中运行 `pikanix env keep 1 --scope project`，把 `1` 换成试用任务号。范围需明确选择项目 `project`、个人 `user` 或全机 `system`。加 `--apply` 并确认后，只会保存**一份新声明**。可信 Nix 配置可用 `lib.environment` 读取，安装与激活另行决定。应用后用新声明任务号运行 `pikanix env verify 2` 核对实际可用的程序。
+需要保留时，在声明目录中运行 `pikanix env keep 1 --scope project`，把 `1` 换成试用任务号。范围需明确选择项目 `project`、个人 `user` 或全机 `system`。加 `--apply` 并确认后，只会保存**一份新声明**。可信 Nix 配置可用 `lib.environment` 读取，安装与激活另行决定。应用后用新声明任务号运行 `pikanix env verify 2` 分别核对写入回执、声明文件和实际可用的程序。
 
 ### 可用操作
 

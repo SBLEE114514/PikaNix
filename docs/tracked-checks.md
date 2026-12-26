@@ -13,7 +13,7 @@ exports=$(mktemp -d) &&
   pikanix plan preview "$exports/current.json" "$exports/candidate.json"
 ```
 
-核对预览后，在交互终端运行 `pikanix plan track "$exports/candidate.json"`。也可以用 `pikanix plan track --config "$exports/new-config.json"` 跟踪[声明预览](./diagnostics.md#在构建前查看配置声明)的系统路径。两种办法选一种即可。
+核对预览后，在交互终端运行 `pikanix plan track "$exports/candidate.json"`。已有[声明预览](./diagnostics.md#在构建前查看配置声明)时也可以用 `pikanix plan track --config "$exports/new-config.json"`。若候选系统在构建时[发布了声明](./diagnostics.md#从本机系统产物读取声明)，可省略导出步骤，直接用 `pikanix plan track --from-store "$(readlink -e ./result)"`。三种方式选一种即可。
 
 如果还需要确定服务有没有悄悄停掉，先在原系统和候选系统[配置关键服务](./diagnostics.md#检查指定的关键服务)，再用 `pikanix plan track --critical "$exports/candidate.json"` 建立基线。`--critical` 也可与 `--config` 一起用。后续核验和复查沿用建组时选择的检查项，按当时运行系统的名单读取。已有两项检查的组不会自动扩展。
 
@@ -45,7 +45,11 @@ exports=$(mktemp -d) &&
 
 可离线运行 `pikanix plan diff 1 2` 展开指定两组的证据，再用输出中的 `action show` 查看详情。核验不读取或重放管理员操作，也不能补发丢失的回执。
 
-### 定位新增失败服务
+### 定位服务变化
+
+两侧本机产物都保留了声明时，可以运行 `pikanix plan diff 1 2 --from-store`。程序只按两个检查组各自**已核验的运行系统路径**打开清单，显示配置提交号和锁文件摘要是否一致。即使两组都只做了系统代际检查，也能对比这两项。不完整的失败列表无法确认新增失败，另行核验的关键服务仍可独立对比。路径矛盾时停止关联。
+
+普通的 `plan diff` 和 `plan verify` 不会自动读取 Store 清单。若系统已被回收，可继续查看保存的观测。原来的任务、授权、存储版本和激活日志保持不变。
 
 保留了变更前后的两份声明导出时，可按实际组号和文件路径运行下面的离线对比。
 

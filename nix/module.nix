@@ -6,6 +6,26 @@
 }:
 let
   cfg = config.services.pikanix;
+  # Omit the top-level path. Embedding it here would refer back to this
+  # same system. The reader takes it from the directory it opened.
+  snapshot =
+    let
+      projection = (import ./preview.nix { inherit lib; }) config;
+      revision = config.system.configurationRevision;
+      json = builtins.toJSON {
+        schema = 1;
+        inherit (projection) packages services boot;
+        configurationRevision =
+          if revision != null && builtins.match "([0-9a-f]{40}|[0-9a-f]{64})" revision != null then
+            revision
+          else
+            null;
+        inherit (cfg.declarations) lockSha256;
+      };
+    in
+    assert !builtins.hasContext json;
+    assert builtins.stringLength json <= 32 * 1024 * 1024;
+    pkgs.writeText "pikanix-declarations.json" json;
   uidList =
     description:
     lib.mkOption {
@@ -109,6 +129,21 @@ in
 {
   options.services.pikanix = {
     enable = lib.mkEnableOption "PikaNix and its per-user capability executor";
+    declarations = {
+      enable = lib.mkEnableOption ''
+        publishing a read-only package, service and boot declaration in
+        the system output. Full Git IDs from system.configurationRevision
+        are public in this file. No checkout or service contents are copied
+      '';
+      lockSha256 = lib.mkOption {
+        type = lib.types.nullOr (lib.types.strMatching "[0-9a-f]{64}");
+        default = null;
+        description = ''
+          Optional public SHA-256 in lowercase hex of the host flake.lock.
+          Describes the declared lock file, not effective input overrides.
+        '';
+      };
+    };
     package = lib.mkOption {
       type = lib.types.package;
       default = pkgs.callPackage ./package.nix { };
@@ -156,6 +191,10 @@ in
 
   config = lib.mkIf cfg.enable {
     assertions = [
+      {
+        assertion = cfg.declarations.lockSha256 == null || cfg.declarations.enable;
+        message = "services.pikanix.declarations.lockSha256 requires services.pikanix.declarations.enable.";
+      }
       {
         assertion =
           !(building || activating)
@@ -245,6 +284,11 @@ in
       }
     ];
     environment.systemPackages = [ cfg.package ];
+    system.systemBuilderCommands = lib.mkIf cfg.declarations.enable ''
+      test ! -e "$out/pikanix-declarations.json"
+      test ! -L "$out/pikanix-declarations.json"
+      install -m 0444 ${snapshot} "$out/pikanix-declarations.json"
+    '';
     environment.etc."pikanix/policy.json".source = policy;
     environment.etc."pikanix/activation.json" = lib.mkIf activating {
       source = pkgs.writeText "pikanix-activation.json" activationPolicy;

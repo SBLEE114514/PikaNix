@@ -1,7 +1,7 @@
 use super::{field, number, plan::check, positive, string};
 use crate::{
     application::{
-        environment::{Scope, VerifiedTrial, tool},
+        environment::{Declaration, Scope, VerifiedTrial, tool},
         plan,
         task::Repository,
     },
@@ -9,8 +9,14 @@ use crate::{
         capability::{Capability, Tool},
         task::{Status, Task, TaskContext},
     },
-    nixos::NixOS,
-    storage::json::{Store, environment::contents},
+    nixos::{
+        NixOS,
+        environment::{self, Executable},
+    },
+    storage::json::{
+        Store,
+        environment::{FileState, contents},
+    },
 };
 use anyhow::{Context, Result, ensure};
 use clap::{Arg, ArgAction, ArgMatches, Command};
@@ -38,7 +44,7 @@ pub(super) fn command() -> Command {
             .arg(Arg::new("apply").long("apply").action(ArgAction::SetTrue)
                 .help("Ask to create the reviewed file and save a new owner task")))
         .subcommand(Command::new("verify")
-            .about("Compare the declared tool with the current PATH or system without running it")
+            .about("Check the write receipt, declaration and current executable without running it")
             .arg(positive("task").help("Declaration task")))
         .subcommand(Command::new("reconcile")
             .about("Compare the declaration in this directory to the recorded intent without writing")
@@ -78,13 +84,22 @@ fn show(out: &mut impl Write, t: &Task) -> Result<()> {
         super::report::summary(&action.intent.baseline, facts),
         trial.action
     )?;
+    writeln!(
+        out,
+        "Recorded trial. Current availability has not been checked."
+    )?;
     if matches!(t.status(), Status::ReadyForAcceptance | Status::Completed)
         && t.context.agent.is_none()
         && trial.handoff == t.handoff
     {
         writeln!(
             out,
-            "Use temporarily in your own shell (ordinary local access to files and network):\nnix shell --offline '{}'",
+            "If the system or package changed, review a new trial: pikanix env try {}",
+            trial.tool.name()
+        )?;
+        writeln!(
+            out,
+            "If still available, use temporarily in your own shell (ordinary local access to files and network):\nnix shell --offline '{}'",
             trial.output
         )?;
         writeln!(
@@ -156,7 +171,7 @@ fn keep(out: &mut impl Write, store: &Store, args: &ArgMatches) -> Result<()> {
         "Scope: {} ({})\nNew file: {}/{}\n+ {}",
         scope.name(),
         scope.consumer(),
-        d.directory,
+        d.directory.escape_debug(),
         d.name(),
         contents(d).trim_end()
     )?;
@@ -187,6 +202,127 @@ fn keep(out: &mut impl Write, store: &Store, args: &ArgMatches) -> Result<()> {
     Ok(())
 }
 
+fn report_executable(out: &mut impl Write, d: &Declaration) -> Result<bool> {
+    let binary = d.source.tool.binary();
+    let (where_found, hint) = match d.scope {
+        Scope::Project => (
+            "this process's PATH",
+            "Re-enter the reviewed project environment and check PATH order.",
+        ),
+        Scope::User => (
+            "this process's PATH",
+            "Check PATH order in a new login session after applying the user configuration.",
+        ),
+        Scope::System => (
+            "the running system's sw/bin",
+            "Review the running system and its system package list.",
+        ),
+    };
+    writeln!(
+        out,
+        "Expected executable: {}/bin/{binary}\nSearch: {where_found}",
+        d.source.output
+    )?;
+    // PATH entries may contain control characters or arbitrary Unix bytes.
+    // Debug formatting quotes and escapes the one path being reported.
+    let matched = match environment::verify(d) {
+        Ok(Executable::Matches(path)) => {
+            writeln!(
+                out,
+                "First executable: {path:?}\nMatches {binary} in {where_found}: {}",
+                d.source.output
+            )?;
+            true
+        }
+        Ok(Executable::Different(path)) => {
+            writeln!(
+                out,
+                "First executable: {path:?}\nAnother {binary} takes precedence. {hint}"
+            )?;
+            false
+        }
+        Ok(Executable::Unverified(path)) => {
+            writeln!(
+                out,
+                "First executable: {path:?}\nComparison unverified. Check whether the trial output is still available."
+            )?;
+            false
+        }
+        Ok(Executable::Unavailable) => {
+            writeln!(out, "First executable: unavailable. {hint}")?;
+            false
+        }
+        Err(error) => {
+            writeln!(
+                out,
+                "First executable: unverified ({}). {hint}",
+                error.to_string().escape_debug()
+            )?;
+            false
+        }
+    };
+    writeln!(
+        out,
+        "Configuration source and installation history: unverified"
+    )?;
+    Ok(matched)
+}
+
+fn inspect(out: &mut impl Write, store: &Store, id: u64, verify: bool) -> Result<()> {
+    let check = store.reconcile_declaration(&File::open(".")?, id)?;
+    let d = &check.declaration;
+    writeln!(
+        out,
+        "Declaration task: {id}\nTrial task: {}\nScope: {}\nDirectory: {}",
+        d.source.task,
+        d.scope.name(),
+        check.directory.escape_debug()
+    )?;
+    if check.directory != d.directory {
+        writeln!(
+            out,
+            "Directory moved: {} -> {}",
+            d.directory.escape_debug(),
+            check.directory.escape_debug()
+        )?;
+    }
+    if check.recorded {
+        writeln!(out, "Original write receipt: recorded")?;
+    } else {
+        writeln!(
+            out,
+            "Original write receipt: unknown. Do not replay the write."
+        )?;
+    }
+    match check.file {
+        FileState::Matches => writeln!(out, "File matches: {}", d.name())?,
+        FileState::Missing => writeln!(out, "Declaration file: missing ({})", d.name())?,
+        FileState::Changed => writeln!(out, "Declaration file: changed ({})", d.name())?,
+        FileState::Unverified => writeln!(
+            out,
+            "Declaration file: unverified ({}). Check ownership, links and permissions.",
+            d.name()
+        )?,
+    }
+    let available = if verify {
+        report_executable(out, d)?
+    } else {
+        writeln!(
+            out,
+            "Output: {}\nInstallation and activation: unverified",
+            d.source.output
+        )?;
+        true
+    };
+    ensure!(check.recorded, "original write receipt unknown, no replay");
+    ensure!(
+        check.file == FileState::Matches,
+        "inspect the declaration before continuing"
+    );
+    ensure!(available, "executable match unverified");
+    Ok(())
+}
+
 pub(super) fn run(args: &ArgMatches) -> Result<()> {
     let (name, args) = args
         .subcommand()
@@ -198,39 +334,7 @@ pub(super) fn run(args: &ArgMatches) -> Result<()> {
         "resume" => run_trial(&mut out, &store, Some(number(args, "trial")), args),
         "show" => show(&mut out, &find(&store, number(args, "trial"))?),
         "keep" => keep(&mut out, &store, args),
-        "verify" | "reconcile" => {
-            let check = store.reconcile_declaration(&File::open(".")?, number(args, "task"))?;
-            let d = check.declaration;
-            if check.directory != d.directory {
-                writeln!(
-                    out,
-                    "Directory moved: {} -> {}",
-                    d.directory, check.directory
-                )?;
-            }
-            if name == "verify" {
-                let where_found = crate::nixos::environment::verify(&d)?;
-                writeln!(
-                    out,
-                    "Matches {} in {where_found}: {}\nConfiguration source and installation history: unverified",
-                    d.source.tool.binary(),
-                    d.source.output
-                )?;
-            } else {
-                writeln!(
-                    out,
-                    "File matches: {}\nTrial task: {}\nOutput: {}\nInstallation and activation: unverified",
-                    d.name(),
-                    d.source.task,
-                    d.source.output
-                )?;
-            }
-            ensure!(check.recorded, "original write receipt unknown, no replay");
-            Ok(writeln!(
-                out,
-                "Original write and file verification recorded."
-            )?)
-        }
+        "verify" | "reconcile" => inspect(&mut out, &store, number(args, "task"), name == "verify"),
         _ => unreachable!(),
     }
 }

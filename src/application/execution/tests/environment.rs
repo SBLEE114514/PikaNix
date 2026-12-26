@@ -3,7 +3,7 @@ use super::*;
 use crate::{
     application::environment::{Scope, VerifiedTrial},
     domain::{capability::Tool, evidence::Facts},
-    storage::json::environment::{Review, contents},
+    storage::json::environment::{FileState, Review, contents},
 };
 use std::{
     fs::File,
@@ -66,6 +66,7 @@ fn three_explicit_scopes_write_independent_canonical_data_and_preserve_the_trial
         let inspection = f.store.reconcile_declaration(&dir(&f), id).unwrap();
         assert_eq!(inspection.declaration, review.declaration);
         assert!(inspection.recorded);
+        assert_eq!(inspection.file, FileState::Matches);
     }
     f.store.update(1, Change::Cancel).unwrap();
     assert!(f.store.reconcile_declaration(&dir(&f), 2).unwrap().recorded);
@@ -137,7 +138,9 @@ fn two_confirmations_have_one_effect_and_cannot_recreate_deleted_files() {
     assert_eq!(results.iter().filter(|x| x.is_ok()).count(), 1);
     assert_eq!(f.store.list().unwrap().len(), 2);
     fs::remove_file(f.root.join("config").join(a.declaration.name())).unwrap();
-    assert!(f.store.reconcile_declaration(&dir(&f), 2).is_err());
+    let check = f.store.reconcile_declaration(&dir(&f), 2).unwrap();
+    assert!(check.recorded);
+    assert_eq!(check.file, FileState::Missing);
     assert!(review(&f, Scope::Project).is_err());
     assert!(f.store.keep(&a, &TrialHost).is_err());
     assert_eq!(f.store.list().unwrap().len(), 2);

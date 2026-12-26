@@ -186,7 +186,7 @@ fn same_directory(d: &Declaration, dir: &File, owner: u32) -> Result<String> {
     ensure!(
         device == d.device && inode == d.inode,
         "expected the original directory recorded as {}",
-        d.directory
+        d.directory.escape_debug()
     );
     Ok(path)
 }
@@ -207,29 +207,41 @@ fn absent(dir: &File, name: &str) -> Result<()> {
     }
 }
 
-fn verify_file(dir: &File, d: &Declaration, owner: u32) -> Result<String> {
-    let path = same_directory(d, dir, owner)?;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FileState {
+    Matches,
+    Missing,
+    Changed,
+    Unverified,
+}
+
+fn file_state(dir: &File, d: &Declaration, owner: u32) -> Result<FileState> {
     let flags =
         OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK | OFlags::NOCTTY;
-    let file = File::from(openat(dir, d.name(), flags, Mode::empty())?);
+    let file = match openat(dir, d.name(), flags, Mode::empty()) {
+        Ok(fd) => File::from(fd),
+        Err(Errno::NOENT) => return Ok(FileState::Missing),
+        Err(e) => return Err(e.into()),
+    };
     let m = file.metadata()?;
     let expected = contents(d);
     ensure!(
-        m.uid() == owner
-            && m.is_file()
-            && m.nlink() == 1
-            && m.mode() & 0o022 == 0
-            && m.len() == expected.len() as u64,
+        m.uid() == owner && m.is_file() && m.nlink() == 1 && m.mode() & 0o022 == 0,
         "unexpected declaration file"
     );
     let mut bytes = Vec::new();
-    file.take(m.len() + 1).read_to_end(&mut bytes)?;
+    file.take(expected.len() as u64 + 1)
+        .read_to_end(&mut bytes)?;
     let installed = statat(dir, d.name(), AtFlags::SYMLINK_NOFOLLOW)?;
     ensure!(
-        bytes == expected.as_bytes() && installed.st_dev == m.dev() && installed.st_ino == m.ino(),
+        installed.st_dev == m.dev() && installed.st_ino == m.ino(),
         "declaration missing or changed"
     );
-    Ok(path)
+    if m.len() == expected.len() as u64 && bytes == expected.as_bytes() {
+        Ok(FileState::Matches)
+    } else {
+        Ok(FileState::Changed)
+    }
 }
 
 impl Review {
@@ -261,7 +273,10 @@ impl Review {
             AtFlags::SYMLINK_FOLLOW,
         )?;
         self.dir.sync_all()?;
-        verify_file(&self.dir, d, self.source.owner)?;
+        ensure!(
+            file_state(&self.dir, d, self.source.owner)? == FileState::Matches,
+            "published declaration missing or changed"
+        );
         check_directory(d, &self.dir, self.source.owner)
     }
 }
@@ -270,6 +285,7 @@ pub(crate) struct Inspection {
     pub declaration: Declaration,
     pub directory: String,
     pub recorded: bool,
+    pub file: FileState,
 }
 
 impl Store {
@@ -387,12 +403,16 @@ impl Store {
     pub(crate) fn reconcile_declaration(&self, dir: &File, id: u64) -> Result<Inspection> {
         let (task, declaration) = self.task_details(id)?;
         let d = declaration.context("expected a declaration task, inspect task list")?;
-        let directory = verify_file(dir, &d, self.owner)
+        let directory = same_directory(&d, dir, self.owner)
             .context("cannot verify declaration in this directory, no changes made")?;
+        // A later file edit does not invalidate the original receipt. Keep
+        // those facts separate and never print untrusted file contents.
+        let file = file_state(dir, &d, self.owner).unwrap_or(FileState::Unverified);
         Ok(Inspection {
             declaration: d,
             directory,
             recorded: task.actions[0].latest() == Step::Verified,
+            file,
         })
     }
 }

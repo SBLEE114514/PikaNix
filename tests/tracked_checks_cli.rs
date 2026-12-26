@@ -159,6 +159,24 @@ fn tracking_saves_only_two_manual_reads_and_never_approves_them_as_a_group() {
 }
 
 #[test]
+fn reading_store_declarations_requires_generation_evidence_and_preserves_groups() {
+    let s = State::new();
+    let _socket = local_socket(&s);
+    track(&s);
+    let other = terminal(&s, &["plan", "track", &candidate(&s)], "yes\n");
+    assert!(other.contains("Check #2 saved"), "{other}");
+    let bytes = fs::read(s.file()).unwrap();
+    let result = s
+        .cli(&["plan", "diff", "--from-store", "1", "2"])
+        .output()
+        .unwrap();
+    let error = String::from_utf8_lossy(&result.stderr);
+    assert!(!result.status.success() && result.stdout.is_empty());
+    assert!(error.contains("verified system generations"), "{error}");
+    assert_eq!(fs::read(s.file()).unwrap(), bytes);
+}
+
+#[test]
 fn config_tracking_validates_the_export_and_saves_only_the_system_path() {
     let s = State::new();
     let _socket = local_socket(&s);

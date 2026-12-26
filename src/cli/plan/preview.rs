@@ -1,5 +1,8 @@
 //! Local comparison only. No evaluation, Nix invocation or task mutation.
-use crate::nixos::{closure::Closure, config::Config};
+use crate::nixos::{
+    closure::Closure,
+    config::{Config, Installed},
+};
 use anyhow::{Context, Result};
 use std::{io::Write, path::Path};
 
@@ -52,7 +55,7 @@ pub(super) fn declarations(before: &Path, after: &Path) -> Result<[Config; 2]> {
 
 // Limit diagnosis to the requested unit. Other names, target lists and
 // Store paths are available separately through the full preview.
-pub(super) fn service_change([a, b]: &[Config; 2], name: &str) -> String {
+pub(super) fn service_change([a, b]: [&Config; 2], name: &str) -> String {
     match (a.services.get(name), b.services.get(name)) {
         (None, Some(_)) => "added".into(),
         (Some(_), None) => "removed".into(),
@@ -78,6 +81,71 @@ pub(super) fn configuration(
     after: &Path,
     all: bool,
 ) -> Result<()> {
+    let [a, b] = declarations(before, after)?;
+    writeln!(
+        out,
+        "Unverified NixOS declarations (no evaluation, build or activation)"
+    )?;
+    changes(out, &a, &b, all)
+}
+
+pub(super) fn source(out: &mut impl Write, label: &str, system: &Installed) -> Result<()> {
+    writeln!(
+        out,
+        "{label} declared configuration revision: {}\n{label} declared flake.lock SHA-256: {}",
+        system.revision.as_deref().unwrap_or("unknown"),
+        system.lock.as_deref().unwrap_or("unknown")
+    )?;
+    Ok(())
+}
+
+fn identifier_match(a: Option<&str>, b: Option<&str>) -> &'static str {
+    match (a, b) {
+        (Some(a), Some(b)) if a == b => "match",
+        (Some(_), Some(_)) => "different",
+        _ => "unknown",
+    }
+}
+
+#[test]
+fn missing_declarations_are_unknown_even_on_both_sides() {
+    let a = Some("a");
+    let b = Some("b");
+    for pair in [(a, None), (None, b), (None, None)] {
+        assert_eq!(identifier_match(pair.0, pair.1), "unknown");
+    }
+    assert_eq!(identifier_match(a, a), "match");
+    assert_eq!(identifier_match(a, b), "different");
+}
+
+pub(super) fn sources(out: &mut impl Write, [first, second]: &[Installed; 2]) -> Result<()> {
+    writeln!(
+        out,
+        "Declarations read from local NixOS outputs. Revision: {}. Lock digest: {}.",
+        identifier_match(first.revision.as_deref(), second.revision.as_deref()),
+        identifier_match(first.lock.as_deref(), second.lock.as_deref())
+    )?;
+    source(out, "Before", first)?;
+    source(out, "After", second)?;
+    writeln!(
+        out,
+        "Current checkout and effective build inputs: unverified. Publisher and bootability not checked."
+    )?;
+    Ok(())
+}
+
+pub(super) fn installed(
+    out: &mut impl Write,
+    before: &Path,
+    after: &Path,
+    all: bool,
+) -> Result<()> {
+    let outputs = [Installed::read(before)?, Installed::read(after)?];
+    sources(out, &outputs)?;
+    changes(out, &outputs[0].config, &outputs[1].config, all)
+}
+
+fn changes(out: &mut impl Write, a: &Config, b: &Config, all: bool) -> Result<()> {
     let targets = |names: &std::collections::BTreeSet<String>| {
         if names.is_empty() {
             "none".to_owned()
@@ -89,11 +157,6 @@ pub(super) fn configuration(
                 .join(", ")
         }
     };
-    let [a, b] = declarations(before, after)?;
-    writeln!(
-        out,
-        "Unverified NixOS declarations (no evaluation, build or activation)"
-    )?;
     writeln!(out, "Baseline:  {}\nCandidate: {}", a.system, b.system)?;
     for (name, left, right) in [
         ("Loader", a.boot.loader.as_str(), b.boot.loader.as_str()),
@@ -113,7 +176,7 @@ pub(super) fn configuration(
         "Next boot: unknown. Service declarations do not predict runtime state."
     )?;
     let limit = if all { usize::MAX } else { 5 };
-    for (label, side, other) in [("Added", &b, &a), ("Removed", &a, &b)] {
+    for (label, side, other) in [("Added", b, a), ("Removed", a, b)] {
         let packages = side
             .packages
             .difference(&other.packages)

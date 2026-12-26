@@ -52,6 +52,8 @@ nix path-info --recursive --json NEW_SYSTEM > candidate.json
 pikanix plan track candidate.json
 ```
 
+如果主机启用了[构建时发布声明](./diagnostics.md#从本机系统产物读取声明)，普通用户也可以用 `pikanix plan preview --from-store OLD_SYSTEM NEW_SYSTEM` 对比两个实际产物，再用 `pikanix plan track --from-store NEW_SYSTEM` 代替上述导出和跟踪步骤。将两个参数替换为完整的 NixOS Store 路径。清单不会改变管理员入口的候选选择或授权。
+
 ## 审批一次切换
 
 管理员选择一个主机任务编号和新的逻辑操作名。以下以任务 17 为例。

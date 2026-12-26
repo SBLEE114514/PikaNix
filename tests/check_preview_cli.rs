@@ -18,6 +18,40 @@ fn closure(root: &str, package: &str) -> Value {
 }
 
 #[test]
+fn store_preview_requires_exact_system_outputs_and_never_opens_user_exports() {
+    let s = State::new();
+    let params = ["plan", "preview", "--from-store"];
+    let local = s.0.join("export.json");
+    fs::write(&local, config(OLD, ADDED, "multi-user.target").to_string()).unwrap();
+    for invalid in [
+        local.to_str().unwrap(),
+        "./result",
+        "/run/current-system",
+        &format!("{OLD}/../nixos-system-other"),
+        &format!("{OLD}.drv"),
+        ADDED,
+    ] {
+        let result = s.cli(&params).args([invalid, NEW]).output().unwrap();
+        let message = String::from_utf8_lossy(&result.stderr);
+        assert!(!result.status.success() && result.stdout.is_empty());
+        assert!(message.contains("exact NixOS system output"), "{message}");
+    }
+    s.fails(&["plan", "preview", "--from-store", "--config", OLD, NEW]);
+    s.fails(&["plan", "track", "--from-store", "--config", NEW]);
+    s.fails(&[
+        "plan",
+        "diff",
+        "--from-store",
+        "--config",
+        "a",
+        "b",
+        "--last",
+    ]);
+    s.fails(&["plan", "diff", "--from-store", "--candidate", "c", "--last"]);
+    assert!(!s.file().exists());
+}
+
+#[test]
 fn preview_needs_only_the_two_exports_and_reports_changes_by_full_path() {
     let s = State::new();
     fs::write(s.0.join("before.json"), closure(OLD, REMOVED).to_string()).unwrap();

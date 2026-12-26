@@ -299,6 +299,12 @@ pub(super) fn pins() -> Arg {
 }
 
 pub fn command() -> Command {
+    let from_store = || {
+        Arg::new("from-store").long("from-store")
+            .action(clap::ArgAction::SetTrue)
+            .conflicts_with("config")
+            .help("Read declarations published in local NixOS outputs. Use exact /nix/store system paths")
+    };
     let file = Arg::new("file")
         .required(true)
         .value_parser(clap::value_parser!(PathBuf));
@@ -316,11 +322,12 @@ pub fn command() -> Command {
         .subcommand(
             Command::new("track")
                 .about("Record a read-only baseline before a NixOS change, without activating it")
+                .arg(from_store())
                 .arg(Arg::new("config").long("config").action(clap::ArgAction::SetTrue)
                     .help("Use a flake lib.preview configuration export instead of a closure"))
                 .arg(Arg::new("critical").long("critical").action(clap::ArgAction::SetTrue)
                     .help("Also check the configured critical system services now and on verification"))
-                .arg(Arg::new("candidate").required(true).value_name("CANDIDATE.json")
+                .arg(Arg::new("candidate").required(true).value_name("CANDIDATE")
                     .value_parser(clap::value_parser!(PathBuf))),
         )
         .subcommand(
@@ -335,16 +342,19 @@ pub fn command() -> Command {
         )
         .subcommand(
             Command::new("preview")
-                .about("Compare local Nix closure or configuration exports without activation")
+                .about("Compare local Nix exports or system declarations without activation")
+                .arg(from_store())
                 .arg(Arg::new("config").long("config").action(clap::ArgAction::SetTrue).help("Compare evaluated declarations from the flake lib.preview function"))
-                .arg(Arg::new("before").required(true).value_name("BEFORE.json").value_parser(clap::value_parser!(PathBuf)))
-                .arg(Arg::new("after").required(true).value_name("AFTER.json").value_parser(clap::value_parser!(PathBuf)))
+                .arg(Arg::new("before").required(true).value_name("BEFORE").value_parser(clap::value_parser!(PathBuf)))
+                .arg(Arg::new("after").required(true).value_name("AFTER").value_parser(clap::value_parser!(PathBuf)))
                 .arg(Arg::new("all").long("all").action(clap::ArgAction::SetTrue)
                     .help("Show all changed paths instead of the five largest on each side")),
         )
         .subcommand(
             Command::new("diff")
                 .about("Compare two saved check groups in the given order without running checks")
+                .arg(from_store().conflicts_with("candidate")
+                    .help("Also read declarations in both observed NixOS outputs from the local Store"))
                 .arg(super::positive("before").value_name("BEFORE").required(false).required_unless_present("last"))
                 .arg(super::positive("after").value_name("AFTER").required(false).required_unless_present("last"))
                 .arg(Arg::new("last").long("last").action(clap::ArgAction::SetTrue)
@@ -414,6 +424,7 @@ pub fn run(args: &ArgMatches) -> Result<()> {
             &mut out,
             m.get_one::<PathBuf>("candidate").unwrap(),
             m.get_flag("config"),
+            m.get_flag("from-store"),
             m.get_flag("critical"),
         );
     }
@@ -421,7 +432,9 @@ pub fn run(args: &ArgMatches) -> Result<()> {
         return verify::resume(&mut out, m);
     }
     if op == "preview" {
-        let render = if m.get_flag("config") {
+        let render = if m.get_flag("from-store") {
+            preview::installed
+        } else if m.get_flag("config") {
             preview::configuration
         } else {
             preview::run
@@ -440,12 +453,16 @@ pub fn run(args: &ArgMatches) -> Result<()> {
                 .copied()
                 .zip(m.get_one::<u64>("after").copied()),
             m.get_one::<PathBuf>("candidate").map(PathBuf::as_path),
-            m.get_many::<PathBuf>("config").map(|mut files| {
-                (
-                    files.next().unwrap().as_path(),
-                    files.next().unwrap().as_path(),
-                )
-            }),
+            if m.get_flag("from-store") {
+                Some(diff::Declarations::Store)
+            } else {
+                m.get_many::<PathBuf>("config").map(|mut files| {
+                    diff::Declarations::Exports(
+                        files.next().unwrap().as_path(),
+                        files.next().unwrap().as_path(),
+                    )
+                })
+            },
         );
     }
     if op == "resume" {

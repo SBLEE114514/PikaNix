@@ -73,6 +73,8 @@
         machine.succeed(as_alice(
             f"nix --extra-experimental-features nix-command path-info --recursive --json {output} > candidate.json"
         ))
+        machine.fail("test -e /run/current-system/pikanix-declarations.json")
+        machine.fail(as_alice(f"pikanix plan preview --from-store {baseline} {output}"))
         tracked = checks("track candidate.json")
         assert "Check #1 saved" in tracked and tracked.count("Result: ") == 2, tracked
         assert machine.succeed("readlink /run/current-system").strip() == baseline

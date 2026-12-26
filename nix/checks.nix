@@ -146,6 +146,14 @@ in
     assert !(off.environment.etc ? "pikanix/policy.json");
     assert !(off.systemd.user.services ? pikanix-executor);
     assert !(empty.systemd.user.services ? pikanix-executor);
+    assert !empty.services.pikanix.declarations.enable;
+    assert empty.services.pikanix.declarations.lockSha256 == null;
+    assert rejects (
+      evaluate {
+        enable = true;
+        declarations.lockSha256 = builtins.hashString "sha256" "unpublished";
+      } { }
+    );
     assert active.systemd.user.services.pikanix-executor.unitConfig.ConditionUser == [ "|1000" ];
     assert active.systemd.user.services.pikanix-executor.serviceConfig.NoNewPrivileges;
     assert active.nix.settings.trusted-users == off.nix.settings.trusted-users;

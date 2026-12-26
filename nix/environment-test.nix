@@ -60,6 +60,14 @@
             "readlink -e /run/current-system && (readlink /nix/var/nix/profiles/system || true)"
         )
 
+    def verify(task: int, path: str, expected: int) -> str:
+        command = f'cli=$(command -v pikanix); PATH={path} "$cli" env verify {task}'
+        status, report = machine.execute(user(command))
+        assert status == expected, report
+        assert "Original write receipt: recorded" in report, report
+        assert "Configuration source and installation history: unverified" in report, report
+        return report
+
     baseline = system_targets()
     jq = "${pkgs.lib.getBin pkgs.jq}"
     ripgrep = "${pkgs.lib.getBin pkgs.ripgrep}"
@@ -79,7 +87,8 @@
         approve("try jq", "bob", reject=True)
         approve("try ripgrep", "bob", reject=True)
         approve("try jq")
-        assert "Sample result: pika" in machine.succeed(user("pikanix env show 1"))
+        history = machine.succeed(user("pikanix env show 1"))
+        assert "Sample result: pika" in history and "Recorded trial" in history, history
         approve("resume 1")
         trial = machine.succeed(user("pikanix task show 1"))
         assert "Verified" in trial, trial
@@ -101,9 +110,15 @@
         stamp = user(f"stat -c '%d:%i:%s:%y:%z' {project}")
         before = machine.succeed(stamp)
         machine.succeed(user("pikanix env reconcile 2"))
-        machine.succeed(user(f"PATH={jq}/bin:$PATH pikanix env verify 2"))
+        saved = machine.succeed(f"sha256sum {state}")
+        report = verify(2, f"{jq}/bin:$PATH", 0)
+        assert "Scope: project" in report and f'First executable: "{jq}/bin/jq"' in report, report
+        report = verify(2, "$PWD/empty", 1)
+        assert "File matches:" in report and "First executable: unavailable" in report, report
         machine.succeed(user("mkdir other && ln -s /bin/sh other/jq"))
-        machine.fail(user(f"PATH=$PWD/other:{jq}/bin:$PATH pikanix env verify 2"))
+        report = verify(2, f"$PWD/other:{jq}/bin:$PATH", 1)
+        assert "Another jq takes precedence" in report and "/other/jq" in report, report
+        assert machine.succeed(f"sha256sum {state}") == saved
         assert machine.succeed(stamp) == before
         check_file("project", "jq", jq)
         assert machine.succeed(user("pikanix task show 1")) == trial
@@ -118,11 +133,12 @@
         approve("keep 3 --scope user --apply")
         check_file("user", "ripgrep", ripgrep)
         machine.succeed(user("test ! -e pikanix.system.ripgrep.json"))
-        machine.succeed(user(f"PATH={ripgrep}/bin:$PATH pikanix env verify 4"))
+        assert "Scope: user" in verify(4, f"{ripgrep}/bin:$PATH", 0)
         approve("keep 3 --scope system --apply")
         check_file("system", "ripgrep", ripgrep)
         machine.succeed(user("pikanix env reconcile 5"))
-        machine.fail(user(f"PATH={ripgrep}/bin:$PATH pikanix env verify 5"))
+        report = verify(5, f"{ripgrep}/bin:$PATH", 1)
+        assert "Scope: system" in report and "Search: the running system's sw/bin" in report, report
         assert system_targets() == baseline
 
     with subtest("a directory rename permits read-only review but a copy cannot substitute"):
@@ -139,6 +155,9 @@
         approve(apply, reject=True)
         assert machine.succeed(stamp) == before
         machine.succeed(user(f"printf 'local edit\\n' > {project}"))
+        report = verify(2, f"{jq}/bin:$PATH", 1)
+        assert "Declaration file: changed" in report and "Matches jq" in report, report
+        assert "local edit" not in report, report
         approve(apply, reject=True)
         machine.succeed(user(f"printf 'local edit\\n' | cmp - {project}"))
         check_file("user", "ripgrep", ripgrep)

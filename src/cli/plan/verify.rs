@@ -4,16 +4,34 @@ use super::{check, diff, history, preview};
 use crate::{
     application::plan::tracking::{Phase, Tracking, steps},
     domain::capability::Capability,
-    nixos::{boot_id, closure::Closure, config::Config},
+    nixos::{
+        boot_id,
+        closure::Closure,
+        config::{Config, Installed},
+    },
     storage::json::{PlanningSnapshot, Store},
 };
 use anyhow::{Context, Result, ensure};
 use clap::ArgMatches;
 use std::{io::Write, path::Path};
 
-pub(super) fn track(out: &mut impl Write, path: &Path, config: bool, critical: bool) -> Result<()> {
+pub(super) fn track(
+    out: &mut impl Write,
+    path: &Path,
+    config: bool,
+    from_store: bool,
+    critical: bool,
+) -> Result<()> {
     check::require_terminal()?;
-    let root = if config {
+    let root = if from_store {
+        let installed = Installed::read(path)?;
+        writeln!(
+            out,
+            "Candidate declarations read from the local Store. Publisher and bootability not checked. Only the path is retained."
+        )?;
+        preview::source(out, "Candidate", &installed)?;
+        installed.config.system
+    } else if config {
         Config::read(path)?.system
     } else {
         Closure::read(path)?.root
