@@ -1,6 +1,6 @@
 [package]
 name = "pikanix"
-version = "0.1.0-dev.18"
+version = "0.1.0-dev.19"
 description = "Local task tracking and policy-controlled NixOS capabilities for PikaNix"
 repository = "https://github.com/SBLEE114514/PikaNix"
 edition = "2024"

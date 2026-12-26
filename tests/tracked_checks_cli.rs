@@ -47,6 +47,46 @@ fn simulate_reboot(s: &State) -> Value {
     data
 }
 
+#[test]
+fn status_points_to_the_saved_baseline_after_a_boot_change() {
+    let s = State::new();
+    let _socket = local_socket(&s);
+    track(&s);
+    let before = simulate_reboot(&s);
+    let text = s.ok(&["status"]);
+    assert!(
+        text.contains("pikanix plan verify 1") && !text.contains("plan resume"),
+        "{text}"
+    );
+    assert_eq!(state(&s), before);
+    assert!(
+        text.contains("Earlier boot") && text.contains("unknown"),
+        "{text}"
+    );
+}
+
+#[test]
+fn status_skips_unrecoverable_missing_observations_when_looking_for_pending_work() {
+    let s = State::new();
+    let _socket = local_socket(&s);
+    terminal(&s, &["plan", "check", "nix.store-space@1"], "");
+    terminal(&s, &["plan", "track", &candidate(&s)], "yes\n");
+    let mut data = state(&s);
+    data["checks"][1]["tracking"]["boot"] = PREVIOUS_BOOT.into();
+    save(&s, &data);
+    terminal(&s, &["plan", "verify", "2"], "yes\n");
+    let mut data = state(&s);
+    observe(&mut data, 2, CANDIDATE, CANDIDATE, json!([]));
+    let saved = save(&s, &data);
+    let text = s.ok(&["status"]);
+    assert_eq!(text.matches("pikanix plan verify 2").count(), 1, "{text}");
+    assert!(
+        text.contains("plan report --check 3") && text.contains("plan resume 1"),
+        "{text}"
+    );
+    assert_eq!(fs::read(s.file()).unwrap(), saved);
+}
+
 fn confirm_together(s: &State, left: &[&str], right: &[&str]) -> (String, String) {
     let start = Barrier::new(2);
     thread::scope(|scope| {

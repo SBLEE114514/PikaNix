@@ -163,65 +163,81 @@ pub(super) fn parse_policy(bytes: &[u8]) -> Result<Policy> {
 }
 
 impl Policy {
-    pub(super) fn rule(self, capability: Capability, system: &str) -> Result<Rule> {
+    pub(super) fn rule(&self, capability: Capability, system: &str) -> Result<Rule> {
         let mut probe = None;
         let mut unit = None;
         let mut trial = None;
         let mut critical = Vec::new();
         let users = match capability {
-            Capability::CurrentSystem => self.current_system.users,
+            Capability::CurrentSystem => &self.current_system.users,
             Capability::Generations => {
-                self.generation_readers
+                &self
+                    .generation_readers
+                    .as_ref()
                     .context("generation check disabled")?
                     .users
             }
             Capability::FailedServices => {
-                self.service_readers
+                &self
+                    .service_readers
+                    .as_ref()
                     .context("service check disabled")?
                     .users
             }
             Capability::CriticalServices => {
                 let r = self
                     .critical_services
+                    .as_ref()
                     .context("critical service check disabled")?;
-                critical = r.units;
-                r.users
+                critical = r.units.clone();
+                &r.users
             }
-            Capability::Space => self.space_readers.context("space check disabled")?.users,
+            Capability::Space => {
+                &self
+                    .space_readers
+                    .as_ref()
+                    .context("space check disabled")?
+                    .users
+            }
             Capability::Restart => {
                 let r = self
                     .restart_user_service
+                    .as_ref()
                     .context("restart disabled by policy")?;
-                unit = Some(r.unit);
-                r.users
+                unit = Some(r.unit.clone());
+                &r.users
             }
             Capability::Trial(tool) => {
                 let t = match tool {
-                    Tool::Jq => self.try_jq,
-                    Tool::Ripgrep => self.try_ripgrep,
+                    Tool::Jq => &self.try_jq,
+                    Tool::Ripgrep => &self.try_ripgrep,
                 }
+                .as_ref()
                 .context("trial disabled by policy")?;
                 trial = Some(Trial {
-                    output: t.output,
-                    sandbox: t.sandbox,
-                    closure: t.closure,
+                    output: t.output.clone(),
+                    sandbox: t.sandbox.clone(),
+                    closure: t.closure.clone(),
                 });
-                t.users
+                &t.users
             }
             Capability::BuildProbe => {
-                let b = self.build_probe.context("build disabled by policy")?;
+                let b = self
+                    .build_probe
+                    .as_ref()
+                    .context("build disabled by policy")?;
                 probe = Some(Probe {
                     system: system.to_owned(),
-                    derivation: b.derivation,
-                    output: b.output,
+                    derivation: b.derivation.clone(),
+                    output: b.output.clone(),
                 });
-                b.users
+                &b.users
             }
         };
         Ok(Rule {
             capability,
             version: capability.version().into(),
-            users,
+            users: users.clone(),
             ttl: self.ttl,
             probe,
             trial,

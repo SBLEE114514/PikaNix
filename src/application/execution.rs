@@ -90,6 +90,15 @@ pub(crate) struct Rule {
     pub critical: Vec<String>,
 }
 
+impl Rule {
+    pub(crate) fn permits(&self, peer: u32, capability: Capability) -> bool {
+        self.capability == capability
+            && self.version == capability.version()
+            && self.users.contains(&peer)
+            && (1..=120).contains(&self.ttl)
+    }
+}
+
 pub(crate) enum Report {
     Path {
         receipt: &'static str,
@@ -275,10 +284,7 @@ impl<S: ExecutionStore, H: Host> Dispatch for Authorized<'_, S, H> {
 pub(crate) fn system_rule(host: &impl Host, peer: u32, capability: Capability) -> Result<Rule> {
     let rule = host.rule(capability)?;
     ensure!(
-        rule.capability == capability
-            && rule.version == capability.version()
-            && rule.users.contains(&peer)
-            && (1..=120).contains(&rule.ttl),
+        rule.permits(peer, capability),
         "system policy denies request"
     );
     Ok(rule)

@@ -245,6 +245,14 @@ fn file_state(dir: &File, d: &Declaration, owner: u32) -> Result<FileState> {
 }
 
 impl Review {
+    pub(crate) fn check_source(&self, store: (u64, u64), source: &Task) -> Result<()> {
+        ensure!(
+            self.store == store && &self.source == source,
+            "trial changed while choosing a scope"
+        );
+        Ok(())
+    }
+
     // The unnamed file remains private until linkat publishes it. Never
     // truncate, follow, or replace a destination, including a dangling link.
     fn stage(&self) -> Result<File> {

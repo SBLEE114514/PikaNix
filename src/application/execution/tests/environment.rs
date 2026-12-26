@@ -97,6 +97,27 @@ fn a_racing_file_link_or_renamed_directory_can_never_be_replaced() {
 }
 
 #[test]
+fn a_changed_trial_invalidates_the_scope_prompt_even_if_a_fresh_review_would_pass() {
+    let f = tested();
+    let before = f.store.planning_snapshot().unwrap();
+    let source = &before.tasks[0];
+    let initial = review(&f, Scope::User).unwrap();
+    initial.check_source(before.identity, source).unwrap();
+    assert!(initial.check_source((0, 0), source).is_err());
+    f.store.set_rule(TRIAL, None, Some(Decision::Deny)).unwrap();
+    f.store.set_rule(TRIAL, None, None).unwrap();
+    let fresh = review(&f, Scope::User).unwrap();
+    assert!(fresh.check_source(before.identity, source).is_err());
+    assert_eq!(f.store.list().unwrap().len(), 1);
+    assert!(
+        !f.root
+            .join("config")
+            .join(fresh.declaration.name())
+            .exists()
+    );
+}
+
+#[test]
 fn edits_during_confirmation_invalidate_the_review_and_no_fresh_grant_is_inferred() {
     for edit in [
         Change::Cancel,

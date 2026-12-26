@@ -9,6 +9,88 @@ use std::{
 use terminal::{local_socket, terminal};
 
 #[test]
+fn status_does_not_create_state_or_contact_the_executor() {
+    use std::os::unix::{fs::PermissionsExt, net::UnixListener};
+    let s = State::new();
+    let text = s.ok(&["status"]);
+    assert!(
+        text.contains("No saved checks") && text.contains("Executor socket unavailable"),
+        "{text}"
+    );
+    assert!(!text.contains("plan check --reuse"));
+    assert!(fs::read_dir(&s.0).unwrap().next().is_none());
+    fs::set_permissions(&s.0, fs::Permissions::from_mode(0o700)).unwrap();
+    let socket = UnixListener::bind(s.0.join("pikanix-executor.sock")).unwrap();
+    socket.set_nonblocking(true).unwrap();
+    let all = s.ok(&["status", "--all"]);
+    assert!(
+        all.contains("Executor socket present (response untested)")
+            && all.contains("criticalServiceReaders"),
+        "{all}"
+    );
+    assert_eq!(
+        socket.accept().unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
+    assert!(!s.file().parent().unwrap().exists());
+}
+
+#[test]
+fn status_reports_the_latest_group_and_an_older_unfinished_group_without_replaying() {
+    let s = State::new();
+    let _socket = local_socket(&s);
+    terminal(&s, &["plan", "check", "nix.store-space@1"], "");
+    let pending = s.ok(&["status"]);
+    assert!(
+        pending.contains("Check #1   0/1 verified") && pending.contains("pikanix plan resume 1"),
+        "{pending}"
+    );
+    s.ok(&["task", "revoke", "1", "--after", "0"]);
+    terminal(&s, &["plan", "check", "systemd.failed-services@1"], "");
+    s.ok(&["task", "cancel", "2"]);
+    let before = fs::read(s.file()).unwrap();
+    let text = s.ok(&["status"]);
+    assert!(
+        text.contains("Check #2   0/1 verified") && text.contains("1 closed without verification"),
+        "{text}"
+    );
+    assert!(
+        text.contains("pikanix plan report --check 2")
+            && text.contains("pikanix plan report --check 1"),
+        "{text}"
+    );
+    assert!(
+        !text.contains("plan resume") && !text.contains("plan check --reuse"),
+        "{text}"
+    );
+    assert_eq!(fs::read(s.file()).unwrap(), before);
+}
+
+#[test]
+fn status_rejects_corrupt_or_orphaned_state() {
+    let s = State::new();
+    s.ok(common::CREATE);
+    fs::write(s.file(), b"broken").unwrap();
+    s.fails(&["status", "--all"]);
+    assert_eq!(fs::read(s.file()).unwrap(), b"broken");
+    fs::rename(s.file(), s.0.join("pikanix/tasks.v8.json.bak")).unwrap();
+    s.fails(&["status"]);
+    assert!(!s.file().exists());
+}
+
+#[test]
+fn status_reports_a_busy_directory_instead_of_treating_it_as_empty() {
+    let s = State::new();
+    s.ok(common::CREATE);
+    let owner = fs::File::open(s.file().parent().unwrap()).unwrap();
+    owner.lock().unwrap();
+    let out = s.cli(&["status"]).output().unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("busy"));
+    assert!(out.stdout.is_empty());
+}
+
+#[test]
 fn empty_history_does_not_infer_checks_from_unrelated_tasks() {
     let s = State::new();
     assert!(s.ok(&["plan", "history"]).contains("No saved checks"));

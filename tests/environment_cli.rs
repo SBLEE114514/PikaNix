@@ -10,6 +10,27 @@ use terminal::{local_socket, terminal};
 const OUTPUT: &str = "/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-jq-1.0-bin";
 const NAME: &str = "pikanix.project.jq.json";
 
+#[test]
+fn status_preserves_unfinished_trial_identity_without_offering_a_duplicate_or_running_it() {
+    let s = State::new();
+    let _socket = local_socket(&s);
+    terminal(&s, &["env", "try", "jq"], "\n");
+    let before = fs::read(s.file()).unwrap();
+    let text = s.ok(&["status"]);
+    assert!(
+        text.contains("pikanix env resume 1") && !text.contains("pikanix env try jq"),
+        "{text}"
+    );
+    assert_eq!(fs::read(s.file()).unwrap(), before);
+    s.ok(&["task", "revoke", "1", "--after", "0"]);
+    let paused = s.ok(&["status"]);
+    assert!(paused.contains("pikanix task show 1"), "{paused}");
+    assert!(
+        !paused.contains("env resume 1") && !paused.contains("env try jq"),
+        "{paused}"
+    );
+}
+
 // Keep the fixture independent of the host's system, package set and executor.
 fn declaration(s: &State) {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -194,6 +215,27 @@ fn exact_trial_names_require_a_terminal_and_never_turn_into_a_free_form_command(
     s.fails(&["env", "show", "1"]);
     s.fails(&["env", "keep", "1", "--scope", "user"]);
     assert_eq!(data(&s), first);
+}
+
+#[test]
+fn scope_prompt_requires_a_terminal_and_a_current_managed_trial() {
+    let s = State::new();
+    let mut create = CREATE.to_vec();
+    create[5] = "nix:try-jq";
+    s.ok(&create);
+    let before = fs::read(s.file()).unwrap();
+    for args in [&["env", "keep", "1"][..], &["env", "keep", "1", "--apply"]] {
+        let out = s.cli(args).output().unwrap();
+        assert!(!out.status.success() && out.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("--scope"));
+        let text = terminal(&s, args, "project\nyes\n");
+        assert!(
+            text.contains("expected exactly one managed trial"),
+            "{text}"
+        );
+        assert!(!text.contains("temporary") && !text.contains("Create this exact declaration?"));
+    }
+    assert_eq!(fs::read(s.file()).unwrap(), before);
 }
 
 #[test]

@@ -32,11 +32,12 @@ PikaNix 把每项任务的目标、授权和执行证据保存在本机。关闭
 
 ```sh
 cargo build --locked
+./target/debug/pikanix status
 ./target/debug/pikanix capability list
 ./target/debug/pikanix capability show nixos.system-generations
 ```
 
-查看输出中的 `Scope`、`Effect` 和 `Authorization`，了解系统代际检查的范围、效果和授权要求。**此时没有创建任务，也没有执行检查。**
+`status` 列出本机保存的检查进度、当前用户的系统许可和执行器套接字状态。用 `status --all` 查看每项能力的系统配置和手工操作规则。`capability show` 中的 `Scope`、`Effect` 和 `Authorization` 分别说明操作范围、效果和授权要求。**这些命令不会创建任务或执行系统检查。**
 
 | 你想做什么 | 从这里开始 |
 | --- | --- |
@@ -93,7 +94,7 @@ cargo build --locked
 
 ## 检查系统
 
-**这台机器有哪些地方需要关注？** 按[诊断指南](./docs/diagnostics.md)配置用户权限后，以该用户身份在交互式终端运行下面的命令。后续示例假定 `pikanix` 已在 `PATH` 中。
+**这台机器有哪些地方需要关注？** 按[诊断指南](./docs/diagnostics.md)配置权限后，用 `pikanix status --ping` 确认当前用户的执行器能否响应。若只开放了部分检查，按提示选择对应命令。三项都已开放时，在交互终端运行下面的命令。后续示例假定 `pikanix` 已在 `PATH` 中。
 
 ```sh
 pikanix plan check
@@ -124,7 +125,7 @@ pikanix plan check
 
 [配置试用权限](./docs/environments.md)后，在终端运行 `pikanix env try jq` 或 `pikanix env try ripgrep`。系统会在离线沙箱中运行内置示例，并给出使用同一版本进入普通 Shell 的命令。
 
-需要保留时，在声明目录中运行 `pikanix env keep 1 --scope project`，把 `1` 换成试用任务号。范围需明确选择项目 `project`、个人 `user` 或全机 `system`。加 `--apply` 并确认后，只会保存**一份新声明**。可信 Nix 配置可用 `lib.environment` 读取，安装与激活另行决定。应用后用新声明任务号运行 `pikanix env verify 2` 分别核对写入回执、声明文件和实际可用的程序。
+在声明目录的终端运行 `pikanix env keep 1`，把 `1` 换成试用任务号。可选择只试用 `temporary`、项目 `project`、个人 `user` 或全机 `system`。脚本预览要明确指定范围，例如 `--scope project`。加 `--apply` 并确认后，只会保存**一份新声明**。可信 Nix 配置可用 `lib.environment` 读取，安装与激活另行决定。应用后用新声明任务号运行 `pikanix env verify 2` 分别核对写入回执、声明文件和实际可用的程序。
 
 ### 可用操作
 

@@ -32,11 +32,12 @@ From the repository root, use Rust 1.89+ and Cargo to inspect a system check. Th
 
 ```sh
 cargo build --locked
+./target/debug/pikanix status
 ./target/debug/pikanix capability list
 ./target/debug/pikanix capability show nixos.system-generations
 ```
 
-Read `Scope`, `Effect` and `Authorization` to see what the generation check covers and which permissions it needs. **No tasks are created and no checks run.**
+`status` shows saved progress, system permissions for your account and the local executor socket. Use `status --all` to see individual permissions and manual preferences. Read `Scope`, `Effect` and `Authorization` in `capability show` to see what the generation check covers. **These commands leave your records unchanged and run no system checks.**
 
 | What you want to do | Where to start |
 | --- | --- |
@@ -97,7 +98,7 @@ This example uses sample evidence supplied by the task owner. It records a build
 
 ## Check your system
 
-**Does this machine need attention?** After [configuring diagnostic permissions](./docs/diagnostics.md), run the following in an interactive terminal as the configured user. The remaining examples assume `pikanix` is on your `PATH`.
+**Does this machine need attention?** After [configuring diagnostic permissions](./docs/diagnostics.md), run `pikanix status --ping` to check whether your executor responds. If you have access to only some checks, use the suggested command. With all three enabled, run the following in an interactive terminal. The remaining examples assume `pikanix` is on your `PATH`.
 
 ```sh
 pikanix plan check
@@ -128,7 +129,7 @@ A service can stop without appearing on the failed list. With [critical services
 
 With [tool trials enabled](./docs/environments.md), run `pikanix env try jq` or `pikanix env try ripgrep` in a terminal. An offline sandbox runs a built-in example. The result includes a command for opening your own ordinary shell with that exact tool.
 
-To keep it, enter your configuration directory and run `pikanix env keep 1 --scope project`, replacing `1` with the trial task number. Choose `project`, `user` or `system` explicitly. Adding `--apply` asks to save **one new declaration**. A trusted Nix configuration can read it through `lib.environment`. Installation and activation are separate steps. Use `pikanix env verify 2` with the new declaration task number to check the original write receipt, declaration file and available executable separately.
+In a terminal in your configuration directory, run `pikanix env keep 1`, replacing `1` with the trial task number. Choose `temporary` to finish without saving, or select `project`, `user` or `system` to preview a declaration. Scripts must specify a scope such as `--scope project`. Adding `--apply` asks to save **one new declaration**. A trusted Nix configuration can read it through `lib.environment`. Installation and activation are separate steps. Use `pikanix env verify 2` with the new declaration task number to check the original write receipt, declaration file and available executable separately.
 
 ### Available operations
 

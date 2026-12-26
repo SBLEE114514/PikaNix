@@ -329,9 +329,26 @@ pub(crate) struct PlanningSnapshot {
 
 impl Store {
     pub(crate) fn planning_snapshot(&self) -> Result<PlanningSnapshot> {
-        let dir = self.lock()?;
+        self.snapshot_at(&self.lock()?)
+    }
+
+    // A first look must not initialize an owner directory. Only a missing
+    // directory counts as empty. Existing files use normal validation.
+    pub(crate) fn existing_snapshot(&self) -> Result<Option<PlanningSnapshot>> {
+        let dir = match self.open_directory() {
+            Ok(dir) => dir,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e.into()),
+        };
+        self.validate_directory(&dir)?;
+        dir.try_lock_shared()
+            .context("local state busy or unavailable, retry status")?;
+        self.snapshot_at(&dir).map(Some)
+    }
+
+    fn snapshot_at(&self, dir: &File) -> Result<PlanningSnapshot> {
         let meta = dir.metadata()?;
-        let state = self.load(&dir)?;
+        let state = self.load(dir)?;
         Ok(PlanningSnapshot {
             identity: (meta.dev(), meta.ino()),
             tasks: state.tasks,
@@ -416,18 +433,27 @@ impl Store {
             .recursive(true)
             .mode(0o700)
             .create(&self.dir)?;
-        let dir = File::options()
+        let dir = self.open_directory()?;
+        self.validate_directory(&dir)?;
+        dir.lock()?;
+        Ok(dir)
+    }
+
+    fn open_directory(&self) -> std::io::Result<File> {
+        File::options()
             .read(true)
             .custom_flags((OFlags::NOFOLLOW | OFlags::DIRECTORY).bits() as i32)
-            .open(&self.dir)?;
+            .open(&self.dir)
+    }
+
+    fn validate_directory(&self, dir: &File) -> Result<()> {
         let meta = dir.metadata()?;
         ensure!(
             meta.uid() == self.owner && meta.mode() & 0o077 == 0,
             "expected private state directory owned by current user: {}",
             self.dir.display()
         );
-        dir.lock()?;
-        Ok(dir)
+        Ok(())
     }
 
     fn read_private(&self, dir: &File, name: &str) -> Result<Option<Vec<u8>>> {

@@ -17,7 +17,7 @@ mod space;
 use crate::{
     application::execution::{Dispatch, Host, Mode, Report, Rule, Trial},
     domain::{
-        capability::{Capability, Tool, probe_baseline},
+        capability::{Capability, REGISTRY, Tool, probe_baseline},
         evidence::{Facts, store_name},
     },
 };
@@ -55,6 +55,27 @@ fn current_system() -> Result<String> {
         "missing running system"
     );
     Ok(path.to_owned())
+}
+
+/// Advisory snapshot for the local owner. Execution rechecks the live
+/// rule, resource, caller and task at the original submission boundaries.
+pub(crate) fn permitted_capabilities() -> Result<Vec<Capability>> {
+    let peer = rustix::process::geteuid().as_raw();
+    let system = current_system()?;
+    let policy = load_policy(&system)?;
+    let permitted = REGISTRY
+        .into_iter()
+        .filter(|&cap| {
+            policy
+                .rule(cap, &system)
+                .is_ok_and(|rule| rule.permits(peer, cap))
+        })
+        .collect();
+    ensure!(
+        system == current_system()?,
+        "running system changed while inspecting policy"
+    );
+    Ok(permitted)
 }
 
 fn collect(mut child: Child, deadline: Instant) -> Result<String> {

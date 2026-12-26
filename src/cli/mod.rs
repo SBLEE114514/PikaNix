@@ -9,6 +9,7 @@ mod policy;
 mod proposal;
 mod report;
 mod session;
+mod status;
 mod task;
 mod workflow;
 use crate::{application::task::Tasks, storage::json::Store};
@@ -74,6 +75,7 @@ pub fn run() -> anyhow::Result<()> {
                         .about("Run the foreground executor using the installed NixOS policy"),
                 ),
         )
+        .subcommand(status::command())
         .subcommand(agent::command())
         .subcommand(activation::command())
         .subcommand(session::command())
@@ -87,6 +89,9 @@ pub fn run() -> anyhow::Result<()> {
         .subcommand(action::command())
         .subcommand(artifact::command())
         .get_matches();
+    if let Some(args) = args.subcommand_matches("status") {
+        return status::run(&mut io::stdout().lock(), args);
+    }
     if let Some(args) = args.subcommand_matches("activation") {
         return activation::run(args);
     }

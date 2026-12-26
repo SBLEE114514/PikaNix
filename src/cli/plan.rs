@@ -3,6 +3,7 @@
 pub(super) mod check;
 mod diff;
 mod history;
+pub(super) use history::overview;
 mod preview;
 mod verify;
 use crate::{

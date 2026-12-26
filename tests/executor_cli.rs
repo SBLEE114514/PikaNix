@@ -59,6 +59,68 @@ fn local() -> State {
 }
 
 #[test]
+fn status_ping_sends_only_a_fixed_frame_and_rejects_unconfirmed_responses() {
+    use std::process::Stdio;
+    let s = local();
+    let before = fs::read(s.file()).unwrap();
+    let path = s.0.join("pikanix-executor.sock");
+    let listener = UnixListener::bind(&path).unwrap();
+    for (reply, expected) in [
+        (r#"{"pong":1,"protocol":2}"#, true),
+        (r#"{"pong":1,"protocol":3}"#, false),
+        (r#"{"pong":1,"protocol":2,"task":1}"#, false),
+        ("", false),
+    ] {
+        let child = s
+            .cli(&["status", "--ping"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stream = accept(&listener);
+        let mut wire = String::new();
+        stream.read_to_string(&mut wire).unwrap();
+        assert_eq!(wire, r#"{"ping":1}"#);
+        stream.write_all(reply.as_bytes()).unwrap();
+        drop(stream);
+        let out = child.wait_with_output().unwrap();
+        assert_eq!(out.status.success(), expected, "{out:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout).contains("Executor replied"),
+            expected
+        );
+        assert_eq!(fs::read(s.file()).unwrap(), before);
+    }
+    drop(listener);
+    let stopped = s.cli(&["status", "--ping"]).output().unwrap();
+    assert!(!stopped.status.success());
+    assert!(String::from_utf8_lossy(&stopped.stderr).contains("response not confirmed"));
+    assert_eq!(fs::read(s.file()).unwrap(), before);
+}
+
+#[test]
+fn status_ping_times_out_for_a_silent_peer_without_a_second_connection() {
+    use std::process::Stdio;
+    let s = local();
+    let listener = UnixListener::bind(s.0.join("pikanix-executor.sock")).unwrap();
+    let child = s
+        .cli(&["status", "--ping"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let _silent = accept(&listener);
+    let out = child.wait_with_output().unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("response not confirmed"));
+    assert!(!String::from_utf8_lossy(&out.stdout).contains("plan check --reuse"));
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+}
+
+#[test]
 fn local_client_has_no_fallback_when_the_executor_is_missing() {
     let s = local();
     s.ok(common::CREATE);

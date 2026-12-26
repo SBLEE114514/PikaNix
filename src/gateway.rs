@@ -22,6 +22,39 @@ use std::{
 
 const PROTOCOL: u32 = 2;
 const MAX_FRAME: usize = 4096;
+// A separate fixed exchange carries no request identity or authority.
+// Older executors discard this frame. No reply means unknown.
+const PING: &[u8] = br#"{"ping":1}"#;
+
+fn pong() -> String {
+    format!(r#"{{"pong":1,"protocol":{PROTOCOL}}}"#)
+}
+
+pub(crate) fn ping() -> Result<()> {
+    use rustix::net::{
+        AddressFamily, SocketAddrUnix, SocketFlags, SocketType, connect, socket_with,
+    };
+    let addr = SocketAddrUnix::new(socket()?)?;
+    let fd = socket_with(
+        AddressFamily::UNIX,
+        SocketType::STREAM,
+        SocketFlags::CLOEXEC | SocketFlags::NONBLOCK,
+        None,
+    )?;
+    // A full listener queue must not block a readiness check.
+    connect(&fd, &addr)?;
+    let mut stream = UnixStream::from(fd);
+    ensure!(
+        socket_peercred(&stream)?.uid == geteuid(),
+        "executor owner mismatch"
+    );
+    stream.write_all(PING)?;
+    stream.shutdown(Shutdown::Write)?;
+    stream.set_nonblocking(false)?;
+    let reply = read_frame(&stream, Duration::from_secs(1))?;
+    ensure!(reply == pong().as_bytes(), "unexpected executor response");
+    Ok(())
+}
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -240,7 +273,12 @@ fn handle(mut stream: UnixStream, store: &Store, host: &impl Host) -> Result<()>
     let peer = socket_peercred(&stream)?.uid;
     ensure!(peer == geteuid(), "different user");
     stream.set_write_timeout(Some(Duration::from_secs(3)))?;
-    let (identity, policy_revision, call) = decode(&read_frame(&stream, Duration::from_secs(3))?)?;
+    let frame = read_frame(&stream, Duration::from_secs(3))?;
+    if frame == PING {
+        stream.write_all(pong().as_bytes())?;
+        return Ok(());
+    }
+    let (identity, policy_revision, call) = decode(&frame)?;
     let status = if call.check_age(execution::boot_ms()?).is_err() {
         "Expired"
     } else {
@@ -294,6 +332,38 @@ pub fn serve(store: &Store, host: &impl Host) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn ping_is_exact_and_cannot_address_a_task_or_open_the_store() {
+        let dir = std::env::temp_dir().join(format!("pikanix-ping-{}", std::process::id()));
+        let store = Store::for_test(dir.clone());
+        for (body, accepted) in [
+            (r#"{"ping":1}"#, true),
+            (r#"{"ping":2}"#, false),
+            (r#"{"ping":1,"task":1}"#, false),
+            (r#"{"ping":1,"ping":1}"#, false),
+        ] {
+            let (mut client, server) = UnixStream::pair().unwrap();
+            client.write_all(body.as_bytes()).unwrap();
+            client.shutdown(Shutdown::Write).unwrap();
+            assert_eq!(
+                handle(server, &store, &crate::nixos::NixOS).is_ok(),
+                accepted,
+                "{body}"
+            );
+            let mut reply = String::new();
+            client.read_to_string(&mut reply).unwrap();
+            assert_eq!(
+                reply,
+                if accepted {
+                    r#"{"pong":1,"protocol":2}"#
+                } else {
+                    ""
+                }
+            );
+        }
+        assert!(!dir.exists());
+    }
+
     #[test]
     fn frames_are_bounded_even_when_a_peer_does_not_close() {
         let (mut sender, receiver) = UnixStream::pair().unwrap();

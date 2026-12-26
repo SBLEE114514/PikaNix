@@ -41,12 +41,16 @@
         script = f"export XDG_RUNTIME_DIR=/run/user/{uid}; cd trial || exit 1; {command}"
         return f"su - {name} -c " + shlex.quote(script)
 
-    def approve(args: str, name: str = "alice", *, reject: bool = False) -> None:
+    def approve(
+        args: str, name: str = "alice", *, reject: bool = False, answers: tuple[str, ...] = ("yes",)
+    ) -> str:
         command = shlex.quote("pikanix env " + args)
-        terminal = f"printf 'yes\\n' | timeout 90 script -qec {command} /dev/null"
+        lines = " ".join(shlex.quote(line) for line in answers)
+        terminal = f"printf '%s\\n' {lines} | timeout 90 script -qec {command} /dev/null"
         status, transcript = machine.execute(user(terminal, name))
         # Timing out at a second prompt must never count as a refusal.
         assert status in ((1, 2) if reject else (0,)), transcript
+        return transcript
 
     def check_file(scope: str, tool: str, output: str) -> None:
         path = f"pikanix.{scope}.{tool}.json"
@@ -74,6 +78,7 @@
     project = "pikanix.project.jq.json"
     keep = "keep 1 --scope project"
     apply = keep + " --apply"
+    prompt = "Create this exact declaration?"
     state = "/home/alice/.local/state/pikanix/tasks.json"
 
     with subtest("only authorised users can try the pinned examples"):
@@ -84,9 +89,15 @@
         assert policy["tryJq"]["output"] == jq
         assert policy["tryRipgrep"]["output"] == ripgrep
         assert machine.succeed(user("pikanix agent list")).split() == ["pika", "Pika", "Agent", "default"]
+        access = machine.succeed(user("pikanix status --ping"))
+        assert "Executor replied" in access and "plan check" not in access, access
+        assert "pikanix env try jq" in access and "pikanix env try ripgrep" in access, access
+        machine.succeed(f"test ! -e {state}")
         approve("try jq", "bob", reject=True)
         approve("try ripgrep", "bob", reject=True)
         approve("try jq")
+        recorded = machine.succeed(user("pikanix status --ping"))
+        assert "pikanix env show 1" in recorded and "pikanix env try jq" not in recorded, recorded
         history = machine.succeed(user("pikanix env show 1"))
         assert "Sample result: pika" in history and "Recorded trial" in history, history
         approve("resume 1")
@@ -94,10 +105,20 @@
         assert "Verified" in trial, trial
         machine.succeed(user("test -z \"$(ls -A)\""))
 
-    with subtest("preview needs a scope and a piped approval cannot commit"):
+    with subtest("choosing a scope cannot approve the file and a pipe cannot choose"):
         before = machine.succeed(f"sha256sum {state}")
         machine.fail(user("pikanix env keep 1"))
-        approve("keep 1 --apply", reject=True)
+        machine.fail(user("printf 'project\\nyes\\n' | pikanix env keep 1 --apply"))
+        rejected = approve("keep 1 --apply", reject=True)
+        assert "choose exactly" in rejected and prompt not in rejected, rejected
+        for choice, message in [("", "Cancelled."), ("temporary", "Trial only.")]:
+            report = approve("keep 1 --apply", answers=(choice, "yes"))
+            assert message in report and prompt not in report, report
+        for scope in ("project", "user", "system"):
+            report = approve("keep 1", answers=(scope, "yes"))
+            assert f"Scope: {scope}" in report and "Preview only." in report and prompt not in report, report
+        report = approve("keep 1 --apply", answers=("project", "no"))
+        assert prompt in report and "No declaration created." in report, report
         machine.succeed(user(f"pikanix env {keep}"))
         machine.fail(user(f"printf 'yes\\n' | pikanix env {apply}"))
         machine.succeed(user("test -z \"$(ls -A)\""))
@@ -163,5 +184,13 @@
         check_file("user", "ripgrep", ripgrep)
         assert system_targets() == baseline
         machine.fail("test -e /etc/pikanix/activation.json")
+
+    with subtest("only an explicit second confirmation saves the selected declaration"):
+        report = approve("keep 1 --apply", answers=("user", "yes"))
+        assert "Scope: user" in report and prompt in report and "Declaration task 6" in report, report
+        check_file("user", "jq", jq)
+        machine.succeed(user("pikanix env reconcile 6"))
+        assert machine.succeed(user("pikanix task show 1")) == trial
+        assert system_targets() == baseline
   '';
 }

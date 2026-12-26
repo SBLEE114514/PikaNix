@@ -58,7 +58,7 @@ impl<'a> Check<'a> {
         Ok(check)
     }
 
-    fn summary(&self, out: &mut impl Write) -> Result<()> {
+    fn progress(&self, out: &mut impl Write) -> Result<()> {
         write!(
             out,
             "Check #{}   {}/{} verified   {} pending   {} blocked",
@@ -72,6 +72,11 @@ impl<'a> Check<'a> {
             write!(out, "   {} closed without verification", self.closed)?;
         }
         writeln!(out)?;
+        Ok(())
+    }
+
+    fn summary(&self, out: &mut impl Write) -> Result<()> {
+        self.progress(out)?;
         if let Some(tracking) = self.tracking {
             match &tracking.phase {
                 Phase::Before(root) => writeln!(out, "  Baseline for unverified candidate {root}")?,
@@ -99,6 +104,56 @@ impl<'a> Check<'a> {
         self.summary(out)?;
         check::show_saved(out, &self.rows)
     }
+}
+
+// Report at most the latest check and one older interruption. The hint
+// is a way back to the review, never a claim that dispatch is permitted.
+pub(in crate::cli) fn overview(
+    out: &mut impl Write,
+    snapshot: Option<&PlanningSnapshot>,
+) -> Result<bool> {
+    let Some(snapshot) = snapshot.filter(|s| !s.checks.is_empty()) else {
+        writeln!(out, "No saved checks.")?;
+        return Ok(false);
+    };
+    writeln!(out, "Saved progress (historical observations)")?;
+    let boot = std::cell::LazyCell::new(|| crate::nixos::boot_id().ok());
+    for (index, group) in snapshot.checks.iter().rev().enumerate() {
+        let saved = Check::read(snapshot, group)?;
+        // A later check can observe the current boot. It can never fill
+        // the holes in an older boot's baseline or verification.
+        let older = saved
+            .tracking
+            .is_some_and(|t| boot.as_ref().is_some_and(|now| now != &t.boot));
+        if index > 0 && (older || !saved.unfinished()) {
+            continue;
+        }
+        saved.progress(out)?;
+        writeln!(out, "  View with pikanix plan report --check {}", saved.id)?;
+        if let Some(t) = saved.tracking {
+            if older && saved.unfinished() {
+                writeln!(out, "  Earlier boot. Missing observations remain unknown.")?;
+            }
+            let baseline = match t.phase {
+                Phase::Before(_) => saved.id,
+                Phase::Live(id) | Phase::After(id) | Phase::Recovery(id) => id,
+            };
+            writeln!(
+                out,
+                "  Review tracked change with pikanix plan verify {baseline}"
+            )?;
+        } else if !saved.pending.is_empty() {
+            writeln!(
+                out,
+                "  Review pending steps with pikanix plan resume {}",
+                saved.id
+            )?;
+        }
+        if !older && saved.unfinished() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 pub(super) fn list(out: &mut impl Write) -> Result<()> {

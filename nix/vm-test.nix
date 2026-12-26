@@ -106,9 +106,35 @@
     probe = "nix.build-probe --version 1 --handoff 0"
     socket = "/run/user/1000/pikanix-executor.sock"
 
+    with subtest("readiness separates registration, installed policy, manual rules and a live executor"):
+        def overview(cmd: str, name: str = "alice") -> str:
+            return machine.succeed(user(name, 'XDG_STATE_HOME="$HOME/status-only" pikanix ' + cmd))
+
+        report = overview("status --all --ping")
+        assert "Executor replied" in report and "NixOS permits 7 of 9" in report, report
+        assert "pikanix plan check --reuse\n" in report, report
+        assert "nix.build-probe@1" in report and "pikanix env try" not in report, report
+        assert "pikanix-broken.service" not in report and "demo.service" not in report, report
+        machine.succeed(user("alice", 'test ! -e "$HOME/status-only"'))
+        limited = overview("status --ping", "bob")
+        assert "NixOS permits 1 of 9" in limited, limited
+        assert "pikanix plan check --reuse nixos.current-system@1" in limited, limited
+        machine.succeed(user("bob", 'test ! -e "$HOME/status-only"'))
+        deny = "policy set nix.store-space --version 1 --decision deny"
+        overview(deny + " --agent pika")
+        assert "pikanix plan check --reuse\n" in overview("status")
+        overview(deny)
+        partial = overview("status")
+        assert "pikanix plan check --reuse nixos.system-generations@1 systemd.failed-services@1\n" in partial, partial
+        assert "1 deny" in partial and "nix.store-space" not in partial, partial
+
     with subtest("local tasks stay available when the executor is stopped"):
         machine.succeed(user("alice", "systemctl --user stop pikanix-executor.service"))
         machine.fail(user("alice", "systemctl --user is-active --quiet pikanix-executor.service"))
+        assert "Executor replied" not in alice("status")
+        code, report = machine.execute(user("alice", "pikanix status --ping 2>&1"))
+        assert code == 1 and "response not confirmed" in report and "plan check --reuse" not in report, report
+        machine.succeed(user("alice", "test ! -e .local/state/pikanix/tasks.json"))
         task = alice(create + "nixos:current-system")
         machine.fail(user("alice", f"pikanix capability run {task} read {inspect}"))
         assert "Status: Created" in alice(f"task show {task}")

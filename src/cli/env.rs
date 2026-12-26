@@ -1,4 +1,4 @@
-use super::{field, number, plan::check, positive, string};
+use super::{number, plan::check, positive, string};
 use crate::{
     application::{
         environment::{Declaration, Scope, VerifiedTrial, tool},
@@ -21,7 +21,7 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use std::fs::File;
-use std::io::{self, IsTerminal, Write};
+use std::io::{self, BufRead, IsTerminal, Write};
 
 pub(super) fn command() -> Command {
     let trial = || positive("trial").help("Task number of the tool trial");
@@ -40,7 +40,8 @@ pub(super) fn command() -> Command {
         .subcommand(Command::new("keep")
             .about("Preview one new declaration in this directory. Never activates it")
             .arg(trial())
-            .arg(field("scope").value_parser(["project", "user", "system"]))
+            .arg(Arg::new("scope").long("scope").value_parser(["project", "user", "system"])
+                .help("Choose a declaration scope. Omit in a terminal to compare options"))
             .arg(Arg::new("apply").long("apply").action(ArgAction::SetTrue)
                 .help("Ask to create the reviewed file and save a new owner task")))
         .subcommand(Command::new("verify")
@@ -104,7 +105,7 @@ fn show(out: &mut impl Write, t: &Task) -> Result<()> {
         )?;
         writeln!(
             out,
-            "To keep it, choose project, user or system. Project preview: pikanix env keep {id} --scope project"
+            "Choose a scope: pikanix env keep {id}\nProject preview: pikanix env keep {id} --scope project"
         )?;
     }
     Ok(())
@@ -157,20 +158,74 @@ fn run_trial(
     show(out, &find(store, t.id)?)
 }
 
+fn choose_scope(
+    out: &mut impl Write,
+    input: impl BufRead,
+    trial: &VerifiedTrial,
+) -> Result<Option<Scope>> {
+    writeln!(
+        out,
+        concat!(
+            "Trial task {}   {}\n",
+            "  temporary  Finish with the trial only. No declaration.\n",
+            "  project    Declare it for the project's development shell.\n",
+            "  user       Declare it for one account's package list.\n",
+            "  system     Propose it for all users, subject to administrator review."
+        ),
+        trial.task,
+        trial.tool.name()
+    )?;
+    write!(out, "Choose one scope (Enter to cancel): ")?;
+    out.flush()?;
+    let answer = input.lines().next().transpose()?.unwrap_or_default();
+    match answer.as_str() {
+        "" => writeln!(out, "Cancelled. No new task or file.")?,
+        "temporary" => writeln!(out, "Trial only. No new task or file.")?,
+        value => {
+            return Scope::parse(value)
+                .map(Some)
+                .map_err(|_| anyhow::anyhow!("choose exactly temporary, project, user or system"));
+        }
+    }
+    Ok(None)
+}
+
 fn keep(out: &mut impl Write, store: &Store, args: &ArgMatches) -> Result<()> {
     let apply = args.get_flag("apply");
-    if apply {
-        terminal()?;
-    }
-    let scope = Scope::parse(&string(args, "scope"))?;
-    let review =
-        store.review_declaration(File::open(".")?, number(args, "trial"), scope, &NixOS)?;
+    let trial = number(args, "trial");
+    let review = |scope| store.review_declaration(File::open(".")?, trial, scope, &NixOS);
+    let review = if let Some(value) = args.get_one::<String>("scope") {
+        if apply {
+            terminal()?;
+        }
+        review(Scope::parse(value)?)?
+    } else {
+        ensure!(
+            io::stdin().is_terminal() && io::stdout().is_terminal(),
+            "--scope is required outside an interactive terminal"
+        );
+        // Never hold the task lock while waiting for a choice. The normal
+        // review rechecks host policy, the current system and the new file.
+        let snapshot = store.planning_snapshot()?;
+        let source = snapshot
+            .tasks
+            .into_iter()
+            .find(|t| t.id == trial)
+            .with_context(|| format!("unknown task {trial}"))?;
+        let current = VerifiedTrial::current(&source, &snapshot.rules, &NixOS)?;
+        let Some(scope) = choose_scope(out, io::stdin().lock(), &current)? else {
+            return Ok(());
+        };
+        let review = review(scope)?;
+        review.check_source(snapshot.identity, &source)?;
+        review
+    };
     let d = &review.declaration;
     writeln!(
         out,
         "Scope: {} ({})\nNew file: {}/{}\n+ {}",
-        scope.name(),
-        scope.consumer(),
+        d.scope.name(),
+        d.scope.consumer(),
         d.directory.escape_debug(),
         d.name(),
         contents(d).trim_end()
@@ -336,5 +391,66 @@ pub(super) fn run(args: &ArgMatches) -> Result<()> {
         "keep" => keep(&mut out, &store, args),
         "verify" | "reconcile" => inspect(&mut out, &store, number(args, "task"), name == "verify"),
         _ => unreachable!(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_scope_is_an_exact_choice_and_never_consumes_the_write_confirmation() {
+        let trial = VerifiedTrial {
+            task: 7,
+            action: "try".into(),
+            handoff: 0,
+            tool: Tool::Ripgrep,
+            output: "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-ripgrep-14".into(),
+        };
+        for (answer, expected) in [
+            ("temporary", None),
+            ("", None),
+            ("project", Some(Scope::Project)),
+            ("user", Some(Scope::User)),
+            ("system", Some(Scope::System)),
+        ] {
+            let lines = format!("{answer}\nyes\n");
+            let mut input = lines.as_bytes();
+            let mut output = Vec::new();
+            assert_eq!(
+                choose_scope(&mut output, &mut input, &trial).unwrap(),
+                expected
+            );
+            assert_eq!(input, b"yes\n");
+            let text = String::from_utf8(output).unwrap();
+            for part in [
+                "Trial task 7",
+                "ripgrep",
+                "temporary",
+                "project",
+                "user",
+                "system",
+            ] {
+                assert!(text.contains(part), "{text}");
+            }
+            assert!(!text.contains("Create this exact declaration?"));
+        }
+        for answer in [
+            "yes",
+            "y",
+            "default",
+            "Project",
+            " user",
+            "system ",
+            "project yes",
+            "install jq",
+        ] {
+            let input = format!("{answer}\n");
+            assert!(choose_scope(&mut Vec::new(), input.as_bytes(), &trial).is_err());
+        }
+        assert_eq!(
+            choose_scope(&mut Vec::new(), "".as_bytes(), &trial).unwrap(),
+            None
+        );
     }
 }

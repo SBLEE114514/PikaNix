@@ -47,14 +47,26 @@ pub struct Preference {
 
 impl Preference {
     pub fn matches(self, task: &Task, capability: Capability) -> bool {
-        self.capability == capability && (self.agent.is_none() || self.agent == task.context.agent)
+        self.applies_to(task.context.agent, capability)
+    }
+
+    fn applies_to(self, agent: Option<Agent>, capability: Capability) -> bool {
+        self.capability == capability && (self.agent.is_none() || self.agent == agent)
     }
 }
 
 pub fn decide(rules: &[Preference], task: &Task, capability: Capability) -> Decision {
+    preference_for(rules, task.context.agent, capability)
+}
+
+pub(crate) fn preference_for(
+    rules: &[Preference],
+    agent: Option<Agent>,
+    capability: Capability,
+) -> Decision {
     rules
         .iter()
-        .filter(|r| r.matches(task, capability))
+        .filter(|r| r.applies_to(agent, capability))
         .map(|r| r.decision)
         .max()
         .unwrap_or(Decision::Ask)

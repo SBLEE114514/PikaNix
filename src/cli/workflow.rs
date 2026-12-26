@@ -105,7 +105,7 @@ pub(super) fn run(args: &ArgMatches, store: Store) -> Result<()> {
         Ok(caps) => {
             writeln!(
                 out,
-                "{}  Available (dependencies only)\nSystem access and executor readiness are checked separately.\nEach task requires separate authorization.",
+                "{}  Available (dependencies only)\nSystem access and executor readiness are checked separately.\nEach task requires separate authorization.\nInspect manual access with pikanix status --all --ping",
                 w.id
             )?;
             plan::preview(&mut out, &caps)?;

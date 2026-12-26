@@ -28,6 +28,30 @@ fn create(s: &State) {
 }
 
 #[test]
+fn status_separates_manual_preferences_from_the_system_policy_and_agent_rules() {
+    let s = State::new();
+    s.ok(&[ALLOW, &["--agent", "pika"]].concat());
+    for expected in ["ask", "allow", "deny"] {
+        if expected != "ask" {
+            let mut rule = ALLOW.to_vec();
+            rule[6] = expected;
+            s.ok(&rule);
+        }
+        let before = fs::read(s.file()).unwrap();
+        let text = s.ok(&["status", "--all"]);
+        let row = text
+            .lines()
+            .find(|line| line.starts_with("nixos.current-system@1 "))
+            .unwrap();
+        let columns: Vec<_> = row.split_whitespace().collect();
+        assert_eq!(columns[2], expected, "{text}");
+        assert_eq!(columns[3], "readers");
+        assert!(!text.contains("approved"));
+        assert_eq!(fs::read(s.file()).unwrap(), before);
+    }
+}
+
+#[test]
 fn both_rules_are_explained_and_deny_wins_even_over_agent_allow() {
     let s = State::new();
     create(&s);
