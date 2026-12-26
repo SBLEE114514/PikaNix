@@ -1,7 +1,7 @@
 use super::{field, number, positive, string};
 use crate::{
     application::activation::{self, Key},
-    domain::activation::{Activation, Phase, Source},
+    domain::activation::{Activation, BootPlan, BootReading, Phase, Source, Target},
 };
 use anyhow::{Context, Result, ensure};
 use clap::{Arg, ArgAction, ArgMatches, Command, value_parser};
@@ -11,40 +11,82 @@ pub(super) fn command() -> Command {
     let owner = || field("owner").value_parser(value_parser!(u32).range(1..u32::MAX as i64));
     let instance = || Arg::new("instance").required(true);
     let all = || Arg::new("all").long("all").action(ArgAction::SetTrue);
+    let prepare = |name, about: &'static str| {
+        Command::new(name)
+            .about(about)
+            .arg(owner())
+            .arg(positive("task").long("task"))
+            .arg(field("action"))
+            .arg(field("handoff").value_parser(value_parser!(u64)))
+            .arg(all().help("Show all changed paths"))
+    };
+    let reverse = |name, about: &'static str| {
+        Command::new(name)
+            .about(about)
+            .arg(instance())
+            .arg(field("action"))
+            .arg(all())
+    };
+    let approve = |name, about: &'static str| {
+        Command::new(name)
+            .about(about)
+            .arg(instance())
+            .arg(field("candidate").help("Exact approved NixOS system output"))
+    };
     Command::new("activation")
-        .about("Administrator only. Build, review and approve one pinned NixOS runtime change")
+        .about("Administrator only. Review and approve separate runtime or persistent boot changes")
         .subcommand_required(true)
         .subcommand(Command::new("build").arg(owner())
             .about("Realise the administrator's pinned recipe and retain its output without activation"))
-        .subcommand(Command::new("prepare")
-            .about("Record a host task, review actual Store changes and request runtime activation")
-            .arg(owner()).arg(positive("task").long("task")).arg(field("action"))
-            .arg(field("handoff").value_parser(value_parser!(u64))).arg(all().help("Show all changed paths")))
-        .subcommand(Command::new("prepare-rollback")
-            .about("Review restoring the retained runtime baseline of a previous test")
-            .arg(instance()).arg(field("action")).arg(all()))
-        .subcommand(Command::new("rollback")
-            .about("Approve a separately prepared runtime rollback. Does not restore application data")
-            .arg(instance()).arg(field("candidate")))
+        .subcommand(prepare("prepare", "Review actual Store changes and request runtime activation"))
+        .subcommand(prepare("prepare-boot", "Review a persistent system profile and systemd-boot default change"))
+        .subcommand(reverse("prepare-rollback", "Review restoring the retained runtime baseline of a previous test"))
+        .subcommand(reverse("prepare-boot-rollback", "Review restoring the previous profile and boot default"))
+        .subcommand(approve("test", "Approve ONCE and change the running system and services now. Activation scripts may write data"))
+        .subcommand(approve("rollback", "Approve a separately prepared runtime rollback. Does not restore application data"))
+        .subcommand(approve("boot", "Approve ONCE and change the system profile and boot default. No reboot"))
+        .subcommand(approve("boot-rollback", "Approve restoring the previous profile and boot default. No reboot"))
+        .subcommand(Command::new("boot-status").about("Read the booted system, running system, profile, selected entry and configured default"))
         .subcommand(Command::new("acknowledge")
             .about("Release a previously inspected unresolved change. Missing exits require a different boot")
-            .arg(instance()).arg(field("running")))
+            .arg(instance()).arg(field("running"))
+            .arg(Arg::new("profile").long("profile").requires("entry"))
+            .arg(Arg::new("entry").long("entry").requires("profile")))
         .subcommand(Command::new("show").about("View the host journal without dispatch")
             .arg(all().help("Include earlier records")))
-        .subcommand(Command::new("test")
-            .about("Approve ONCE and change the running system and services now. Activation scripts may write data")
-            .arg(instance()).arg(field("candidate").help("Exact approved NixOS system output")))
         .subcommand(Command::new("review").about("Recheck a pending instance and show all actual Store changes").arg(instance()))
         .subcommand(Command::new("revoke").about("Withdraw a pending request").arg(instance()))
-        .subcommand(Command::new("reconcile")
-            .about("Record the current running system without re-running activation").arg(instance()))
+        .subcommand(Command::new("reconcile").about("Record observations without repeating any command").arg(instance()))
+}
+
+fn plan(out: &mut impl Write, boot: &BootPlan) -> Result<()> {
+    writeln!(
+        out,
+        "Booted system: {}\nSelected entry: {}\nConfigured default: {}\nLoader snapshot: {}",
+        boot.booted, boot.selected, boot.entry, boot.fingerprint
+    )?;
+    Ok(())
+}
+
+fn reading(out: &mut impl Write, target: &BootReading) -> Result<()> {
+    plan(out, &target.plan)?;
+    writeln!(
+        out,
+        "Observed profile: {} (generation {})\nConfigured boot system: {}\nActual next boot and service health: unverified",
+        target.profile, target.generation, target.system
+    )?;
+    Ok(())
 }
 
 fn show(out: &mut impl Write, record: &Activation) -> Result<()> {
     let r = &record.request;
+    let operation = match r.target() {
+        Target::Boot => "NixOS boot (persistent profile and loader change)",
+        Target::Runtime => "NixOS test (runtime activation)",
+    };
     writeln!(
         out,
-        "Host action: NixOS test (runtime activation)\nOwner UID: {}   Task: {}   Action: {}   Handoff: {}",
+        "Host action: {operation}\nOwner UID: {}   Task: {}   Action: {}   Handoff: {}",
         r.uid, r.task, r.action, r.handoff
     )?;
     writeln!(
@@ -54,6 +96,7 @@ fn show(out: &mut impl Write, record: &Activation) -> Result<()> {
     )?;
     match &r.source {
         Source::Build(drv) => writeln!(out, "Derivation: {drv}")?,
+        Source::Restore(id) if r.boot_plan.is_some() => writeln!(out, "Boot rollback of: {id}")?,
         Source::Restore(id) => writeln!(out, "Runtime rollback of: {id}")?,
     }
     writeln!(
@@ -64,13 +107,30 @@ fn show(out: &mut impl Write, record: &Activation) -> Result<()> {
         r.generation
             .map_or_else(|| "unknown".to_owned(), |n| n.to_string())
     )?;
+    if let Some(before) = &r.boot_plan {
+        writeln!(out, "At review, before changing the boot default")?;
+        plan(out, before)?;
+    }
+    if let Some(generation) = record.registered_generation {
+        writeln!(
+            out,
+            "Profile command succeeded. Registered generation: {generation}"
+        )?;
+    }
     match record.phase {
         Phase::Pending => {
             writeln!(out, "Expires at Unix second: {}", r.expires)?;
-            writeln!(
-                out,
-                "Approval changes the running system, can restart services and run privileged scripts with lasting effects. It does not request a boot target change."
-            )?;
+            if r.boot_plan.is_some() {
+                writeln!(
+                    out,
+                    "Approval changes the persistent system profile first, then updates systemd-boot. A failure can leave only the profile changed. Privileged scripts may modify files. No reboot or runtime switch requested."
+                )?;
+            } else {
+                writeln!(
+                    out,
+                    "Approval changes the running system, can restart services and run privileged scripts with lasting effects. It does not request a boot target change."
+                )?;
+            }
             writeln!(
                 out,
                 "Full changes: pikanix activation review {}",
@@ -86,6 +146,9 @@ fn show(out: &mut impl Write, record: &Activation) -> Result<()> {
                     "First observation: {} (boot {})",
                     first.running, first.boot
                 )?;
+                if let Some(target) = &first.target {
+                    reading(out, target)?;
+                }
             }
             writeln!(
                 out,
@@ -95,7 +158,35 @@ fn show(out: &mut impl Write, record: &Activation) -> Result<()> {
             if let Some(last) = record.observations.last() {
                 writeln!(out, "Observation boot: {}", last.boot)?;
             }
-            if phase == Phase::Dispatched {
+            if r.boot_plan.is_some() {
+                match phase {
+                    Phase::SettingProfile => {
+                        writeln!(out, "Profile exit unknown. Loader update not requested.")?
+                    }
+                    Phase::ProfileFailed => writeln!(
+                        out,
+                        "Profile command failed. Its effects need review. Loader update not requested."
+                    )?,
+                    Phase::ProfileOnly => writeln!(
+                        out,
+                        "Profile command succeeded. Loader update withheld. Inspect both targets before recovery."
+                    )?,
+                    Phase::Dispatched => {
+                        writeln!(out, "Loader exit unknown. Do not repeat the command.")?
+                    }
+                    Phase::Succeeded => writeln!(out, "Loader command exited successfully.")?,
+                    Phase::Failed => {
+                        writeln!(out, "Loader command failed. Boot files may have changed.")?
+                    }
+                    _ => unreachable!(),
+                }
+                if let Some(target) = record.observations.last().and_then(|o| o.target.as_ref()) {
+                    reading(out, target)?;
+                } else {
+                    writeln!(out, "Observed profile and loader default: unverified")?;
+                }
+            }
+            if phase.missing_exit() {
                 writeln!(
                     out,
                     "Exit unknown. An observation cannot establish command success."
@@ -111,6 +202,11 @@ fn show(out: &mut impl Write, record: &Activation) -> Result<()> {
                     out,
                     "Host changes blocked. Inspect the job, then use pikanix activation reconcile {}. Do not replay.",
                     r.instance
+                )?;
+            } else if r.boot_plan.is_some() {
+                writeln!(
+                    out,
+                    "Profile and configured default verified at the recorded observation. Review pikanix activation boot-status before a separate reboot."
                 )?;
             } else {
                 writeln!(
@@ -128,24 +224,33 @@ pub(super) fn run(args: &ArgMatches) -> Result<()> {
     let mut out = io::stdout().lock();
     let owner = || *m.get_one::<u32>("owner").expect("required owner");
     let instance = || string(m, "instance");
+    let target = match op {
+        "prepare-boot" | "prepare-boot-rollback" | "boot" | "boot-rollback" => Target::Boot,
+        _ => Target::Runtime,
+    };
     match op {
+        "boot-status" => {
+            let (running, observed) = activation::boot_status()?;
+            writeln!(out, "Running system: {running}")?;
+            reading(&mut out, &observed)?;
+        }
         "build" => {
             let path = activation::build(owner())?;
             writeln!(out, "Built and retained: {path}\nNo activation requested.")?;
         }
-        "prepare" | "prepare-rollback" | "review" => {
+        "prepare" | "prepare-boot" | "prepare-rollback" | "prepare-boot-rollback" | "review" => {
             let (record, changes) = if op == "review" {
                 activation::inspect(&instance())?
-            } else if op == "prepare" {
+            } else if matches!(op, "prepare" | "prepare-boot") {
                 let key = Key {
                     uid: owner(),
                     task: number(m, "task"),
                     action: string(m, "action"),
                     handoff: number(m, "handoff"),
                 };
-                activation::prepare(key)?
+                activation::prepare(key, target)?
             } else {
-                activation::prepare_restore(&instance(), string(m, "action"))?
+                activation::prepare_restore(&instance(), string(m, "action"), target)?
             };
             show(&mut out, &record)?;
             for (label, paths) in [("Added", changes.added), ("Removed", changes.removed)] {
@@ -164,15 +269,19 @@ pub(super) fn run(args: &ArgMatches) -> Result<()> {
             }
             writeln!(
                 out,
-                "Inspect changes before approval. Running a test can modify application data. A system rollback cannot restore that data."
+                "Inspect changes before approval. Privileged scripts can modify application data. A system rollback cannot restore that data."
             )?;
             writeln!(
                 out,
                 "Approve and activate: pikanix activation {} {} --candidate {}",
-                if record.request.source.restores().is_some() {
-                    "rollback"
-                } else {
-                    "test"
+                match (
+                    record.request.target(),
+                    record.request.source.restores().is_some()
+                ) {
+                    (Target::Runtime, false) => "test",
+                    (Target::Runtime, true) => "rollback",
+                    (Target::Boot, false) => "boot",
+                    (Target::Boot, true) => "boot-rollback",
                 },
                 record.request.instance,
                 record.request.candidate
@@ -201,11 +310,20 @@ pub(super) fn run(args: &ArgMatches) -> Result<()> {
         "reconcile" => show(&mut out, &activation::reconcile(&instance())?)?,
         "acknowledge" => show(
             &mut out,
-            &activation::acknowledge(&instance(), &string(m, "running"))?,
+            &activation::acknowledge(
+                &instance(),
+                &string(m, "running"),
+                m.get_one::<String>("profile").map(String::as_str),
+                m.get_one::<String>("entry").map(String::as_str),
+            )?,
         )?,
-        "test" | "rollback" => {
-            let record =
-                activation::activate(&instance(), &string(m, "candidate"), op == "rollback")?;
+        "test" | "rollback" | "boot" | "boot-rollback" => {
+            let record = activation::activate(
+                &instance(),
+                &string(m, "candidate"),
+                target,
+                matches!(op, "rollback" | "boot-rollback"),
+            )?;
             show(&mut out, &record)?;
             ensure!(!record.blocks(), "host activation not verified");
         }

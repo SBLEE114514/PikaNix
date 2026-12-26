@@ -115,7 +115,7 @@ pikanix plan check
 需要跨重启接续时，先用 `pikanix plan track candidate.json` 保存基线，重启后运行 `pikanix plan verify`。试用期间可用 `plan verify --live`，恢复后用 `plan verify --recovery`。[跟踪指南](./docs/tracked-checks.md)说明了怎样区分运行系统、实际启动和服务状态。
 
 > [!WARNING]
-> [管理员临时激活](./docs/activation.md)默认关闭。`activation test` 会立刻切换运行系统、执行特权脚本，可能修改应用数据。回退需要重新批准。用户检查和计划确认都不会触发激活。
+> 管理员操作默认关闭。[临时激活](./docs/activation.md)会立刻切换运行系统。[更改默认启动项](./docs/boot.md)会持久修改系统配置档和 EFI 分区，只支持特定的 systemd-boot 布局，不会自动重启。两者都可能执行特权脚本。每次变更和回退都需单独批准。
 
 ### 试用工具
 
@@ -177,7 +177,7 @@ pikanix plan check
 
 任务保存在 `$XDG_STATE_HOME/pikanix/tasks.json`。环境变量未设置或使用相对路径时，默认目录为 `~/.local/state/pikanix/`。工作流保存在同目录下的 `workflows.json`。请另行保存计划文件，不要将凭据写入命令参数或证据。
 
-受管操作至少需要任务格式 v3，创建会话或指定 Agent 至少需要 v4，保存规则或批准需要 v5，新建检查组需要 v6，首次跟踪变更需要 v7，试用授权、试用结果和环境声明需要 v8。管理员激活日志独立使用格式 1。升级时会逐字节备份原文件。请同步升级 CLI、模块和执行器，保持执行协议 v2 一致。降级前保留完整状态目录与计划，按[迁移指南](./docs/task-progress.md#升级备份和回退)在副本中核对备份，避免重放历史操作。
+受管操作至少需要任务格式 v3，创建会话或指定 Agent 至少需要 v4，保存规则或批准需要 v5，新建检查组需要 v6，首次跟踪变更需要 v7，试用授权、试用结果和环境声明需要 v8。管理员激活日志独立使用格式 1，首次保存持久启动请求或按新交接序号准备回退时使用[格式 2](./docs/boot.md#日志与兼容)。升级时会逐字节备份原文件。请同步升级 CLI、模块和执行器，保持执行协议 v2 一致。降级前保留完整状态目录与计划，按[迁移指南](./docs/task-progress.md#升级备份和回退)在副本中核对备份，避免重放历史操作。
 
 </details>
 
@@ -202,7 +202,7 @@ flowchart TD
 
 ## 路线图
 
-**已有能力** · P6 支持系统检查和单独授权的用户服务重启。P7 增加检查历史与中断接续。P8、P9 支持复用只读检查和离线对比。P10、P11 已支持管理员临时切换、独立回退与跨重启核验。P12 支持试用 jq 和 ripgrep，按范围保存声明。持久更改启动目标仍在规划中。
+**已有能力** · P6 支持系统检查和单独授权的用户服务重启。P7 增加检查历史与中断接续。P8、P9 支持复用只读检查和离线对比。P10、P11 支持管理员临时切换、在符合条件的 UEFI 系统上更新 systemd-boot 默认项、单独批准回退和跨重启核验。P12 支持试用 jq 和 ripgrep，按范围保存声明。
 
 **目标场景** · [一次跨重启的 NixOS 更新](./Agent-native-NixOS-v0.8.md#一次跨重启的系统更新)
 
@@ -225,7 +225,7 @@ flowchart TD
 | 阅读入口 | 主要内容 |
 | --- | --- |
 | [系统诊断与修复](./docs/diagnostics.md) · [受管执行与恢复](./docs/managed-execution.md) | 模块配置、用户权限、检查报告、重启恢复和虚拟机验收 |
-| [临时激活与回退](./docs/activation.md) · [跟踪变更](./docs/tracked-checks.md) | 管理员审批、用户复查、区分实际效果和回执 |
+| [临时激活](./docs/activation.md) · [启动与回退](./docs/boot.md) · [跟踪变更](./docs/tracked-checks.md) | 管理员审批、用户复查、区分实际效果和回执 |
 | [工具试用与声明](./docs/environments.md) | 临时试用、选择项目或用户范围、接入全机配置与核验程序路径 |
 | [任务进度与恢复](./docs/task-progress.md) · [本地计划](./docs/local-plans.md) | 回执、数据迁移、任务移交、计划编辑和本地推理 |
 | [个人工作流](./docs/workflows.md) · [外部提案](./docs/external-proposals.md) | 固定依赖版本、比较修订和离线审阅 JSON |
@@ -241,7 +241,7 @@ cargo check --workspace --locked
 cargo test --workspace --locked
 ```
 
-用 `nix flake check` 检查软件包、CLI、模块和构建探针。[NixOS 虚拟机测试](./nix/vm-test.nix)另行验证用户间隔离和重启恢复。构建机具备 `kvm` 与 `nixos-test` 特性时，可运行 `nix build .#vm-test --no-link -L`。用 `nix build .#activation-test --no-link -L` 单独测试来宾内的临时切换与回退。用 `nix build .#environment-test --no-link -L` 验证工具试用与声明恢复。
+用 `nix flake check` 检查软件包、CLI、模块和构建探针。[NixOS 虚拟机测试](./nix/vm-test.nix)另行验证用户间隔离和重启恢复。构建机具备 `kvm` 与 `nixos-test` 特性时，可运行 `nix build .#vm-test --no-link -L`。用 `nix build .#activation-test --no-link -L` 单独测试来宾内的临时切换与回退。用 `nix build .#boot-test --no-link -L` 在 UEFI 来宾中实际重启并核验启动变更与恢复。用 `nix build .#environment-test --no-link -L` 验证工具试用与声明恢复。
 
 ## 许可证
 

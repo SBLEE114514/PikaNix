@@ -2,6 +2,7 @@
 //! passed to Nix. The probe and the administrator-only activation path have
 //! separate pins, policies and execution authorities.
 pub(crate) mod activation;
+pub(crate) mod boot;
 pub(crate) mod closure;
 pub(crate) mod config;
 pub(crate) mod environment;
@@ -72,11 +73,27 @@ fn collect(mut child: Child, deadline: Instant) -> Result<String> {
         std::thread::sleep(Duration::from_millis(10));
     }
     let stream = child.stdout.take().context("missing command output")?;
+    read_result(stream, deadline)
+}
+
+fn read_result(stream: impl Read + std::os::fd::AsFd, deadline: Instant) -> Result<String> {
     fcntl_setfl(&stream, OFlags::NONBLOCK)?;
-    let mut value = String::new();
-    stream.take(2049).read_to_string(&mut value)?;
-    ensure!(value.len() <= 2048, "oversized command output");
-    Ok(value)
+    // A concurrent fork can briefly keep the writer open after the
+    // original child exits. Wait for EOF within the same deadline.
+    let mut stream = stream.take(2049);
+    let mut bytes = Vec::new();
+    loop {
+        ensure!(Instant::now() < deadline, "output deadline exceeded");
+        match stream.read_to_end(&mut bytes) {
+            Ok(_) => break,
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(e) => return Err(e.into()),
+        }
+    }
+    ensure!(bytes.len() <= 2048, "oversized command output");
+    Ok(String::from_utf8(bytes)?)
 }
 
 fn close_descriptors(command: &mut Command) {

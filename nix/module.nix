@@ -26,6 +26,14 @@ let
   building = cfg.builders != [ ];
   trials = cfg.tryJqUsers != [ ] || cfg.tryRipgrepUsers != [ ];
   activating = cfg.activationOwners != [ ];
+  booting = cfg.bootOwners != [ ];
+  loader = config.boot.loader.systemd-boot;
+  bootPolicy = builtins.toJSON {
+    schema = 1;
+    version = "1";
+    owners = cfg.bootOwners;
+    ttl = cfg.ttlSeconds;
+  };
   activationPolicy = builtins.toJSON {
     schema = 1;
     version = "1";
@@ -104,6 +112,10 @@ in
       pinned NixOS candidate. Owners gain no privilege or automatic activation.
       Leave empty to disable host activation.
     '';
+    bootOwners = uidList ''
+      Subset of activationOwners whose administrator may separately approve
+      a persistent systemd-boot change. Empty disables persistent changes.
+    '';
     generationReaders = uidList "Local user IDs allowed to compare NixOS system generations.";
     serviceReaders = uidList "Local user IDs allowed to inspect failed system services.";
     spaceReaders = uidList "Local user IDs allowed to inspect filesystem and Nix Store usage.";
@@ -135,6 +147,54 @@ in
         message = "services.pikanix builders and activation require local sandboxed Nix builds without fallback.";
       }
       {
+        assertion =
+          !booting
+          || (
+            builtins.all (uid: builtins.elem uid cfg.activationOwners) cfg.bootOwners
+            && builtins.stringLength bootPolicy <= 65536
+          );
+        message = "services.pikanix.bootOwners must fit the policy file and be a subset of activationOwners.";
+      }
+      {
+        assertion =
+          !booting
+          || (
+            loader.enable
+            && config.boot.loader.efi.efiSysMountPoint == "/boot"
+            && loader.xbootldrMountPoint == null
+            && !loader.bootCounting.enable
+            && !loader.rebootForBitlocker
+            && loader.configurationLimit == null
+            && loader.extraEntries == { }
+            # Extra files are installed after loader.conf and could replace it.
+            && loader.extraFiles == { }
+            && !loader.installDeviceTree
+            && config.system.boot.extraInitrd.paths == [ ]
+          );
+        message = "services.pikanix.bootOwners requires systemd-boot on /boot without XBOOTLDR, boot counting, generation pruning, BitLocker reboot, extra entries or files, device trees or extra initrds.";
+      }
+      {
+        # The boot entry reader only accepts a single unquoted init path.
+        # Decline incompatible parameters before a candidate reaches the ESP.
+        assertion =
+          !booting
+          || (
+            config.system.activatable
+            && config.system.switch.enable
+            && builtins.all (
+              param:
+              builtins.match ".*[[:cntrl:]].*" param == null
+              && !builtins.any (part: lib.hasInfix part param) [
+                "init="
+                "\""
+                "'"
+                "\\"
+              ]
+            ) config.boot.kernelParams
+          );
+        message = "services.pikanix.bootOwners requires an activatable system with switch enabled and kernel parameters without quotes, escapes, controls or additional init= options.";
+      }
+      {
         assertion = builtins.stringLength activationPolicy <= 65536;
         message = "services.pikanix activation policy is too large.";
       }
@@ -159,6 +219,9 @@ in
     environment.etc."pikanix/policy.json".source = policy;
     environment.etc."pikanix/activation.json" = lib.mkIf activating {
       source = pkgs.writeText "pikanix-activation.json" activationPolicy;
+    };
+    environment.etc."pikanix/boot.json" = lib.mkIf booting {
+      source = pkgs.writeText "pikanix-boot.json" bootPolicy;
     };
     systemd.tmpfiles.rules = lib.optional activating "d /var/lib/pikanix-activation 0700 root root -";
 

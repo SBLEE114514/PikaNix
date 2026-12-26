@@ -34,6 +34,19 @@ let
     activationOwners = [ 1000 ];
   };
   activated = evaluate activation { };
+  bootSettings = activation // {
+    bootOwners = [ 1000 ];
+  };
+  bootSystem =
+    settings: extra:
+    evaluate settings {
+      boot.loader.systemd-boot = {
+        enable = true;
+      }
+      // extra;
+      boot.loader.grub.enable = false;
+    };
+  boot = bootSystem bootSettings { };
   unsafeBuild = evaluate settings { nix.settings.sandbox = false; };
   diagnostics = evaluate {
     enable = true;
@@ -77,6 +90,45 @@ in
     assert !(off.environment.etc ? "pikanix/activation.json");
     assert !(empty.environment.etc ? "pikanix/activation.json");
     assert !(active.environment.etc ? "pikanix/activation.json");
+    assert !(activated.environment.etc ? "pikanix/boot.json");
+    assert !(off.environment.etc ? "pikanix/boot.json");
+    assert !(rejects boot);
+    assert !(boot.systemd.user.services ? pikanix-executor);
+    assert boot.nix.settings.trusted-users == off.nix.settings.trusted-users;
+    assert rejects (evaluate bootSettings { });
+    assert rejects (bootSystem (bootSettings // { bootOwners = [ 1001 ]; }) { });
+    assert rejects (bootSystem bootSettings { bootCounting.enable = true; });
+    assert rejects (bootSystem bootSettings { configurationLimit = 1; });
+    assert rejects (bootSystem bootSettings { extraFiles."loader/loader.conf" = ./checks.nix; });
+    assert rejects (bootSystem bootSettings { installDeviceTree = true; });
+    assert rejects (
+      evaluate bootSettings {
+        boot.loader.systemd-boot.enable = true;
+        boot.loader.grub.enable = false;
+        system.boot.extraInitrd.paths = [ "other.img" ];
+      }
+    );
+    assert rejects (
+      evaluate bootSettings {
+        boot.loader.systemd-boot.enable = true;
+        boot.loader.grub.enable = false;
+        boot.kernelParams = [ "acpi_osi=\"Windows 2020\"" ];
+      }
+    );
+    assert rejects (
+      evaluate bootSettings {
+        boot.loader.systemd-boot.enable = true;
+        boot.loader.grub.enable = false;
+        boot.kernelParams = [ "rdinit=/other" ];
+      }
+    );
+    assert rejects (
+      evaluate bootSettings {
+        boot.loader.systemd-boot.enable = true;
+        boot.loader.grub.enable = false;
+        system.switch.enable = false;
+      }
+    );
     assert !(rejects activated);
     assert !(activated.systemd.user.services ? pikanix-executor);
     assert activated.nix.settings.trusted-users == off.nix.settings.trusted-users;
@@ -118,6 +170,10 @@ in
         activated.environment.etc."pikanix/activation.json".source
       }
       cmp ${policy empty} ${policy activated}
+      cmp ${policy empty} ${policy boot}
+      grep -Fx '{"owners":[1000],"schema":1,"ttl":60,"version":"1"}' ${
+        boot.environment.etc."pikanix/boot.json".source
+      }
       grep -F '"buildProbe":null' ${policy empty}
       grep -F '"currentSystem":{"users":[],"version":"1"}' ${policy empty}
       grep -F '"currentSystem":{"users":[1000],"version":"1"}' ${policy active}

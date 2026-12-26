@@ -1,8 +1,26 @@
+mod boot;
 use super::{
     action::{Stamp, managed_id},
     evidence::{store_name, system_output, validate_boot},
 };
 use anyhow::{Context, Result, ensure};
+pub(crate) use boot::{BootPlan, BootReading};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Target {
+    Runtime,
+    Boot,
+}
+
+impl Request {
+    pub(crate) fn target(&self) -> Target {
+        if self.boot_plan.is_some() {
+            Target::Boot
+        } else {
+            Target::Runtime
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Source {
@@ -32,6 +50,7 @@ pub(crate) struct Request {
     pub boot: String,
     pub profile: String,
     pub generation: Option<u64>,
+    pub boot_plan: Option<BootPlan>,
     pub issued: u64,
     pub expires: u64,
 }
@@ -42,6 +61,9 @@ pub(crate) struct Request {
 pub(crate) enum Phase {
     Pending,
     Revoked,
+    SettingProfile,
+    ProfileOnly,
+    ProfileFailed,
     Dispatched,
     Succeeded,
     Failed,
@@ -51,12 +73,14 @@ pub(crate) enum Phase {
 pub(crate) struct Observation {
     pub boot: String,
     pub running: String,
+    pub target: Option<BootReading>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Activation {
     pub request: Request,
     pub phase: Phase,
+    pub registered_generation: Option<u64>,
     // Preserve the first observed effect across a later boot. Bound
     // reconciliation storage to the first and most recent readings.
     pub observations: Vec<Observation>,
@@ -65,6 +89,32 @@ pub(crate) struct Activation {
 }
 
 impl Activation {
+    // A runtime trial does not consume the ability to reverse the last
+    // boot change. An outstanding request of either kind still blocks the
+    // shared queue. Runtime rollback retains its original ordering rule.
+    pub(crate) fn rollback_source(records: &[Self], target: Target) -> Result<(&Self, u64)> {
+        let prior = records
+            .iter()
+            .rev()
+            .find(|a| {
+                a.phase != Phase::Revoked
+                    && (target == Target::Runtime || a.request.target() == Target::Boot)
+            })
+            .context("no activation to restore")?;
+        let old = &prior.request;
+        ensure!(old.target() == target, "wrong rollback operation");
+        // Withdrawing an approval never undoes a handoff. The replacement
+        // administrator decision must use the latest recorded sequence.
+        let handoff = records
+            .iter()
+            .rev()
+            .map(|a| &a.request)
+            .find(|r| r.uid == old.uid && r.task == old.task)
+            .context("missing activation task")?
+            .handoff;
+        Ok((prior, handoff))
+    }
+
     pub(crate) fn prepare(previous: &[Activation], request: Request) -> Result<Self> {
         for prior in previous {
             ensure!(
@@ -85,26 +135,22 @@ impl Activation {
             }
         }
         if let Source::Restore(instance) = &request.source {
-            let prior = previous
-                .iter()
-                .rev()
-                .find(|a| a.phase != Phase::Revoked)
-                .context("no preceding activation to restore")?;
+            let (prior, handoff) = Self::rollback_source(previous, request.target())?;
             let old = &prior.request;
             ensure!(
                 matches!(old.source, Source::Build(_))
                     && old.instance == *instance
                     && request.uid == old.uid
                     && request.task == old.task
-                    && request.handoff == old.handoff
-                    && request.candidate == old.baseline
-                    && request.baseline == old.candidate,
-                "rollback must reverse the last activation on its original host task"
+                    && request.handoff == handoff
+                    && request.reverses(prior),
+                "rollback must reverse the selected change on its original task and current handoff"
             );
         }
         let pending = Self {
             request,
             phase: Phase::Pending,
+            registered_generation: None,
             observations: Vec::new(),
             acknowledged_on: None,
         };
@@ -134,7 +180,8 @@ impl Activation {
         ensure!(r.generation != Some(0), "invalid system generation");
         system_output(&r.baseline)?;
         system_output(&r.candidate)?;
-        ensure!(r.baseline != r.candidate, "candidate is already running");
+        r.validate_boot_plan()?;
+        self.validate_profile()?;
         // Names catch mismatched records. The host still has to verify the
         // exact output path of its independently pinned derivation.
         match &r.source {
@@ -150,9 +197,9 @@ impl Activation {
         if let Some(boot) = &self.acknowledged_on {
             validate_boot(boot)?;
             ensure!(
-                self.observations.last().is_some_and(|o| &o.boot == boot)
+                self.can_acknowledge_on(boot)
                     && self.unresolved()
-                    && (self.phase != Phase::Dispatched || boot != &r.boot),
+                    && (!self.phase.missing_exit() || boot != &r.boot),
                 "invalid resolution of uncertain activation"
             );
         }
@@ -192,7 +239,7 @@ impl Activation {
     }
 
     // The administrator approves and consumes the request in one transition.
-    // Persist it under the host lock BEFORE invoking switch-to-configuration test.
+    // Persist it under the host lock before starting the first command.
     pub(crate) fn dispatch(
         &mut self,
         instance: &str,
@@ -214,17 +261,25 @@ impl Activation {
             (live.issued..live.expires).contains(&now),
             "activation outside approval window"
         );
-        self.phase = Phase::Dispatched;
+        self.phase = if live.boot_plan.is_some() {
+            Phase::SettingProfile
+        } else {
+            Phase::Dispatched
+        };
         Ok(())
     }
 
     pub(crate) fn withdraw_before_start(&mut self, instance: &str) -> Result<()> {
         self.check_instance(instance)?;
         ensure!(
-            self.phase == Phase::Dispatched && self.observations.is_empty(),
+            self.phase.missing_exit() && self.observations.is_empty(),
             "cannot withdraw an observed or finished activation"
         );
-        self.phase = Phase::Revoked;
+        self.phase = if self.registered_generation.is_some() {
+            Phase::ProfileOnly
+        } else {
+            Phase::Revoked
+        };
         Ok(())
     }
 
@@ -233,6 +288,20 @@ impl Activation {
         instance: &str,
         success: bool,
         current: Option<String>,
+    ) -> Result<()> {
+        ensure!(
+            self.request.boot_plan.is_none(),
+            "expected a runtime change"
+        );
+        self.finish(instance, success, current, None)
+    }
+
+    fn finish(
+        &mut self,
+        instance: &str,
+        success: bool,
+        current: Option<String>,
+        target: Option<BootReading>,
     ) -> Result<()> {
         self.check_instance(instance)?;
         // Only the original invocation can report an exit. A recovery
@@ -253,12 +322,27 @@ impl Activation {
             self.observations.push(Observation {
                 boot: self.request.boot.clone(),
                 running,
+                target,
             });
         }
         Ok(())
     }
 
     pub(crate) fn observe(&mut self, instance: &str, current: String, boot: &str) -> Result<()> {
+        ensure!(
+            self.request.boot_plan.is_none(),
+            "expected a runtime change"
+        );
+        self.record_observation(instance, current, boot, None)
+    }
+
+    fn record_observation(
+        &mut self,
+        instance: &str,
+        current: String,
+        boot: &str,
+        target: Option<BootReading>,
+    ) -> Result<()> {
         self.check_instance(instance)?;
         ensure!(
             self.phase != Phase::Pending && self.blocks(),
@@ -269,6 +353,7 @@ impl Activation {
         let observation = Observation {
             boot: boot.into(),
             running: current,
+            target,
         };
         self.observations.truncate(1);
         if self.observations.first() != Some(&observation) {
@@ -277,17 +362,21 @@ impl Activation {
         Ok(())
     }
 
+    fn can_acknowledge_on(&self, boot: &str) -> bool {
+        self.observations.last().is_some_and(|o| {
+            o.boot == boot && (self.request.target() == Target::Runtime || o.target.is_some())
+        })
+    }
+
     pub(crate) fn acknowledge(&mut self, instance: &str, observed: &str, boot: &str) -> Result<()> {
         self.check_instance(instance)?;
         validate_boot(boot)?;
         ensure!(
-            self.blocks()
-                && self.running() == Some(observed)
-                && self.observations.last().is_some_and(|o| o.boot == boot),
+            self.blocks() && self.running() == Some(observed) && self.can_acknowledge_on(boot),
             "reconcile and review the exact running system first"
         );
         ensure!(
-            self.phase != Phase::Dispatched || boot != self.request.boot,
+            !self.phase.missing_exit() || boot != self.request.boot,
             "missing exit status, the original process could still be running on this boot"
         );
         self.acknowledged_on = Some(boot.to_owned());
@@ -301,17 +390,26 @@ impl Activation {
     fn unresolved(&self) -> bool {
         match self.phase {
             Phase::Revoked => false,
+            Phase::Succeeded if self.request.boot_plan.is_some() => {
+                self.verified_target().is_none()
+            }
             Phase::Succeeded => self
                 .observations
                 .last()
                 .is_none_or(|o| o.boot != self.request.boot || o.running != self.request.candidate),
-            Phase::Pending | Phase::Dispatched | Phase::Failed => true,
+            Phase::Pending
+            | Phase::Dispatched
+            | Phase::Failed
+            | Phase::SettingProfile
+            | Phase::ProfileOnly
+            | Phase::ProfileFailed => true,
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    mod boot;
     use super::*;
 
     const ID: &str = "0123456789abcdef0123456789abcdef";
@@ -333,6 +431,7 @@ mod tests {
             boot: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa".into(),
             profile: OLD.into(),
             generation: Some(42),
+            boot_plan: None,
             issued: 100,
             expires: 200,
         }
@@ -396,6 +495,7 @@ mod tests {
         a.observations.push(Observation {
             boot: request().boot,
             running: NEW.into(),
+            target: None,
         });
         assert!(a.validate().is_err());
         a.phase = Phase::Revoked;

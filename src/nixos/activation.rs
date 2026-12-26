@@ -1,8 +1,8 @@
 //! Only the local administrator can build or activate a host-pinned candidate.
 //! The user executor never opens the journal, passes a command, or chooses a path.
-use super::{current_system, policy::store_name};
+use super::{boot::Install, current_system, policy::store_name};
 use crate::domain::{
-    activation::{Request, Source},
+    activation::{BootPlan, BootReading, Request, Source, Target},
     evidence::{Facts, system_output},
 };
 use anyhow::{Context, Result, ensure};
@@ -54,6 +54,7 @@ pub(crate) struct Selection {
     pub boot: String,
     pub profile: String,
     pub generation: Option<u64>,
+    pub boot_plan: Option<BootPlan>,
     pub ttl: u64,
 }
 
@@ -123,24 +124,71 @@ pub(crate) fn running() -> Result<String> {
     Ok(system)
 }
 
-pub(crate) fn select(owner: u32, restore: Option<&str>) -> Result<Selection> {
-    let baseline = running()?;
-    let path =
-        fs::canonicalize("/etc/pikanix/activation.json").context("host activation disabled")?;
+pub(crate) fn boot_reading(baseline: &str) -> Result<BootReading> {
+    inspect_boot(baseline, None)
+}
+
+fn inspect_boot(baseline: &str, install: Option<Install<'_>>) -> Result<BootReading> {
+    let before = super::generations::inspect(baseline)?;
+    let files = super::boot::inspect(install)?;
     ensure!(
-        path == fs::canonicalize(format!("{baseline}/etc/pikanix/activation.json"))?,
-        "activation policy differs from running system"
+        super::generations::inspect(baseline)? == before,
+        "profile or boot files changed during inspection"
     );
-    let ttl = policy(&installed(&path, "pikanix-activation.json")?, owner)?;
-    let boot = super::boot_id()?;
     let Facts::Generations {
+        booted: Some(booted),
         profile: Some(profile),
-        generation,
+        generation: Some(generation),
         ..
-    } = super::generations::inspect(&baseline)?
+    } = before
     else {
-        anyhow::bail!("cannot establish the current system profile")
+        anyhow::bail!("cannot establish the booted system and numbered profile")
     };
+    system_output(&booted)?;
+    system_output(&profile)?;
+    let plan = BootPlan {
+        entry: files.entry,
+        fingerprint: files.fingerprint,
+        booted,
+        selected: files
+            .selected
+            .context("firmware did not report the selected boot entry")?,
+    };
+    Ok(BootReading {
+        profile,
+        generation,
+        system: files.system,
+        plan,
+    })
+}
+
+fn owner_policy(system: &str, owner: u32, name: &str, live: bool) -> Result<u64> {
+    let stored = fs::canonicalize(format!("{system}/etc/pikanix/{name}.json"))
+        .with_context(|| format!("missing {name} policy in selected system"))?;
+    if live {
+        ensure!(
+            stored == fs::canonicalize(format!("/etc/pikanix/{name}.json"))?,
+            "policy differs from running system"
+        );
+    }
+    policy(&installed(&stored, &format!("pikanix-{name}.json"))?, owner)
+}
+
+pub(crate) fn select(owner: u32, restore: Option<&str>, target: Target) -> Result<Selection> {
+    read_selection(owner, restore, target, None)
+}
+
+// Only the interval after a successful profile registration may have a
+// profile different from the boot loader's reviewed default.
+fn read_selection(
+    owner: u32,
+    restore: Option<&str>,
+    target: Target,
+    previous_loader: Option<&str>,
+) -> Result<Selection> {
+    let baseline = running()?;
+    let ttl = owner_policy(&baseline, owner, "activation", true)?;
+    let boot = super::boot_id()?;
     // Both pins reside in the same root-only directory as the host journal.
     let (source, candidate) = if let Some(instance) = restore {
         let target = fs::read_link(previous(instance)?).context("recovery baseline unavailable")?;
@@ -152,11 +200,66 @@ pub(crate) fn select(owner: u32, restore: Option<&str>) -> Result<Selection> {
         let pin = candidate(&installed(&path, "pikanix-candidate.json")?)?;
         (Source::Build(pin.derivation), pin.output)
     };
-    ensure!(candidate != baseline, "selected system is already running");
+    let (profile, generation, boot_plan) = match target {
+        Target::Runtime => {
+            let Facts::Generations {
+                profile: Some(profile),
+                generation,
+                ..
+            } = super::generations::inspect(&baseline)?
+            else {
+                anyhow::bail!("cannot establish the current system profile")
+            };
+            (profile, generation, None)
+        }
+        Target::Boot => {
+            ensure!(
+                owner_policy(&baseline, owner, "boot", true)? == ttl,
+                "inconsistent boot policy"
+            );
+            let reading = inspect_boot(
+                &baseline,
+                Some(Install {
+                    candidate: &candidate,
+                    reserve_rollback: restore.is_none(),
+                }),
+            )?;
+            ensure!(
+                reading.system == previous_loader.unwrap_or(&reading.profile),
+                "system profile and reviewed loader target differ"
+            );
+            // A prior test can make the running system the candidate. Check
+            // the original boot target independently before promising an undo.
+            // It remains the loader default even after profile registration.
+            if restore.is_none() {
+                for name in ["activation", "boot"] {
+                    owner_policy(&reading.system, owner, name, false)
+                        .context("original profile lacks recovery authority")?;
+                }
+                activation_program(&reading.system)
+                    .context("original profile lacks a recovery program")?;
+            }
+            (
+                reading.profile,
+                Some(reading.generation),
+                Some(reading.plan),
+            )
+        }
+    };
+    match target {
+        Target::Runtime => ensure!(candidate != baseline, "selected system is already running"),
+        Target::Boot => {
+            // The destination needs the same recovery route after reboot.
+            for name in ["activation", "boot"] {
+                owner_policy(&candidate, owner, name, false)?;
+            }
+        }
+    }
     Ok(Selection {
         baseline,
         source,
         candidate,
+        boot_plan,
         ttl,
         boot,
         profile,
@@ -229,6 +332,21 @@ fn link(path: &str, expected: &str) -> Result<()> {
     Ok(())
 }
 
+fn activation_program(path: &str) -> Result<()> {
+    let system = fs::symlink_metadata(path)?;
+    let script = fs::symlink_metadata(format!("{path}/bin/switch-to-configuration"))?;
+    ensure!(
+        system.is_dir()
+            && system.uid() == 0
+            && script.is_file()
+            && script.uid() == 0
+            && script.mode() & 0o111 != 0
+            && script.mode() & 0o222 == 0,
+        "invalid NixOS activation program"
+    );
+    Ok(())
+}
+
 impl Selection {
     fn result(&self) -> Result<String> {
         system_output(&self.candidate)?;
@@ -259,19 +377,7 @@ impl Selection {
             link(&previous(id)?, &self.candidate)?;
         }
         store(&self.baseline, &["--check-validity", &self.candidate])?;
-        let system = fs::symlink_metadata(&self.candidate)?;
-        let script =
-            fs::symlink_metadata(format!("{}/bin/switch-to-configuration", self.candidate))?;
-        ensure!(
-            system.is_dir()
-                && system.uid() == 0
-                && script.is_file()
-                && script.uid() == 0
-                && script.mode() & 0o111 != 0
-                && script.mode() & 0o222 == 0,
-            "invalid NixOS activation program"
-        );
-        Ok(())
+        activation_program(&self.candidate)
     }
 
     pub(crate) fn build(&self, owner: u32) -> Result<()> {
@@ -279,7 +385,7 @@ impl Selection {
         // Nix roots keep the reviewed build and the recovery baseline alive.
         // The administrator's durable pin already names the exact derivation.
         ensure!(
-            select(owner, None)? == *self,
+            select(owner, None, Target::Runtime)? == *self,
             "host inputs changed before build"
         );
         store(
@@ -288,15 +394,23 @@ impl Selection {
         )?;
         self.built()?;
         ensure!(
-            select(owner, None)? == *self,
+            select(owner, None, Target::Runtime)? == *self,
             "candidate or running system changed during build"
         );
         Ok(())
     }
 
+    fn previous_system(&self) -> &str {
+        if self.boot_plan.is_some() {
+            &self.profile
+        } else {
+            &self.baseline
+        }
+    }
+
     pub(crate) fn review(&self) -> Result<Changes> {
         self.built()?;
-        let before = closure(&self.baseline, &self.baseline)?;
+        let before = closure(&self.baseline, self.previous_system())?;
         let after = closure(&self.baseline, &self.candidate)?;
         Ok(Changes {
             added: after.difference(&before).cloned().collect(),
@@ -310,44 +424,104 @@ impl Selection {
             return Ok(());
         }
         let root = previous(instance)?;
-        store(&self.baseline, &["--check-validity", &self.baseline])?;
         store(
             &self.baseline,
-            &["--realise", &self.baseline, "--add-root", &root],
+            &["--check-validity", self.previous_system()],
         )?;
-        link(&root, &self.baseline)
+        store(
+            &self.baseline,
+            &["--realise", self.previous_system(), "--add-root", &root],
+        )?;
+        link(&root, self.previous_system())
     }
 
-    // Until this function returns, no activation process can have started.
-    pub(crate) fn preflight(&self, request: &Request) -> Result<RuntimeTest> {
+    fn pins(&self, request: &Request) -> Result<()> {
+        self.built()?;
+        if matches!(self.source, Source::Build(_)) {
+            link(&previous(&request.instance)?, self.previous_system())?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn preflight(&self, request: &Request) -> Result<HostCommand> {
+        self.pins(request)?;
         ensure!(
-            select(request.uid, request.source.restores())? == *self,
+            select(request.uid, request.source.restores(), request.target())? == *self,
             "selection changed at dispatch"
         );
-        if matches!(self.source, Source::Build(_)) {
-            link(&previous(&request.instance)?, &self.baseline)?;
-            link(&self.result()?, &self.candidate)?;
-        }
+        let mut job = match request.target() {
+            Target::Runtime => command(&format!("{}/bin/switch-to-configuration", self.candidate)),
+            Target::Boot => command(&format!("{}/sw/bin/nix-env", self.baseline)),
+        };
+        match request.target() {
+            Target::Runtime => job.arg("test"),
+            Target::Boot => job.args([
+                "--profile",
+                "/nix/var/nix/profiles/system",
+                "--set",
+                &self.candidate,
+            ]),
+        };
+        ensure_window(request)?;
+        Ok(HostCommand(job))
+    }
+
+    pub(crate) fn registered(&self, request: &Request) -> Result<u64> {
+        ensure!(request.target() == Target::Boot, "expected a boot change");
+        self.pins(request)?;
+        let mut live = read_selection(
+            request.uid,
+            request.source.restores(),
+            Target::Boot,
+            Some(&self.profile),
+        )?;
+        let generation = live.generation.context("missing registered generation")?;
         ensure!(
-            (request.issued..request.expires).contains(&now()?),
-            "activation expired before dispatch"
+            live.profile == self.candidate && live.generation != self.generation,
+            "system profile registration unverified"
         );
-        Ok(RuntimeTest(command(&format!(
-            "{}/bin/switch-to-configuration",
-            self.candidate
-        ))))
+        // Only the profile and generation were meant to change.
+        live.profile.clone_from(&self.profile);
+        live.generation = self.generation;
+        ensure!(
+            live == *self,
+            "host inputs changed after profile registration"
+        );
+        ensure_window(request)?;
+        Ok(generation)
+    }
+
+    pub(crate) fn preflight_loader(
+        &self,
+        request: &Request,
+        generation: u64,
+    ) -> Result<HostCommand> {
+        let mut job = command(&format!("{}/bin/switch-to-configuration", self.candidate));
+        job.arg("boot");
+        ensure!(
+            self.registered(request)? == generation,
+            "profile changed before loader update"
+        );
+        Ok(HostCommand(job))
     }
 }
 
-pub(crate) struct RuntimeTest(Command);
+fn ensure_window(request: &Request) -> Result<()> {
+    ensure!(
+        (request.issued..request.expires).contains(&now()?),
+        "activation expired before dispatch"
+    );
+    Ok(())
+}
 
-impl RuntimeTest {
+pub(crate) struct HostCommand(Command);
+
+impl HostCommand {
     pub(crate) fn run(mut self) -> Result<Option<bool>> {
         let status = self
             .0
-            .arg("test")
             .status()
-            .context("cannot confirm activation command outcome")?;
+            .context("cannot confirm host command outcome")?;
         Ok(status.code().map(|code| code == 0))
     }
 }

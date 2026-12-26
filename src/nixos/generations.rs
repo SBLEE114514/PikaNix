@@ -56,7 +56,7 @@ fn profile(root: &Path) -> Option<(Option<u64>, String)> {
     Some((Some(generation), closure(root, &path)?))
 }
 
-fn read_boot_file(dir: impl AsFd, path: &Path, limit: u64) -> io::Result<Vec<u8>> {
+pub(super) fn read_boot_file(dir: impl AsFd, path: &Path, limit: u64) -> io::Result<Vec<u8>> {
     let file = fs::File::from(openat2(
         dir,
         path,
@@ -76,23 +76,24 @@ fn read_boot_file(dir: impl AsFd, path: &Path, limit: u64) -> io::Result<Vec<u8>
     Ok(bytes)
 }
 
+// efivarfs prefixes a NUL-terminated UTF-16LE variable with its attributes.
+pub(super) fn efi_string(bytes: &[u8], attributes: u32) -> Option<String> {
+    let data = bytes
+        .strip_prefix(&attributes.to_le_bytes())?
+        .strip_suffix(&[0, 0])?;
+    let (words, []) = data.as_chunks::<2>() else {
+        return None;
+    };
+    char::decode_utf16(words.iter().map(|&b| u16::from_le_bytes(b)))
+        .collect::<std::result::Result<_, _>>()
+        .ok()
+}
+
 fn requested_entry(root: &Path) -> Option<(BootSource, String)> {
     let var = root
         .join("sys/firmware/efi/efivars/LoaderEntryOneShot-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f");
     match read_boot_file(CWD, &var, 1024) {
-        Ok(bytes) => {
-            // efivarfs attributes (nonvolatile, boot and runtime access)
-            // followed by a NUL-terminated UTF-16LE entry ID.
-            let data = bytes.strip_prefix(&[7, 0, 0, 0])?.strip_suffix(&[0, 0])?;
-            let (words, []) = data.as_chunks::<2>() else {
-                return None;
-            };
-            let id = words
-                .iter()
-                .map(|&b| u16::from_le_bytes(b))
-                .collect::<Vec<_>>();
-            Some((BootSource::OneShot, String::from_utf16(&id).ok()?))
-        }
+        Ok(bytes) => Some((BootSource::OneShot, efi_string(&bytes, 7)?)),
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             let bytes = read_boot_file(CWD, &root.join("boot/loader/loader.conf"), 16384).ok()?;
             let config = std::str::from_utf8(&bytes).ok()?;
@@ -125,12 +126,17 @@ fn read_entry(root: &Path, id: &str) -> Option<Vec<u8>> {
     // A counted filename or case variant can refer to the same entry ID.
     // Decline those and stop if the directory cannot be checked completely.
     let mut found = false;
-    for (i, entry) in dir.by_ref().enumerate() {
-        if i >= 512 {
-            return None;
-        }
+    let mut count = 0;
+    for entry in dir.by_ref() {
         let entry = entry.ok()?;
         let filename = entry.file_name().to_str().ok()?;
+        if matches!(filename, "." | "..") {
+            continue;
+        }
+        count += 1;
+        if count > 512 {
+            return None;
+        }
         let plain = filename.split_once('+').map_or(filename, |(base, _)| base);
         if filename.eq_ignore_ascii_case(id) || plain.eq_ignore_ascii_case(stem) {
             if found || filename != id {
@@ -151,6 +157,10 @@ fn boot_candidate(root: &Path) -> Option<(BootSource, String)> {
     let (source, id) = requested_entry(root)?;
     let bytes = read_entry(root, &id)?;
     let text = std::str::from_utf8(&bytes).ok()?;
+    Some((source, entry_system(root, text)?))
+}
+
+pub(super) fn entry_system(root: &Path, text: &str) -> Option<String> {
     if text.contains('\0')
         || !unique(text, "linux")?.starts_with('/')
         || settings(text, "efi").next().is_some()
@@ -170,7 +180,7 @@ fn boot_candidate(root: &Path) -> Option<(BootSource, String)> {
         .strip_suffix("/init")?;
     let system = closure(root, Path::new(path))?;
     let init = fs::symlink_metadata(root.join(path.strip_prefix('/')?).join("init")).ok()?;
-    (init.is_file() && init.permissions().mode() & 0o111 != 0).then_some((source, system))
+    (init.is_file() && init.permissions().mode() & 0o111 != 0).then_some(system)
 }
 
 fn settings<'a>(text: &'a str, key: &'a str) -> impl Iterator<Item = &'a str> {
@@ -181,7 +191,7 @@ fn settings<'a>(text: &'a str, key: &'a str) -> impl Iterator<Item = &'a str> {
     })
 }
 
-fn unique<'a>(text: &'a str, key: &'a str) -> Option<&'a str> {
+pub(super) fn unique<'a>(text: &'a str, key: &'a str) -> Option<&'a str> {
     let mut values = settings(text, key);
     let first = values.next()?;
     values.next().is_none().then_some(first)

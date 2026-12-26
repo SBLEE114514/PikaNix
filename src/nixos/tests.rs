@@ -264,3 +264,20 @@ fn trials_bind_only_the_runtime_closure_and_never_rerun_on_recovery() {
         );
     }
 }
+
+#[test]
+fn a_writer_inherited_until_exec_cannot_truncate_a_receipt_or_stall_forever() {
+    let (reader, mut writer) = std::io::pipe().unwrap();
+    writer.write_all(b"one\n").unwrap();
+    let inherited = writer.try_clone().unwrap();
+    drop(writer);
+    let close = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(30));
+        drop(inherited);
+    });
+    let result = read_result(reader, Instant::now() + Duration::from_secs(2));
+    close.join().unwrap();
+    assert_eq!(result.unwrap(), "one\n");
+    let (reader, _held) = std::io::pipe().unwrap();
+    assert!(read_result(reader, Instant::now()).is_err());
+}

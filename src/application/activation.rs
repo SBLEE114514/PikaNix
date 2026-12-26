@@ -4,7 +4,7 @@
 //! time the administrator spends reading a prepared change.
 use super::execution::instance_id;
 use crate::{
-    domain::activation::{Activation, Phase, Request},
+    domain::activation::{Activation, BootReading, Phase, Request, Target},
     nixos::activation::{self as host, Changes, Selection},
     storage::activation::Journal,
 };
@@ -34,6 +34,7 @@ impl Key {
             source: selection.source.clone(),
             boot: selection.boot.clone(),
             generation: selection.generation,
+            boot_plan: selection.boot_plan.clone(),
             profile: selection.profile.clone(),
         })
     }
@@ -45,42 +46,49 @@ pub(crate) fn build(owner: u32) -> Result<String> {
         !journal.records.iter().any(Activation::blocks),
         "resolve outstanding activation first"
     );
-    let selection = host::select(owner, None)?;
+    let selection = host::select(owner, None, Target::Runtime)?;
     // Only activation is serialized. Each immutable output has its own root.
     drop(journal);
     selection.build(owner)?;
     Ok(selection.candidate)
 }
 
-pub(crate) fn prepare(key: Key) -> Result<(Activation, Changes)> {
+pub(crate) fn prepare(key: Key, target: Target) -> Result<(Activation, Changes)> {
     let mut journal = Journal::open()?;
-    review(&mut journal, key, None)
+    review(&mut journal, key, None, target)
 }
 
-pub(crate) fn prepare_restore(instance: &str, action: String) -> Result<(Activation, Changes)> {
+pub(crate) fn prepare_restore(
+    instance: &str,
+    action: String,
+    target: Target,
+) -> Result<(Activation, Changes)> {
     let mut journal = Journal::open()?;
-    let previous = &journal
-        .records
-        .iter()
-        .rev()
-        .find(|a| a.phase != Phase::Revoked)
-        .context("no activation to restore")?
-        .request;
-    ensure!(previous.instance == instance, "select the last activation");
+    let (record, handoff) = Activation::rollback_source(&journal.records, target)?;
+    let previous = &record.request;
+    ensure!(
+        previous.instance == instance,
+        "select the latest eligible activation"
+    );
     let key = Key {
         uid: previous.uid,
         task: previous.task,
         action,
-        handoff: previous.handoff,
+        handoff,
     };
-    review(&mut journal, key, Some(instance))
+    review(&mut journal, key, Some(instance), target)
 }
 
-fn review(journal: &mut Journal, key: Key, restore: Option<&str>) -> Result<(Activation, Changes)> {
-    let selection = host::select(key.uid, restore)?;
+fn review(
+    journal: &mut Journal,
+    key: Key,
+    restore: Option<&str>,
+    target: Target,
+) -> Result<(Activation, Changes)> {
+    let selection = host::select(key.uid, restore, target)?;
     let diff = selection.review()?;
     ensure!(
-        selection == host::select(key.uid, restore)?,
+        selection == host::select(key.uid, restore, target)?,
         "host selection changed during review"
     );
     let request = key.bind(&selection, instance_id()?, host::now()?)?;
@@ -98,7 +106,7 @@ fn latest(journal: &mut Journal) -> Result<&mut Activation> {
 }
 
 pub(crate) fn history() -> Result<Vec<Activation>> {
-    Ok(Journal::open()?.records)
+    Ok(Journal::open()?.into_records())
 }
 
 pub(crate) fn revoke(instance: &str) -> Result<Activation> {
@@ -109,7 +117,7 @@ pub(crate) fn revoke(instance: &str) -> Result<Activation> {
 }
 
 fn recheck(request: &Request) -> Result<(Selection, Request)> {
-    let selection = host::select(request.uid, request.source.restores())?;
+    let selection = host::select(request.uid, request.source.restores(), request.target())?;
     let key = Key {
         uid: request.uid,
         task: request.task,
@@ -133,12 +141,17 @@ pub(crate) fn inspect(instance: &str) -> Result<(Activation, Changes)> {
     Ok((record.clone(), diff))
 }
 
-pub(crate) fn activate(instance: &str, candidate: &str, restore: bool) -> Result<Activation> {
+pub(crate) fn activate(
+    instance: &str,
+    candidate: &str,
+    target: Target,
+    restore: bool,
+) -> Result<Activation> {
     let mut journal = Journal::open()?;
     let activation = latest(&mut journal)?;
     let request = &activation.request;
     ensure!(
-        request.source.restores().is_some() == restore,
+        request.target() == target && request.source.restores().is_some() == restore,
         "wrong activation operation"
     );
     let (selection, live) = recheck(request)?;
@@ -167,29 +180,122 @@ pub(crate) fn activate(instance: &str, candidate: &str, restore: bool) -> Result
         .run()
         .context("dispatch recorded, inspect activation show before recovery")?
         .context("activation interrupted, reconcile without replay")?;
-    latest(&mut journal)?.receipt(instance, exit, host::running().ok())?;
+    match target {
+        Target::Runtime => latest(&mut journal)?.receipt(instance, exit, host::running().ok())?,
+        Target::Boot => update_loader(&mut journal, &selection, &live, exit)?,
+    }
     journal
         .commit()
         .context("receipt uncertain, inspect activation show")?;
     Ok(latest(&mut journal)?.clone())
 }
 
+fn update_loader(
+    journal: &mut Journal,
+    selection: &Selection,
+    live: &Request,
+    profile_exit: bool,
+) -> Result<()> {
+    let instance = &live.instance;
+    if !profile_exit {
+        latest(journal)?.stop_after_profile(instance, false)?;
+        return Ok(());
+    }
+    let generation = match selection.registered(live) {
+        Ok(generation) => generation,
+        Err(error) => {
+            latest(journal)?.stop_after_profile(instance, true)?;
+            journal.commit()?;
+            return Err(error.context(
+                "profile command succeeded, loader update withheld, inspect activation show",
+            ));
+        }
+    };
+    let before = latest(journal)?.clone();
+    latest(journal)?.dispatch_loader(instance, generation)?;
+    if let Err(error) = journal.commit() {
+        // There has been no loader process. Try to use the previous receipt
+        // reservation only if the original bytes are still current on disk.
+        *latest(journal)? = before;
+        latest(journal)?.stop_after_profile(instance, true)?;
+        journal
+            .commit()
+            .context("cannot record profile exit, inspect activation show")?;
+        return Err(error.context("profile changed, could not reserve a loader receipt"));
+    }
+    let job = match selection.preflight_loader(live, generation) {
+        Ok(job) => job,
+        Err(error) => {
+            latest(journal)?.withdraw_before_start(instance)?;
+            journal.commit()?;
+            return Err(error.context(
+                "profile changed, loader withheld before start, inspect activation show",
+            ));
+        }
+    };
+    let exit = job
+        .run()
+        .context("loader dispatch recorded, inspect activation show before recovery")?
+        .context("loader exit unknown, reconcile without replay")?;
+    let running = host::running().ok();
+    let target = running
+        .as_deref()
+        .and_then(|path| host::boot_reading(path).ok());
+    latest(journal)?.boot_receipt(instance, exit, running, target)
+}
+
+pub(crate) fn boot_status() -> Result<(String, BootReading)> {
+    let _locked = Journal::open()?;
+    let running = host::running()?;
+    let reading = host::boot_reading(&running)?;
+    Ok((running, reading))
+}
+
 pub(crate) fn reconcile(instance: &str) -> Result<Activation> {
     let mut journal = Journal::open()?;
     let last = latest(&mut journal)?;
     ensure!(last.phase != Phase::Pending, "not dispatched");
-    last.observe(instance, host::running()?, &crate::nixos::boot_id()?)?;
+    let running = host::running()?;
+    let boot = crate::nixos::boot_id()?;
+    match last.request.target() {
+        Target::Runtime => last.observe(instance, running, &boot)?,
+        Target::Boot => {
+            let target = host::boot_reading(&running).ok();
+            last.observe_boot(instance, running, &boot, target)?;
+        }
+    }
     journal.commit()?;
     Ok(latest(&mut journal)?.clone())
 }
 
-pub(crate) fn acknowledge(instance: &str, observed: &str) -> Result<Activation> {
+pub(crate) fn acknowledge(
+    instance: &str,
+    observed: &str,
+    profile: Option<&str>,
+    entry: Option<&str>,
+) -> Result<Activation> {
     let mut journal = Journal::open()?;
     ensure!(
         host::running()? == observed,
         "running system changed since review"
     );
-    latest(&mut journal)?.acknowledge(instance, observed, &crate::nixos::boot_id()?)?;
+    let record = latest(&mut journal)?;
+    match record.request.target() {
+        Target::Runtime => ensure!(
+            profile.is_none() && entry.is_none(),
+            "runtime change has no boot review"
+        ),
+        Target::Boot => {
+            let target = host::boot_reading(observed)?;
+            ensure!(
+                profile == Some(&target.profile)
+                    && entry == Some(&target.plan.entry)
+                    && record.observations.last().and_then(|o| o.target.as_ref()) == Some(&target),
+                "reconcile and review the current --profile and --entry before acknowledging"
+            );
+        }
+    }
+    record.acknowledge(instance, observed, &crate::nixos::boot_id()?)?;
     journal.commit()?;
     Ok(latest(&mut journal)?.clone())
 }

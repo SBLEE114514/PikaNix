@@ -9,7 +9,18 @@ const CANDIDATE: &str = "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-nixos-syste
 fn no_user_authority_or_implicit_elevation_for_host_activation() {
     let s = State::new();
     let help = s.ok(&["activation", "--help"]);
-    for command in ["build", "prepare", "show", "revoke", "test", "reconcile"] {
+    for command in [
+        "build",
+        "prepare",
+        "show",
+        "revoke",
+        "test",
+        "reconcile",
+        "prepare-boot",
+        "boot",
+        "prepare-boot-rollback",
+        "boot-rollback",
+    ] {
         assert!(help.contains(command), "{help}");
     }
     assert!(!s.ok(&["capability", "list"]).contains("activation"));
@@ -39,6 +50,20 @@ fn no_user_authority_or_implicit_elevation_for_host_activation() {
         ],
         &["show"],
         &["test", INSTANCE, "--candidate", CANDIDATE],
+        &[
+            "prepare-boot",
+            "--owner",
+            &uid,
+            "--task",
+            "1",
+            "--action",
+            "next",
+            "--handoff",
+            "0",
+        ],
+        &["prepare-boot-rollback", INSTANCE, "--action", "restore"],
+        &["boot", INSTANCE, "--candidate", CANDIDATE],
+        &["boot-rollback", INSTANCE, "--candidate", CANDIDATE],
         &["revoke", INSTANCE],
         &["reconcile", INSTANCE],
     ] {
@@ -66,6 +91,33 @@ fn do_not_accept_expressions_arbitrary_commands_or_implicit_activation() {
         ][..],
         &["activation", "prepare", "--owner", "1000", "--task", "1"],
         &["activation", "test", INSTANCE],
+        &["activation", "boot", INSTANCE],
+        &["activation", "boot-rollback", INSTANCE],
+        &[
+            "activation",
+            "boot",
+            INSTANCE,
+            "--candidate",
+            CANDIDATE,
+            "--reboot",
+        ],
+        &[
+            "activation",
+            "boot",
+            INSTANCE,
+            "--candidate",
+            CANDIDATE,
+            "--profile",
+            "other",
+        ],
+        &[
+            "activation",
+            "prepare-boot",
+            "--owner",
+            "1000",
+            "--task",
+            "1",
+        ],
         &[
             "activation",
             "test",

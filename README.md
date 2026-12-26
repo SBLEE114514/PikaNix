@@ -119,7 +119,7 @@ After an interruption, use **`pikanix plan resume`** to continue the latest unfi
 To resume after a reboot, save a baseline with `pikanix plan track candidate.json`, then run `pikanix plan verify` on the next boot. Use `plan verify --live` after a temporary switch and `plan verify --recovery` after restoring it. The [tracking guide](./docs/tracked-checks.md) explains how to read the boot, runtime and service evidence.
 
 > [!WARNING]
-> [Administrator activation](./docs/activation.md) defaults to off. `activation test` changes the running system immediately and can run privileged scripts that modify application data. A rollback needs separate approval. User checks and plan confirmation never trigger activation.
+> Administrator actions default to off. [Runtime activation](./docs/activation.md) changes the running system immediately. [Changing the boot default](./docs/boot.md) writes the system profile and EFI partition on supported systemd-boot machines. It never requests a reboot. Both can run privileged scripts. Each change and rollback requires separate approval.
 
 ### Try a tool
 
@@ -181,7 +181,7 @@ If a receipt is missing, inspect the original job before retrying. Follow [recon
 
 Tasks live in `$XDG_STATE_HOME/pikanix/tasks.json`. If the variable is unset or relative, the directory defaults to `~/.local/state/pikanix/`. Workflows use `workflows.json` there. Save plan files separately. Keep secrets out of arguments and evidence.
 
-Managed operations require task format v3 or newer, sessions and agent assignments v4, saved rules or approvals v5, new check groups v6 and tracked changes v7. Tool trial authorizations, results and declarations require v8. The administrator journal uses its own format v1. Upgrades preserve a byte-for-byte backup. Update the CLI, module and executor together for execution protocol v2. Before a downgrade, preserve the entire state directory and plans. Follow the [migration guide](./docs/task-progress.md#升级备份和回退) to inspect backups without replaying work.
+Managed operations require task format v3 or newer, sessions and agent assignments v4, saved rules or approvals v5, new check groups v6 and tracked changes v7. Tool trial authorizations, results and declarations require v8. The separate administrator journal stays at v1 until a persistent boot request or a rollback after handoff needs [v2](./docs/boot.md#日志与兼容). Upgrades preserve a byte-for-byte backup. Update the CLI, module and executor together for execution protocol v2. Before a downgrade, preserve the entire state directory and plans. Follow the [migration guide](./docs/task-progress.md#升级备份和回退) to inspect backups without replaying work.
 
 </details>
 
@@ -206,7 +206,7 @@ The **agent** plans, a **session** holds context and a **service** can trigger w
 
 ## Roadmap
 
-**Available today** · P6 introduced system checks and a separately approved user service restart. P7 adds check history and resumption. P8 and P9 support reusing read-only checks and comparing exports offline. P10 and P11 now cover temporary administrator activation, separately approved runtime rollback and verification across reboots. P12 supports trying jq and ripgrep and saving scoped declarations. Persistent boot changes are still planned.
+**Available today** · P6 introduced system checks and a separately approved user service restart. P7 adds check history and resumption. P8 and P9 support reusing read-only checks and comparing exports offline. P10 and P11 support runtime trials, changing the systemd-boot default on supported UEFI systems, separate rollback approval and verification across reboots. P12 supports trying jq and ripgrep and saving scoped declarations.
 
 **Target experience** · [A NixOS update across a reboot](./Agent-native-NixOS-v0.8.md#一次跨重启的系统更新)
 
@@ -231,7 +231,7 @@ The detailed guides are in Chinese.
 | Start here | What it covers |
 | --- | --- |
 | [Diagnostics and repair](./docs/diagnostics.md) · [Managed execution](./docs/managed-execution.md) | Module configuration, permissions, checks, restart recovery and VM testing |
-| [Runtime activation](./docs/activation.md) · [Tracked changes](./docs/tracked-checks.md) | Administrator approval, recovery, and independent verification |
+| [Runtime activation](./docs/activation.md) · [Boot changes](./docs/boot.md) · [Tracked changes](./docs/tracked-checks.md) | Administrator approval, recovery, and independent verification |
 | [Tool trials and declarations](./docs/environments.md) | Try pinned tools, save a project, user or system declaration and check availability |
 | [Task progress](./docs/task-progress.md) · [Local plans](./docs/local-plans.md) | Receipts, migration, handoff, plan editing and local inference |
 | [Workflows](./docs/workflows.md) · [External proposals](./docs/external-proposals.md) | Pinned dependencies, revision comparison and offline JSON review |
@@ -247,7 +247,7 @@ cargo check --workspace --locked
 cargo test --workspace --locked
 ```
 
-Run `nix flake check` for the package, CLI, module and probe. The separate [NixOS VM test](./nix/vm-test.nix) covers per-user isolation and reboot recovery. Run `nix build .#vm-test --no-link -L` on a builder with `kvm` and `nixos-test`. Use `nix build .#activation-test --no-link -L` for runtime activation and rollback in a separate guest. Run `nix build .#environment-test --no-link -L` for tool trials and declaration recovery.
+Run `nix flake check` for the package, CLI, module and probe. The separate [NixOS VM test](./nix/vm-test.nix) covers per-user isolation and reboot recovery. Run `nix build .#vm-test --no-link -L` on a builder with `kvm` and `nixos-test`. Use `nix build .#activation-test --no-link -L` for runtime activation and rollback in a separate guest. Use `nix build .#boot-test --no-link -L` for persistent changes and recovery through real UEFI guest boots. Run `nix build .#environment-test --no-link -L` for tool trials and declaration recovery.
 
 ## License
 
