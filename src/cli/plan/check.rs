@@ -1,4 +1,4 @@
-//! One terminal interaction for independent reads. No plan file, model,
+//! Shared terminal review for independent checks and the explicit tool trial. No plan file, model,
 //! policy edits or implicit approval from a non-interactive input stream.
 use super::{run_step, selection};
 use crate::{
@@ -76,7 +76,7 @@ pub(super) fn require_terminal() -> Result<()> {
     Ok(())
 }
 
-pub(super) fn require_executor() -> Result<()> {
+pub(in crate::cli) fn require_executor() -> Result<()> {
     ensure!(
         crate::gateway::socket_present(),
         "executor socket unavailable; check systemctl --user status pikanix-executor.service"
@@ -84,7 +84,7 @@ pub(super) fn require_executor() -> Result<()> {
     Ok(())
 }
 
-pub(super) fn confirm(out: &mut impl Write) -> Result<bool> {
+pub(in crate::cli) fn confirm(out: &mut impl Write) -> Result<bool> {
     out.flush()?;
     let mut answer = String::new();
     io::stdin()
@@ -111,14 +111,7 @@ pub(super) fn execute<'a>(
             cap.resource(),
             cap.description()
         )?;
-        let result = review(out, store, identity, t, cap).and_then(|reviewed| {
-            let snapshot = store.planning_snapshot()?;
-            ensure!(
-                snapshot.identity == identity && super::task(&snapshot.tasks, t.id)? == &reviewed,
-                "task changed after review"
-            );
-            run_step(store, identity, &reviewed, cap, &snapshot.rules)
-        });
+        let result = run_reviewed(out, store, identity, t, cap);
         match result {
             Err(e) => {
                 incomplete = true;
@@ -146,6 +139,22 @@ pub(super) fn execute<'a>(
     }
     ensure!(!incomplete, "some checks were not completed");
     Ok(())
+}
+
+pub(in crate::cli) fn run_reviewed(
+    out: &mut impl Write,
+    store: &Store,
+    identity: (u64, u64),
+    t: &Task,
+    cap: Capability,
+) -> Result<crate::gateway::Verified> {
+    let reviewed = review(out, store, identity, t, cap)?;
+    let snapshot = store.planning_snapshot()?;
+    ensure!(
+        snapshot.identity == identity && super::task(&snapshot.tasks, t.id)? == &reviewed,
+        "task changed after review"
+    );
+    run_step(store, identity, &reviewed, cap, &snapshot.rules)
 }
 
 fn review(

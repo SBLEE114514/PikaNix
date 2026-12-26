@@ -4,6 +4,7 @@
 pub(crate) mod activation;
 pub(crate) mod closure;
 pub(crate) mod config;
+pub(crate) mod environment;
 mod generations;
 pub(crate) use generations::boot_id;
 pub(crate) mod inference;
@@ -12,15 +13,18 @@ mod repair;
 mod services;
 mod space;
 use crate::{
-    application::execution::{Dispatch, Host, Mode, Report, Rule},
-    domain::capability::{Capability, probe_baseline},
+    application::execution::{Dispatch, Host, Mode, Report, Rule, Trial},
+    domain::{
+        capability::{Capability, Tool, probe_baseline},
+        evidence::{Facts, store_name},
+    },
 };
 use anyhow::{Context, Result, ensure};
 use policy::{load_policy, system_path};
-use rustix::fs::{OFlags, fcntl_setfl};
+use rustix::fs::{MemfdFlags, OFlags, fcntl_setfl, memfd_create};
 use std::{
     fs::{self, File},
-    io::Read,
+    io::{Read, Seek, Write},
     os::unix::{fs::OpenOptionsExt, process::CommandExt},
     process::{Child, Command, Stdio},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -34,6 +38,7 @@ pub(crate) enum Job {
     FailedServices,
     Space,
     Restart(Mode),
+    Trial(Tool, Mode),
     Build(Child),
     InspectOutput,
 }
@@ -55,22 +60,22 @@ fn collect(mut child: Child, deadline: Instant) -> Result<String> {
             // Only the client is killed. The daemon may have committed work.
             let _ = child.kill();
             let _ = child.wait();
-            anyhow::bail!("Nix client deadline exceeded; reconcile the existing action");
+            anyhow::bail!("child deadline exceeded; reconcile the existing action");
         }
         if let Some(status) = child.try_wait()? {
             ensure!(
                 status.success(),
-                "Nix client failed; inspect the existing action"
+                "child failed; inspect the existing action"
             );
             break;
         }
         std::thread::sleep(Duration::from_millis(10));
     }
-    let stream = child.stdout.take().context("missing Nix output")?;
+    let stream = child.stdout.take().context("missing command output")?;
     fcntl_setfl(&stream, OFlags::NONBLOCK)?;
     let mut value = String::new();
     stream.take(2049).read_to_string(&mut value)?;
-    ensure!(value.len() <= 2048, "oversized Nix reply");
+    ensure!(value.len() <= 2048, "oversized command output");
     Ok(value)
 }
 
@@ -147,6 +152,100 @@ fn verify_probe(rule: &Rule, deadline: Instant, dispatch: &impl Dispatch) -> Res
     Ok(probe.output.clone())
 }
 
+// Only the module supplies the executable, sandbox and closure. Each
+// capability version fixes the entire input, argument list and expected reply.
+fn sample(tool: Tool) -> (&'static str, &'static [&'static str]) {
+    match tool {
+        Tool::Jq => (
+            "[{\"name\":\"pika\",\"ready\":true},{\"name\":\"demo\",\"ready\":false}]\n",
+            &["-r", ".[] | select(.ready) | .name"],
+        ),
+        Tool::Ripgrep => (
+            "waiting: demo\nready: pika\n",
+            &[
+                "--no-config",
+                "--color=never",
+                "--line-number",
+                "^ready:",
+                "-",
+            ],
+        ),
+    }
+}
+
+fn trial_command(tool: Tool, pin: &Trial, paths: &str) -> Result<Command> {
+    let (input, args) = sample(tool);
+    let mut stdin = File::from(memfd_create("trial", MemfdFlags::CLOEXEC)?);
+    stdin.write_all(input.as_bytes())?;
+    stdin.rewind()?;
+    let mut cmd = Command::new(format!("{}/bin/bwrap", pin.sandbox));
+    cmd.current_dir("/")
+        .env_clear()
+        .stdin(stdin)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .args([
+            "--unshare-all",
+            "--new-session",
+            "--die-with-parent",
+            "--clearenv",
+            "--proc",
+            "/proc",
+            "--dev",
+            "/dev",
+            "--chdir",
+            "/",
+        ]);
+    ensure!(
+        paths.lines().any(|path| path == pin.output),
+        "missing trial package"
+    );
+    for path in paths.lines() {
+        store_name(path)?;
+        cmd.args(["--ro-bind", path, path]);
+    }
+    cmd.arg("--")
+        .arg(format!("{}/bin/{}", pin.output, tool.binary()))
+        .args(args);
+    close_descriptors(&mut cmd);
+    Ok(cmd)
+}
+
+fn trial(
+    tool: Tool,
+    mode: Mode,
+    pin: &Trial,
+    deadline: Instant,
+    dispatch: &impl Dispatch,
+) -> Result<Facts> {
+    // A later observation may attest to availability only. Never repeat an
+    // interrupted invocation to fabricate its original exit status.
+    let sample = if mode == Mode::Run {
+        let child = dispatch.submit(|| {
+            let mut paths = String::new();
+            File::open(format!("{}/store-paths", pin.closure))?
+                .take(65537)
+                .read_to_string(&mut paths)?;
+            ensure!(paths.len() <= 65536, "oversized trial closure");
+            let mut command = trial_command(tool, pin, &paths)?;
+            ensure!(Instant::now() < deadline, "trial expired");
+            Ok(command.spawn()?)
+        })?;
+        let result = collect(child, deadline)?;
+        let line = result
+            .strip_suffix('\n')
+            .context("incomplete trial output")?;
+        ensure!(line == tool.expected_sample(), "unexpected trial output");
+        Some(line.to_owned())
+    } else {
+        None
+    };
+    Ok(Facts::Trial {
+        output: pin.output.clone(),
+        sample,
+    })
+}
+
 impl Host for NixOS {
     type Job = Job;
     fn now(&self) -> Result<u64> {
@@ -162,6 +261,15 @@ impl Host for NixOS {
             | Capability::Generations
             | Capability::FailedServices
             | Capability::Space => current_system(),
+            Capability::Trial(tool) => {
+                let pin = rule.trial.as_ref().context("trial disabled")?;
+                let exe = format!("{}/bin/{}", pin.output, tool.binary());
+                ensure!(
+                    tool.valid_output(&pin.output) && fs::metadata(exe)?.is_file(),
+                    "missing trial executable"
+                );
+                Ok(format!("{} | trial={}", current_system()?, pin.output))
+            }
             Capability::Restart => Ok(format!(
                 "{} | unit={}",
                 current_system()?,
@@ -187,6 +295,7 @@ impl Host for NixOS {
             (Capability::FailedServices, _) => Ok(Job::FailedServices),
             (Capability::Space, _) => Ok(Job::Space),
             (Capability::Restart, mode) => Ok(Job::Restart(mode)),
+            (Capability::Trial(tool), mode) => Ok(Job::Trial(tool, mode)),
             (Capability::CurrentSystem, _) => Ok(Job::CurrentSystem),
             (Capability::BuildProbe, Mode::Reconcile) => Ok(Job::InspectOutput),
             (Capability::BuildProbe, Mode::Run) => {
@@ -214,6 +323,10 @@ impl Host for NixOS {
                 return services::inspect(baseline, deadline, dispatch).map(Report::Facts);
             }
             Job::Space => return space::inspect(deadline).map(Report::Facts),
+            Job::Trial(tool, mode) => {
+                let pin = rule.trial.as_ref().context("trial disabled")?;
+                return trial(tool, mode, pin, deadline, dispatch).map(Report::Facts);
+            }
             Job::Restart(mode) => {
                 let (system, unit) = baseline
                     .split_once(" | unit=")

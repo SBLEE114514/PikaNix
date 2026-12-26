@@ -1,6 +1,6 @@
 use crate::{
-    application::execution::{Probe, Rule},
-    domain::capability::Capability,
+    application::execution::{Probe, Rule, Trial},
+    domain::capability::{Capability, Tool},
 };
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -21,6 +21,19 @@ pub(super) struct Policy {
     space_readers: Option<Readers>,
     #[serde(skip_serializing_if = "Option::is_none")]
     restart_user_service: Option<Restart>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    try_jq: Option<TrialPolicy>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    try_ripgrep: Option<TrialPolicy>,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TrialPolicy {
+    users: Vec<u32>,
+    version: String,
+    output: String,
+    sandbox: String,
+    closure: String,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -107,6 +120,18 @@ pub(super) fn parse_policy(bytes: &[u8]) -> Result<Policy> {
             );
         }
     }
+    for (tool, trial) in [(Tool::Jq, &p.try_jq), (Tool::Ripgrep, &p.try_ripgrep)] {
+        if let Some(t) = trial {
+            ensure!(
+                valid_users(&t.users)
+                    && t.version == Capability::Trial(tool).version()
+                    && tool.valid_output(&t.output)
+                    && store_name(&t.sandbox)?.starts_with("bubblewrap-")
+                    && store_name(&t.closure)? == "closure-info",
+                "invalid trial policy"
+            );
+        }
+    }
     if let Some(r) = &p.restart_user_service {
         ensure!(
             r.version == Capability::Restart.version()
@@ -123,6 +148,7 @@ impl Policy {
     pub(super) fn rule(self, capability: Capability, system: &str) -> Result<Rule> {
         let mut probe = None;
         let mut unit = None;
+        let mut trial = None;
         let users = match capability {
             Capability::CurrentSystem => self.current_system.users,
             Capability::Generations => {
@@ -143,6 +169,19 @@ impl Policy {
                 unit = Some(r.unit);
                 r.users
             }
+            Capability::Trial(tool) => {
+                let t = match tool {
+                    Tool::Jq => self.try_jq,
+                    Tool::Ripgrep => self.try_ripgrep,
+                }
+                .context("trial disabled by policy")?;
+                trial = Some(Trial {
+                    output: t.output,
+                    sandbox: t.sandbox,
+                    closure: t.closure,
+                });
+                t.users
+            }
             Capability::BuildProbe => {
                 let b = self.build_probe.context("build disabled by policy")?;
                 probe = Some(Probe {
@@ -159,6 +198,7 @@ impl Policy {
             users,
             ttl: self.ttl,
             probe,
+            trial,
             unit,
         })
     }

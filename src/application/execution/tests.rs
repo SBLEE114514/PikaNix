@@ -162,6 +162,7 @@ impl Host for TestHost<'_> {
             version: "1".into(),
             ttl: 30,
             probe: None,
+            trial: None,
             unit: (cap == Capability::Restart).then(|| "demo.service".into()),
         })
     }
@@ -962,3 +963,5 @@ fn service_status_after_lost_response_never_proves_restart_or_permits_replay() {
     assert_eq!(host.calls.get(), 1);
     assert_eq!(host.checks.get(), 1);
 }
+
+mod environment;

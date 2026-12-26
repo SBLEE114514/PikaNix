@@ -1,6 +1,6 @@
 //! An editable local proposal, independent of task storage and gateway RPC.
 //! Never copy free text, credentials, approvals or execution history into it.
-mod check;
+pub(super) mod check;
 mod diff;
 mod history;
 mod preview;

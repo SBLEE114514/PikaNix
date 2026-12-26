@@ -2,6 +2,53 @@
 use anyhow::{Context, Result};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tool {
+    Jq,
+    Ripgrep,
+}
+
+impl Tool {
+    pub fn parse(name: &str) -> Result<Self> {
+        match name {
+            "jq" => Ok(Self::Jq),
+            "ripgrep" => Ok(Self::Ripgrep),
+            _ => anyhow::bail!("expected jq or ripgrep"),
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Jq => "jq",
+            Self::Ripgrep => "ripgrep",
+        }
+    }
+
+    pub fn binary(self) -> &'static str {
+        match self {
+            Self::Jq => "jq",
+            Self::Ripgrep => "rg",
+        }
+    }
+
+    pub(crate) fn expected_sample(self) -> &'static str {
+        match self {
+            Self::Jq => "pika",
+            Self::Ripgrep => "2:ready: pika",
+        }
+    }
+
+    pub(crate) fn valid_output(self, path: &str) -> bool {
+        super::evidence::store_name(path).is_ok_and(|name| {
+            name.strip_prefix(self.name())
+                .and_then(|version| version.strip_prefix('-'))
+                .is_some_and(|version| {
+                    version.starts_with(|c: char| c.is_ascii_digit()) && !version.ends_with(".drv")
+                })
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Capability {
     CurrentSystem,
     BuildProbe,
@@ -9,15 +56,18 @@ pub enum Capability {
     FailedServices,
     Space,
     Restart,
+    Trial(Tool),
 }
 
-pub const REGISTRY: [Capability; 6] = [
+pub const REGISTRY: [Capability; 8] = [
     Capability::CurrentSystem,
     Capability::BuildProbe,
     Capability::Generations,
     Capability::FailedServices,
     Capability::Space,
     Capability::Restart,
+    Capability::Trial(Tool::Jq),
+    Capability::Trial(Tool::Ripgrep),
 ];
 
 /// The v1 probe pins its system, recipe, and expected output together.
@@ -26,6 +76,11 @@ pub(crate) fn probe_baseline(system: &str, derivation: &str, output: &str) -> St
 }
 
 impl Capability {
+    // A later state check cannot attest to an earlier process invocation.
+    pub(crate) fn requires_receipt(self) -> bool {
+        matches!(self, Self::Restart | Self::Trial(_))
+    }
+
     pub(crate) fn read_only(self) -> bool {
         matches!(
             self,
@@ -78,6 +133,7 @@ impl Capability {
                     _ => unreachable!(),
                 }
             }
+            Self::Trial(_) => false,
             Self::CurrentSystem => baseline == reference,
             Self::BuildProbe => {
                 let Some((system, recipe)) = baseline.split_once(" | ") else {
@@ -106,6 +162,8 @@ impl Capability {
             Self::Restart => "systemd.restart-user-service",
             Self::CurrentSystem => "nixos.current-system",
             Self::BuildProbe => "nix.build-probe",
+            Self::Trial(Tool::Jq) => "nix.try-jq",
+            Self::Trial(Tool::Ripgrep) => "nix.try-ripgrep",
         }
     }
 
@@ -116,7 +174,8 @@ impl Capability {
             | Self::Generations
             | Self::FailedServices
             | Self::Space
-            | Self::Restart => "1",
+            | Self::Restart
+            | Self::Trial(_) => "1",
         }
     }
 
@@ -128,6 +187,8 @@ impl Capability {
             Self::Restart => "systemd:restart-user-service",
             Self::CurrentSystem => "nixos:current-system",
             Self::BuildProbe => "nix:probe",
+            Self::Trial(Tool::Jq) => "nix:try-jq",
+            Self::Trial(Tool::Ripgrep) => "nix:try-ripgrep",
         }
     }
 
@@ -145,6 +206,12 @@ impl Capability {
             }
             Self::CurrentSystem => "Inspect the running NixOS system store path",
             Self::BuildProbe => "Realise and verify the module's fixed offline probe",
+            Self::Trial(Tool::Jq) => {
+                "Filter built-in JSON with pinned jq in a temporary offline sandbox"
+            }
+            Self::Trial(Tool::Ripgrep) => {
+                "Search built-in text with pinned ripgrep in a temporary offline sandbox"
+            }
         }
     }
 }

@@ -1,4 +1,5 @@
 mod checks;
+pub(crate) mod environment;
 mod workflow;
 use super::{
     context::{ContextRecord, Sessions},
@@ -36,6 +37,8 @@ const CONTEXT_VERSION: u32 = 4;
 const POLICY_VERSION: u32 = 5;
 const CHECK_VERSION: u32 = 6;
 const TRACK_VERSION: u32 = 7;
+const ENVIRONMENT_VERSION: u32 = 8;
+const V7_BACKUP: &str = "tasks.v7.json.bak";
 const V6_BACKUP: &str = "tasks.v6.json.bak";
 const V5_BACKUP: &str = "tasks.v5.json.bak";
 const V4_BACKUP: &str = "tasks.v4.json.bak";
@@ -51,6 +54,7 @@ struct Loaded {
     sessions: Vec<Session>,
     rules: Vec<Preference>,
     checks: Vec<CheckGroup>,
+    declarations: Vec<environment::Record>,
 }
 
 impl Loaded {
@@ -88,6 +92,8 @@ struct Snapshot {
     policy: Option<PolicyRecord>,
     #[serde(skip_serializing_if = "Option::is_none")]
     checks: Option<Vec<checks::CheckRecord>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    declarations: Option<Vec<environment::Record>>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -111,6 +117,10 @@ struct Record {
     context: Option<ContextRecord>,
     #[serde(skip_serializing_if = "Option::is_none")]
     authority: Option<AuthorityRecord>,
+    // Mark the task independently so a missing declaration cannot turn
+    // an interrupted owner write into a manually reportable action.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    declaration_trial: Option<u64>,
 }
 
 impl Record {
@@ -127,6 +137,7 @@ impl Record {
             progress: Some(ProgressRecord::from(t)),
             paused: (version >= MANAGED_VERSION).then_some(t.paused),
             authority: (version >= POLICY_VERSION).then(|| AuthorityRecord::encode(t)),
+            declaration_trial: None,
             context: (version >= CONTEXT_VERSION).then(|| t.context.into()),
             parent: t.parent,
             executor: t.executor.clone(),
@@ -175,7 +186,7 @@ impl Record {
         task.executor = self.executor;
         match (version, self.progress) {
             (1, None) => {}
-            (OWNER_VERSION..=TRACK_VERSION, Some(progress)) => {
+            (OWNER_VERSION..=ENVIRONMENT_VERSION, Some(progress)) => {
                 progress.restore(&mut task, &self.status)?
             }
             _ => anyhow::bail!("progress does not match storage version"),
@@ -337,7 +348,11 @@ impl Store {
             });
         }
         for t in &mut state.tasks {
-            if t.closure.is_none()
+            // Completed trials can still be reviewed as the source of a new
+            // declaration. Fence a deny -> remove during that review as well.
+            let source =
+                matches!(capability, Capability::Trial(_)) && t.status() == Status::Completed;
+            if (t.closure.is_none() || source)
                 && t.request.scope == capability.resource()
                 && (agent.is_none() || t.context.agent == agent)
             {
@@ -415,7 +430,8 @@ impl Store {
                     && self.read_private(dir, V3_BACKUP)?.is_none()
                     && self.read_private(dir, V4_BACKUP)?.is_none()
                     && self.read_private(dir, V5_BACKUP)?.is_none()
-                    && self.read_private(dir, V6_BACKUP)?.is_none(),
+                    && self.read_private(dir, V6_BACKUP)?.is_none()
+                    && self.read_private(dir, V7_BACKUP)?.is_none(),
                 "{STATE} missing but a backup exists; inspect snapshots before continuing"
             );
             return Ok(Loaded {
@@ -425,11 +441,12 @@ impl Store {
                 sessions: vec![],
                 rules: vec![],
                 checks: vec![],
+                declarations: vec![],
             });
         };
         let data: Snapshot = serde_json::from_slice(&original).context("invalid tasks.json")?;
         ensure!(
-            (1..=TRACK_VERSION).contains(&data.version),
+            (1..=ENVIRONMENT_VERSION).contains(&data.version),
             "unsupported task storage version {}",
             data.version
         );
@@ -451,6 +468,22 @@ impl Store {
         ensure!(
             data.checks.is_some() == (data.version >= CHECK_VERSION),
             "checks do not match storage version"
+        );
+        ensure!(
+            data.declarations.is_some() == (data.version >= ENVIRONMENT_VERSION),
+            "declarations do not match storage version"
+        );
+        let links = data
+            .tasks
+            .iter()
+            .filter_map(|t| t.declaration_trial.map(|trial| (t.id, trial)));
+        ensure!(
+            links.eq(data
+                .declarations
+                .iter()
+                .flatten()
+                .map(|d| (d.task, d.trial))),
+            "declaration links do not match task records"
         );
         let rules = data
             .policy
@@ -477,6 +510,7 @@ impl Store {
             rules,
             sessions,
             tasks,
+            declarations: data.declarations.unwrap_or_default(),
             checks: vec![],
         };
         for record in data.checks.unwrap_or_default() {
@@ -487,6 +521,11 @@ impl Store {
             "tracking does not match storage version"
         );
         state.validate_tracking()?;
+        ensure!(
+            state.version >= ENVIRONMENT_VERSION || !state.needs_environment(),
+            "environment authority requires v8"
+        );
+        state.validate_declarations()?;
         Ok(state)
     }
 
@@ -494,7 +533,13 @@ impl Store {
         // A matching source-version backup means migration was interrupted.
         // Finish it on the next edit, even if that edit needs no new fields.
         state.validate_tracking()?;
-        let version = if state.version == TRACK_VERSION
+        state.validate_declarations()?;
+        let version = if state.version == ENVIRONMENT_VERSION
+            || state.needs_environment()
+            || (state.version == TRACK_VERSION && self.read_private(dir, V7_BACKUP)?.is_some())
+        {
+            ENVIRONMENT_VERSION
+        } else if state.version == TRACK_VERSION
             || state.checks.iter().any(|g| g.tracking.is_some())
             || (state.version == CHECK_VERSION && self.read_private(dir, V6_BACKUP)?.is_some())
         {
@@ -539,6 +584,7 @@ impl Store {
                 CONTEXT_VERSION => V4_BACKUP,
                 POLICY_VERSION => V5_BACKUP,
                 CHECK_VERSION => V6_BACKUP,
+                TRACK_VERSION => V7_BACKUP,
                 _ => anyhow::bail!("unsupported upgrade"),
             };
             if self.read_private(dir, backup)?.is_none() {
@@ -549,8 +595,9 @@ impl Store {
                 "existing {backup} does not match current data; preserve both files and inspect before upgrading"
             );
         }
-        let data = Snapshot {
+        let mut data = Snapshot {
             version,
+            declarations: (version >= ENVIRONMENT_VERSION).then(|| state.declarations.clone()),
             checks: (version >= CHECK_VERSION)
                 .then(|| state.checks.iter().map(Into::into).collect()),
             policy: (version >= POLICY_VERSION)
@@ -562,6 +609,10 @@ impl Store {
                 .map(|t| Record::from_task(t, version))
                 .collect(),
         };
+        for d in &state.declarations {
+            // validate_declarations checked the one-based task numbers.
+            data.tasks[usize::try_from(d.task - 1)?].declaration_trial = Some(d.trial);
+        }
         let bytes = serde_json::to_vec_pretty(&data)?;
         self.replace(dir, &bytes, state.original.as_deref(), STATE)
     }
@@ -650,6 +701,15 @@ impl Repository for Store {
             .iter_mut()
             .find(|t| t.id == id)
             .with_context(|| format!("task {id} not found"))?;
+        if state.declarations.iter().any(|record| record.task == id) {
+            ensure!(
+                matches!(
+                    change,
+                    Change::Complete { .. } | Change::Cancel | Change::Control { .. }
+                ),
+                "inspect the original declaration with env reconcile {id}"
+            );
+        }
         let mut updated = task.clone();
         updated.apply(change)?;
         if &updated != task {

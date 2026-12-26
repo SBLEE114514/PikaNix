@@ -149,7 +149,8 @@ impl Action {
                     Outcome::Unknown
                 };
                 let required_step = if expected == Outcome::Unknown
-                    && self.intent.capability == super::capability::Capability::Restart.name()
+                    && super::capability::Capability::lookup(&self.intent.capability)?
+                        .requires_receipt()
                 {
                     Step::NeedsReview
                 } else {

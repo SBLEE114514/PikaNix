@@ -60,6 +60,7 @@ pub(crate) fn action_id(cap: Capability) -> &'static str {
         Capability::Restart => "restart",
         Capability::CurrentSystem => "inspect",
         Capability::BuildProbe => "probe",
+        Capability::Trial(_) => "try",
     }
 }
 
@@ -218,6 +219,7 @@ pub(crate) fn request(cap: Capability) -> Request {
         Capability::Generations => "Report comparisons and unknown boot selection explicitly",
         Capability::FailedServices => "Report failures, available reasons and missing details",
         Capability::Space => "Report filesystem capacity separately from Store estimates",
+        Capability::Trial(_) => "Verify the fixed sample result against the pinned tool output",
         Capability::Restart => "Check the new active invocation of the selected user service",
         Capability::CurrentSystem => "Running system store path verified against the baseline",
         Capability::BuildProbe => "Fixed probe derivation, output path and content verified",

@@ -1,0 +1,148 @@
+{ module, pkgs }:
+{
+  name = "pikanix-environment";
+  nodes.machine = {
+    imports = [ module ];
+    environment.systemPackages = [ pkgs.util-linux ];
+    services.pikanix = {
+      enable = true;
+      readers = [ 1001 ];
+      tryJqUsers = [ 1000 ];
+      tryRipgrepUsers = [ 1000 ];
+      ttlSeconds = 120;
+    };
+    users.users = {
+      alice = {
+        uid = 1000;
+        isNormalUser = true;
+        linger = true;
+      };
+      bob = {
+        uid = 1001;
+        isNormalUser = true;
+        linger = true;
+      };
+    };
+  };
+
+  testScript = ''
+    import json
+    import shlex
+
+    machine.wait_for_unit("multi-user.target")
+    for name, uid in [("alice", 1000), ("bob", 1001)]:
+        machine.wait_for_unit(f"user@{uid}.service")
+        machine.wait_for_unit("pikanix-executor.service", user=name)
+        machine.wait_for_file(f"/run/user/{uid}/pikanix-executor.sock")
+        machine.succeed(f"su - {name} -c 'mkdir -m 700 trial'")
+
+    def user(command: str, name: str = "alice") -> str:
+        uid = {"alice": 1000, "bob": 1001}[name]
+        script = f"export XDG_RUNTIME_DIR=/run/user/{uid}; cd trial || exit 1; {command}"
+        return f"su - {name} -c " + shlex.quote(script)
+
+    def approve(args: str, name: str = "alice", *, reject: bool = False) -> None:
+        command = shlex.quote("pikanix env " + args)
+        terminal = f"printf 'yes\\n' | timeout 90 script -qec {command} /dev/null"
+        status, transcript = machine.execute(user(terminal, name))
+        # Timing out at a second prompt must never count as a refusal.
+        assert status in ((1, 2) if reject else (0,)), transcript
+
+    def check_file(scope: str, tool: str, output: str) -> None:
+        path = f"pikanix.{scope}.{tool}.json"
+        record = {"schema": 1, "scope": scope, "tool": tool, "output": output}
+        line = json.dumps(record, sort_keys=True, separators=(",", ":"))
+        machine.succeed(user(f"printf '%s\\n' {shlex.quote(line)} | cmp - {path}"))
+        machine.succeed(user(f"test -f {path} && test ! -L {path}"))
+
+    def system_targets() -> str:
+        return machine.succeed(
+            "readlink -e /run/current-system && (readlink /nix/var/nix/profiles/system || true)"
+        )
+
+    baseline = system_targets()
+    jq = "${pkgs.lib.getBin pkgs.jq}"
+    ripgrep = "${pkgs.lib.getBin pkgs.ripgrep}"
+    project = "pikanix.project.jq.json"
+    keep = "keep 1 --scope project"
+    apply = keep + " --apply"
+    state = "/home/alice/.local/state/pikanix/tasks.json"
+
+    with subtest("only authorised users can try the pinned examples"):
+        pid = machine.succeed("pgrep -u alice -x pikanix").strip()
+        assert pid.isdigit(), pid
+        machine.succeed(f'test "$(readlink /proc/{pid}/ns/net)" != "$(readlink /proc/1/ns/net)"')
+        policy = json.loads(machine.succeed("cat /etc/pikanix/policy.json"))
+        assert policy["tryJq"]["output"] == jq
+        assert policy["tryRipgrep"]["output"] == ripgrep
+        assert machine.succeed(user("pikanix agent list")).split() == ["pika", "Pika", "Agent", "default"]
+        approve("try jq", "bob", reject=True)
+        approve("try ripgrep", "bob", reject=True)
+        approve("try jq")
+        assert "Sample result: pika" in machine.succeed(user("pikanix env show 1"))
+        approve("resume 1")
+        trial = machine.succeed(user("pikanix task show 1"))
+        assert "Verified" in trial, trial
+        machine.succeed(user("test -z \"$(ls -A)\""))
+
+    with subtest("preview needs a scope and a piped approval cannot commit"):
+        before = machine.succeed(f"sha256sum {state}")
+        machine.fail(user("pikanix env keep 1"))
+        approve("keep 1 --apply", reject=True)
+        machine.succeed(user(f"pikanix env {keep}"))
+        machine.fail(user(f"printf 'yes\\n' | pikanix env {apply}"))
+        machine.succeed(user("test -z \"$(ls -A)\""))
+        assert machine.succeed(f"sha256sum {state}") == before
+
+    with subtest("reconcile verifies the original file without replaying the trial or write"):
+        approve(apply)
+        check_file("project", "jq", jq)
+        machine.fail(user(f"cat /home/alice/trial/{project}", "bob"))
+        stamp = user(f"stat -c '%d:%i:%s:%y:%z' {project}")
+        before = machine.succeed(stamp)
+        machine.succeed(user("pikanix env reconcile 2"))
+        machine.succeed(user(f"PATH={jq}/bin:$PATH pikanix env verify 2"))
+        machine.succeed(user("mkdir other && ln -s /bin/sh other/jq"))
+        machine.fail(user(f"PATH=$PWD/other:{jq}/bin:$PATH pikanix env verify 2"))
+        assert machine.succeed(stamp) == before
+        check_file("project", "jq", jq)
+        assert machine.succeed(user("pikanix task show 1")) == trial
+        machine.fail(user("pikanix task show 3"))
+
+    with subtest("user and system declarations are distinct choices for ripgrep"):
+        approve("try ripgrep")
+        assert "Sample result: 2:ready: pika" in machine.succeed(user("pikanix env show 3"))
+        for scope in ("user", "system"):
+            machine.succeed(user(f"pikanix env keep 3 --scope {scope}"))
+            machine.succeed(user(f"test ! -e pikanix.{scope}.ripgrep.json"))
+        approve("keep 3 --scope user --apply")
+        check_file("user", "ripgrep", ripgrep)
+        machine.succeed(user("test ! -e pikanix.system.ripgrep.json"))
+        machine.succeed(user(f"PATH={ripgrep}/bin:$PATH pikanix env verify 4"))
+        approve("keep 3 --scope system --apply")
+        check_file("system", "ripgrep", ripgrep)
+        machine.succeed(user("pikanix env reconcile 5"))
+        machine.fail(user(f"PATH={ripgrep}/bin:$PATH pikanix env verify 5"))
+        assert system_targets() == baseline
+
+    with subtest("a directory rename permits read-only review but a copy cannot substitute"):
+        saved = machine.succeed(f"sha256sum {state}")
+        machine.succeed(user("mv ../trial ../moved && mkdir -m 700 ../trial"))
+        machine.succeed(user(f"cp ../moved/{project} ."))
+        machine.fail(user("pikanix env reconcile 2"))
+        report = machine.succeed(user("cd ../moved && pikanix env reconcile 2"))
+        assert "Directory moved: /home/alice/trial -> /home/alice/moved" in report, report
+        machine.succeed(user("mv ../trial ../copy && mv ../moved ../trial"))
+        assert machine.succeed(f"sha256sum {state}") == saved
+
+    with subtest("duplicate submissions and manual edits cannot be overwritten"):
+        approve(apply, reject=True)
+        assert machine.succeed(stamp) == before
+        machine.succeed(user(f"printf 'local edit\\n' > {project}"))
+        approve(apply, reject=True)
+        machine.succeed(user(f"printf 'local edit\\n' | cmp - {project}"))
+        check_file("user", "ripgrep", ripgrep)
+        assert system_targets() == baseline
+        machine.fail("test -e /etc/pikanix/activation.json")
+  '';
+}

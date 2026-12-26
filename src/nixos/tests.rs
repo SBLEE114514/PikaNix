@@ -156,3 +156,111 @@ fn rejects_failed_client_extra_output_and_timeouts() {
     assert!(collect(child(&["-c", "printf '%5000s' flood"]), deadline).is_err());
     assert!(collect(child(&["-c", "while :; do :; done"]), Instant::now()).is_err());
 }
+
+#[test]
+fn trial_policy_separates_users_and_binds_both_store_paths_to_each_tool() {
+    use crate::domain::{capability::Tool, evidence::Facts};
+    let system = format!("/nix/store/{HASH}-nixos-system-test");
+    let sandbox = format!("/nix/store/{HASH}-bubblewrap-0.11.0");
+    let closure = format!("/nix/store/{HASH}-closure-info");
+    let parse = |v: &serde_json::Value| parse_policy(v.to_string().as_bytes());
+    let mut policy = fixture();
+    for (key, tool, owner, package) in [
+        ("tryJq", Tool::Jq, 2001, "jq-1.8.2-bin"),
+        ("tryRipgrep", Tool::Ripgrep, 2002, "ripgrep-15.1.0"),
+    ] {
+        let cap = Capability::Trial(tool);
+        assert!(parse(&policy).unwrap().rule(cap, &system).is_err());
+        let output = format!("/nix/store/{HASH}-{package}");
+        policy[key] = serde_json::json!({
+            "version": "1", "users": [owner], "output": output,
+            "sandbox": sandbox, "closure": closure
+        });
+        let rule = parse(&policy).unwrap().rule(cap, &system).unwrap();
+        assert_eq!(rule.users, [owner]);
+        assert_eq!(rule.trial.unwrap().output, output);
+        for (field, bad) in [
+            ("version", serde_json::json!("2")),
+            ("users", serde_json::json!([])),
+            ("users", serde_json::json!([0])),
+            ("sandbox", serde_json::json!("/bin/sh")),
+            ("closure", serde_json::json!(output)),
+            ("output", serde_json::json!(sandbox)),
+            ("output", serde_json::json!(format!("{output}/bin"))),
+            ("args", serde_json::json!(["--version"])),
+        ] {
+            let mut changed = policy.clone();
+            changed[key][field] = bad;
+            assert!(parse(&changed).is_err(), "{key}.{field}");
+        }
+        let baseline = format!("{system} | trial={output}");
+        let facts = Facts::Trial {
+            output: output.clone(),
+            sample: Some(tool.expected_sample().into()),
+        };
+        assert!(facts.matches(cap, &baseline, false));
+        assert!(!facts.matches(cap, &baseline, true));
+        let observation = Facts::Trial {
+            output: output.clone(),
+            sample: None,
+        };
+        assert!(!observation.matches(cap, &baseline, false));
+        assert!(observation.matches(cap, &baseline, true));
+        let fake = Facts::Trial {
+            output: output.clone(),
+            sample: Some("different".into()),
+        };
+        assert!(!fake.matches(cap, &baseline, false));
+        assert!(!facts.matches(cap, &format!("{baseline}2"), false));
+        assert!(!facts.matches(cap, &format!("unknown | trial={output}"), false));
+        assert!(!cap.matches_untyped(&baseline, &output, false));
+        let wrong_tool = if tool == Tool::Jq {
+            Tool::Ripgrep
+        } else {
+            Tool::Jq
+        };
+        assert!(!facts.matches(Capability::Trial(wrong_tool), &baseline, false));
+    }
+}
+
+#[test]
+fn trials_bind_only_the_runtime_closure_and_never_rerun_on_recovery() {
+    struct NoDispatch;
+    impl Dispatch for NoDispatch {
+        fn submit<T>(&self, _: impl FnOnce() -> Result<T>) -> Result<T> {
+            panic!("reconciliation must not dispatch the sample")
+        }
+    }
+    for (tool, package, binary) in [
+        (Tool::Jq, "jq-1.8.2-bin", "jq"),
+        (Tool::Ripgrep, "ripgrep-15.1.0", "rg"),
+    ] {
+        let output = format!("/nix/store/{HASH}-{package}");
+        let pin = Trial {
+            output: output.clone(),
+            sandbox: format!("/nix/store/{HASH}-bubblewrap-0.11.0"),
+            closure: format!("/nix/store/{HASH}-closure-info"),
+        };
+        let command = trial_command(tool, &pin, &output).unwrap();
+        assert_eq!(
+            command.get_program(),
+            std::ffi::OsStr::new(&format!("{}/bin/bwrap", pin.sandbox))
+        );
+        let args = command.get_args().collect::<Vec<_>>();
+        assert!(args.iter().any(|s| *s == "--unshare-all"));
+        assert!(args.iter().any(|s| *s == "--clearenv"));
+        assert!(
+            args.iter()
+                .any(|s| *s == std::ffi::OsStr::new(&format!("{output}/bin/{binary}")))
+        );
+        assert!(trial_command(tool, &pin, "").is_err());
+        assert!(trial_command(tool, &pin, &format!("{output}\n/home/user")).is_err());
+        assert_eq!(
+            trial(tool, Mode::Reconcile, &pin, Instant::now(), &NoDispatch).unwrap(),
+            Facts::Trial {
+                output,
+                sample: None
+            }
+        );
+    }
+}

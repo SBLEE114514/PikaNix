@@ -9,6 +9,8 @@ fn registry_lists_pinned_local_scopes_without_creating_or_authorizing_tasks() {
     for line in [
         "nixos.current-system\t1\tnixos:current-system",
         "nix.build-probe\t1\tnix:probe",
+        "nix.try-jq\t1\tnix:try-jq",
+        "nix.try-ripgrep\t1\tnix:try-ripgrep",
     ] {
         assert!(list.contains(line), "{list}");
     }

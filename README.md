@@ -121,6 +121,12 @@ To resume after a reboot, save a baseline with `pikanix plan track candidate.jso
 > [!WARNING]
 > [Administrator activation](./docs/activation.md) defaults to off. `activation test` changes the running system immediately and can run privileged scripts that modify application data. A rollback needs separate approval. User checks and plan confirmation never trigger activation.
 
+### Try a tool
+
+With [tool trials enabled](./docs/environments.md), run `pikanix env try jq` or `pikanix env try ripgrep` in a terminal. An offline sandbox runs a built-in example. The result includes a command for opening your own ordinary shell with that exact tool.
+
+To keep it, enter your configuration directory and run `pikanix env keep 1 --scope project`, replacing `1` with the trial task number. Choose `project`, `user` or `system` explicitly. Adding `--apply` asks to save **one new declaration**. A trusted Nix configuration can read it through `lib.environment`. Installation and activation are separate steps. Use `pikanix env verify 2` with the new declaration task number to check which executable is available.
+
 ### Available operations
 
 The [NixOS module](./nix/module.nix) defaults to off. An administrator selects eligible user IDs for each operation. With flakes enabled, `nix run .# -- capability list` lists the registry from this checkout even without the executor.
@@ -132,6 +138,8 @@ The [NixOS module](./nix/module.nix) defaults to off. An administrator selects e
 | `nix.store-space@1` | `nix:store-space` | Report filesystem capacity and estimate Store usage. No cleanup. |
 | `nixos.current-system@1` | `nixos:current-system` | Verify the Store path of the running system. |
 | `nix.build-probe@1` | `nix:probe` | Realise a fixed local derivation and verify the output, deriver and contents. User projects are outside its scope. |
+| `nix.try-jq@1` | `nix:try-jq` | Filter a built-in JSON sample with a pinned jq. |
+| `nix.try-ripgrep@1` | `nix:try-ripgrep` | Find a line in built-in text using a pinned ripgrep. |
 | `systemd.restart-user-service@1` | `systemd:restart-user-service` | Restart one preconfigured **user** service and check for a new active instance. |
 
 > [!WARNING]
@@ -173,7 +181,7 @@ If a receipt is missing, inspect the original job before retrying. Follow [recon
 
 Tasks live in `$XDG_STATE_HOME/pikanix/tasks.json`. If the variable is unset or relative, the directory defaults to `~/.local/state/pikanix/`. Workflows use `workflows.json` there. Save plan files separately. Keep secrets out of arguments and evidence.
 
-Managed operations require task format v3 or newer, sessions and agent assignments v4, saved rules or approvals v5, new check groups v6 and tracked changes v7. The administrator journal uses its own format v1. Upgrades preserve a byte-for-byte backup. Update the CLI, module and executor together for execution protocol v2. Before a downgrade, preserve the entire state directory and plans. Follow the [migration guide](./docs/task-progress.md#升级备份和回退) to inspect backups without replaying work.
+Managed operations require task format v3 or newer, sessions and agent assignments v4, saved rules or approvals v5, new check groups v6 and tracked changes v7. Tool trial authorizations, results and declarations require v8. The administrator journal uses its own format v1. Upgrades preserve a byte-for-byte backup. Update the CLI, module and executor together for execution protocol v2. Before a downgrade, preserve the entire state directory and plans. Follow the [migration guide](./docs/task-progress.md#升级备份和回退) to inspect backups without replaying work.
 
 </details>
 
@@ -198,7 +206,7 @@ The **agent** plans, a **session** holds context and a **service** can trigger w
 
 ## Roadmap
 
-**Available today** · P6 introduced system checks and a separately approved user service restart. P7 adds check history and resumption. P8 and P9 support reusing read-only checks and comparing exports offline. P10 and P11 now cover temporary administrator activation, separately approved runtime rollback and verification across reboots. Persistent boot changes are still planned.
+**Available today** · P6 introduced system checks and a separately approved user service restart. P7 adds check history and resumption. P8 and P9 support reusing read-only checks and comparing exports offline. P10 and P11 now cover temporary administrator activation, separately approved runtime rollback and verification across reboots. P12 supports trying jq and ripgrep and saving scoped declarations. Persistent boot changes are still planned.
 
 **Target experience** · [A NixOS update across a reboot](./Agent-native-NixOS-v0.8.md#一次跨重启的系统更新)
 
@@ -224,6 +232,7 @@ The detailed guides are in Chinese.
 | --- | --- |
 | [Diagnostics and repair](./docs/diagnostics.md) · [Managed execution](./docs/managed-execution.md) | Module configuration, permissions, checks, restart recovery and VM testing |
 | [Runtime activation](./docs/activation.md) · [Tracked changes](./docs/tracked-checks.md) | Administrator approval, recovery, and independent verification |
+| [Tool trials and declarations](./docs/environments.md) | Try pinned tools, save a project, user or system declaration and check availability |
 | [Task progress](./docs/task-progress.md) · [Local plans](./docs/local-plans.md) | Receipts, migration, handoff, plan editing and local inference |
 | [Workflows](./docs/workflows.md) · [External proposals](./docs/external-proposals.md) | Pinned dependencies, revision comparison and offline JSON review |
 | [Architecture v0.8](./Agent-native-NixOS-v0.8.md) · [P5 review](./docs/p5-review.md) | Design principles, acceptance scenarios and the review that informed P6 |
@@ -238,7 +247,7 @@ cargo check --workspace --locked
 cargo test --workspace --locked
 ```
 
-Run `nix flake check` for the package, CLI, module and probe. The separate [NixOS VM test](./nix/vm-test.nix) covers per-user isolation and reboot recovery. Run `nix build .#vm-test --no-link -L` on a builder with `kvm` and `nixos-test`. Use `nix build .#activation-test --no-link -L` for runtime activation and rollback in a separate guest.
+Run `nix flake check` for the package, CLI, module and probe. The separate [NixOS VM test](./nix/vm-test.nix) covers per-user isolation and reboot recovery. Run `nix build .#vm-test --no-link -L` on a builder with `kvm` and `nixos-test`. Use `nix build .#activation-test --no-link -L` for runtime activation and rollback in a separate guest. Run `nix build .#environment-test --no-link -L` for tool trials and declaration recovery.
 
 ## License
 

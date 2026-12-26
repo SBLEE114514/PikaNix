@@ -71,12 +71,20 @@ pub(crate) struct Probe {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Trial {
+    pub output: String,
+    pub sandbox: String,
+    pub closure: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Rule {
     pub capability: Capability,
     pub version: String,
     pub users: Vec<u32>,
     pub ttl: u64,
     pub probe: Option<Probe>,
+    pub trial: Option<Trial>,
     pub unit: Option<String>,
 }
 
@@ -176,7 +184,7 @@ impl Grant {
             .as_mut()
             .context("expected managed action")?;
         let cap = self.rule.capability;
-        let unresolved = self.mode == Mode::Reconcile && cap == Capability::Restart;
+        let unresolved = self.mode == Mode::Reconcile && cap.requires_receipt();
         let (receipt, reference) = match report {
             Report::Path { receipt, reference } => {
                 ensure!(
@@ -199,8 +207,7 @@ impl Grant {
         };
         execution.checked = Some(self.stamp.clone());
         if unresolved {
-            // A status read can never prove a restart, even if the unit is
-            // active. Save the observation without a successful verification.
+            // Current state cannot prove a restart or a successful trial.
             current.attempts[0].receipt = Some(Observation {
                 outcome: Outcome::Unknown,
                 evidence: reference,
@@ -314,12 +321,12 @@ pub(crate) fn approve(
 }
 
 fn check_target(t: &Task, cap: Capability, baseline: &str) -> Result<()> {
-    if cap == Capability::Restart
+    if cap.requires_receipt()
         && let Some(original) = t.actions.first()
     {
         ensure!(
             original.execution.is_some() && original.intent.baseline == baseline,
-            "restart target or baseline changed"
+            "target or baseline changed"
         );
     }
     Ok(())
@@ -381,8 +388,8 @@ fn reserve(
         );
     } else {
         ensure!(
-            call.capability != Capability::Restart || t.actions.is_empty(),
-            "only one restart per task"
+            !call.capability.requires_receipt() || t.actions.is_empty(),
+            "only one restart or trial per task"
         );
         ensure!(
             call.mode == Mode::Run
@@ -486,10 +493,13 @@ pub(crate) fn execute(
     })?;
     Ok(match call.mode {
         Mode::Run => "Verified",
-        Mode::Reconcile if call.capability == Capability::Restart => "NeedsReview",
+        Mode::Reconcile if call.capability.requires_receipt() => "NeedsReview",
         Mode::Reconcile => "Reconciled",
     })
 }
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod trial_tests;

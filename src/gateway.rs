@@ -158,7 +158,7 @@ pub(crate) fn submit_at(
     );
     if reply.status == "NeedsReview"
         && call.mode == Mode::Reconcile
-        && call.capability == Capability::Restart
+        && call.capability.requires_receipt()
     {
         let evidence = store.guarded((device, inode), call.task, |task, _| {
             let action = task.action(&call.action)?;
@@ -176,8 +176,13 @@ pub(crate) fn submit_at(
                 .evidence
                 .clone())
         })?;
+        let operation = if call.capability == Capability::Restart {
+            "restart"
+        } else {
+            "trial"
+        };
         anyhow::bail!(
-            "NeedsReview: current state only, restart outcome unknown. Evidence: {evidence}. Inspect pikanix action show {} {}. Do not replay.",
+            "NeedsReview: current state only, {operation} outcome unknown. Evidence: {evidence}. Inspect pikanix action show {} {}. Do not replay.",
             call.task,
             call.action
         );
@@ -315,6 +320,15 @@ mod tests {
         })
         .to_string();
         assert!(decode(json.as_bytes()).is_ok());
+        for name in ["nix.try-jq", "nix.try-ripgrep"] {
+            let trial = json.replace("nixos.current-system", name);
+            let (_, _, call) = decode(trial.as_bytes()).unwrap();
+            assert_eq!(call.capability.name(), name);
+            for field in ["args", "stdin", "shell", "path", "output", "env", "network"] {
+                let extra = format!(r#"{{"{field}":"untrusted",{}"#, &trial[1..]);
+                assert!(decode(extra.as_bytes()).is_err(), "{name} {field}");
+            }
+        }
         for key in [
             "approved", "agent", "decision", "uid", "executor", "shell", "path", "policy", "url",
             "send", "evidence",

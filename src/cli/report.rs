@@ -99,6 +99,10 @@ fn body(baseline: &str, facts: &Facts) -> String {
                 "Filesystem / {root} | Filesystem /nix/store {store} | Store allocated estimate={estimate} | reclaimable=unknown"
             )
         }
+        Facts::Trial { output, sample } => match sample {
+            Some(result) => format!("Sample result: {result} | Package: {output}"),
+            None => format!("Package present: {output} | Trial outcome unknown"),
+        },
         Facts::Restart {
             unit,
             before,

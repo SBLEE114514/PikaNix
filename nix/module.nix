@@ -20,8 +20,11 @@ let
     ++ cfg.serviceReaders
     ++ cfg.spaceReaders
     ++ cfg.restartUsers
+    ++ cfg.tryJqUsers
+    ++ cfg.tryRipgrepUsers
   );
   building = cfg.builders != [ ];
+  trials = cfg.tryJqUsers != [ ] || cfg.tryRipgrepUsers != [ ];
   activating = cfg.activationOwners != [ ];
   activationPolicy = builtins.toJSON {
     schema = 1;
@@ -34,6 +37,15 @@ let
     inherit users;
     version = "1";
   };
+  # Retain the executable and its runtime closure without adding it to PATH.
+  trial =
+    users: output:
+    rule users
+    // {
+      output = output.outPath;
+      sandbox = (pkgs.lib.getBin pkgs.bubblewrap).outPath;
+      closure = (pkgs.closureInfo { rootPaths = [ output ]; }).outPath;
+    };
   policyJSON = builtins.toJSON (
     {
       schema = 1;
@@ -50,6 +62,12 @@ let
             derivation = builtins.unsafeDiscardOutputDependency probe.drvPath;
             output = builtins.unsafeDiscardStringContext probe.outPath;
           };
+    }
+    // lib.optionalAttrs (cfg.tryJqUsers != [ ]) {
+      tryJq = trial cfg.tryJqUsers (pkgs.lib.getBin pkgs.jq);
+    }
+    // lib.optionalAttrs (cfg.tryRipgrepUsers != [ ]) {
+      tryRipgrep = trial cfg.tryRipgrepUsers (pkgs.lib.getBin pkgs.ripgrep);
     }
     // lib.optionalAttrs (cfg.generationReaders != [ ]) {
       generationReaders = rule cfg.generationReaders;
@@ -79,6 +97,8 @@ in
     };
     readers = uidList "Local user IDs allowed to inspect the running NixOS system.";
     builders = uidList "Local user IDs allowed to realise only the fixed PikaNix probe.";
+    tryJqUsers = uidList "Local user IDs allowed to try the pinned jq on a built-in JSON sample.";
+    tryRipgrepUsers = uidList "Local user IDs allowed to try the pinned ripgrep on a built-in text sample.";
     activationOwners = uidList ''
       Task owners for whom a local administrator may build and test a separately
       pinned NixOS candidate. Owners gain no privilege or automatic activation.
@@ -157,7 +177,10 @@ in
         PrivateTmp = true;
         ProtectSystem = "strict";
         ReadWritePaths = [ "%t" ];
-        RestrictAddressFamilies = [ "AF_UNIX" ];
+        # Bubblewrap uses NETLINK_ROUTE to configure its private loopback.
+        # Isolate the executor's network too. No IPv4/IPv6 sockets are allowed.
+        PrivateNetwork = lib.mkIf trials true;
+        RestrictAddressFamilies = [ "AF_UNIX" ] ++ lib.optional trials "AF_NETLINK";
         RestrictSUIDSGID = true;
         LockPersonality = true;
       };

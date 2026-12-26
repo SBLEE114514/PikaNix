@@ -12,6 +12,10 @@ pub(super) enum RecordedFacts {
 #[derive(Serialize, Deserialize)]
 #[serde(remote = "Facts", deny_unknown_fields, rename_all = "kebab-case")]
 enum FactsV1 {
+    Trial {
+        output: String,
+        sample: Option<String>,
+    },
     Generations {
         booted: Option<String>,
         profile: Option<String>,

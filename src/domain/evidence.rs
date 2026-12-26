@@ -7,6 +7,10 @@ use anyhow::{Context, Result, ensure};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Facts {
+    Trial {
+        output: String,
+        sample: Option<String>,
+    },
     Generations {
         booted: Option<String>,
         profile: Option<String>,
@@ -109,6 +113,17 @@ pub(crate) fn reference(task: u64, intent: &Intent) -> String {
 
 impl Facts {
     pub(crate) fn matches(&self, cap: Capability, baseline: &str, unresolved: bool) -> bool {
+        // Only a verified invocation can produce a sample. A later
+        // observation of the binary cannot attest to an earlier result.
+        if let (Capability::Trial(tool), Self::Trial { output, sample }) = (cap, self) {
+            return sample.as_deref() == (!unresolved).then(|| tool.expected_sample())
+                && tool.valid_output(output)
+                && baseline
+                    .split_once(" | trial=")
+                    .is_some_and(|(system, pinned)| {
+                        system_output(system).is_ok() && pinned == output
+                    });
+        }
         if unresolved != matches!(self, Self::Observed { .. }) {
             return false;
         }

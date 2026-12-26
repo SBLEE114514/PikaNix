@@ -1,10 +1,12 @@
 use super::{field, number, positive, saved, string};
 use crate::{
-    application::task::{Repository, Tasks},
+    application::task::Tasks,
     domain::{
         agent::Agent,
+        capability::Capability,
         task::{Change, Closure, Control, Request, Status, TaskContext},
     },
+    storage::json::Store,
 };
 use anyhow::Result;
 use clap::{Arg, ArgAction, ArgMatches, Command};
@@ -87,7 +89,7 @@ pub fn command() -> Command {
                 .arg(positive("id")),
         )
 }
-pub fn run(args: &ArgMatches, tasks: Tasks<impl Repository>) -> Result<()> {
+pub fn run(args: &ArgMatches, tasks: Tasks<Store>) -> Result<()> {
     match args.subcommand() {
         Some(("create", m)) => {
             let scope = string(m, "scope");
@@ -121,7 +123,7 @@ pub fn run(args: &ArgMatches, tasks: Tasks<impl Repository>) -> Result<()> {
             }
         }
         Some(("show", m)) => {
-            let t = tasks.show(number(m, "id"))?;
+            let (t, declaration) = tasks.0.task_details(number(m, "id"))?;
             let mut out = io::stdout().lock();
             let r = &t.request;
             writeln!(
@@ -181,7 +183,25 @@ pub fn run(args: &ArgMatches, tasks: Tasks<impl Repository>) -> Result<()> {
                     )?;
                 }
             }
+            if let Some(d) = &declaration {
+                writeln!(
+                    out,
+                    "Declaration: {}/{}   Trial task: {}\nInspect in that directory: pikanix env reconcile {}",
+                    d.directory,
+                    d.name(),
+                    d.source.task,
+                    t.id
+                )?;
+            }
             match t.status() {
+                Status::InProgress if declaration.is_some() => writeln!(
+                    out,
+                    "Original write unknown. Do not replay or infer success from the file."
+                )?,
+                Status::ReadyForAcceptance if declaration.is_some() => writeln!(
+                    out,
+                    "Review the declaration before accepting. Installation and activation are separate."
+                )?,
                 Status::InProgress => writeln!(
                     out,
                     "Next: check the original job before repeating anything. Use action receipt to record its outcome or unknown."
@@ -198,11 +218,22 @@ pub fn run(args: &ArgMatches, tasks: Tasks<impl Repository>) -> Result<()> {
                         .as_ref()
                         .is_some_and(|e| e.checked.is_some())
                     {
-                        writeln!(
-                            out,
-                            "Next: restart outcome unknown. Inspect action show {} {} and service state. Do not replay. Cancel the record if it cannot be resolved.",
-                            t.id, action.intent.id
-                        )?;
+                        if matches!(
+                            Capability::lookup(&action.intent.capability)?,
+                            Capability::Trial(_)
+                        ) {
+                            writeln!(
+                                out,
+                                "Next: trial outcome unknown. Inspect action show {} {}. Do not replay.",
+                                t.id, action.intent.id
+                            )?;
+                        } else {
+                            writeln!(
+                                out,
+                                "Next: restart outcome unknown. Inspect action show {} {} and service state. Do not replay. Cancel the record if it cannot be resolved.",
+                                t.id, action.intent.id
+                            )?;
+                        }
                     } else if t.executor.is_some() {
                         writeln!(
                             out,

@@ -2,6 +2,7 @@ mod domain;
 mod application {
     pub(crate) mod activation;
     pub(crate) mod compare;
+    pub(crate) mod environment;
     pub(crate) mod execution;
     pub(crate) mod plan;
     pub mod task;

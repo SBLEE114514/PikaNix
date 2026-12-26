@@ -3,6 +3,7 @@ mod activation;
 mod agent;
 mod artifact;
 mod capability;
+mod env;
 mod plan;
 mod policy;
 mod proposal;
@@ -77,6 +78,7 @@ pub fn run() -> anyhow::Result<()> {
         .subcommand(activation::command())
         .subcommand(session::command())
         .subcommand(capability::command())
+        .subcommand(env::command())
         .subcommand(plan::command())
         .subcommand(workflow::command())
         .subcommand(proposal::command())
@@ -87,6 +89,9 @@ pub fn run() -> anyhow::Result<()> {
         .get_matches();
     if let Some(args) = args.subcommand_matches("activation") {
         return activation::run(args);
+    }
+    if let Some(args) = args.subcommand_matches("env") {
+        return env::run(args);
     }
     if let Some(args) = args.subcommand_matches("agent") {
         return agent::run(args);
