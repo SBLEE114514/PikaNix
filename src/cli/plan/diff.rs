@@ -10,7 +10,7 @@ use crate::{
     cli::report::{service_result, source_name},
     domain::{
         capability::Capability,
-        evidence::{Facts, system_path},
+        evidence::{CriticalState, Facts, system_path},
         task::Task,
     },
     nixos::closure::Closure,
@@ -97,11 +97,17 @@ pub(super) fn run(
     }
     if let Some(related) = related {
         writeln!(out, "\nUnverified declarations for newly failed services")?;
-        if related.is_empty() {
+        if related.failed.is_empty() {
             writeln!(out, "  No newly failed services to compare.")?;
         }
-        for change in related {
+        for change in related.failed {
             writeln!(out, "  {change}")?;
+        }
+        if !related.critical.is_empty() {
+            writeln!(out, "Unverified declarations for changed critical services")?;
+            for change in related.critical {
+                writeln!(out, "  {change}")?;
+            }
         }
         writeln!(
             out,
@@ -111,6 +117,11 @@ pub(super) fn run(
     Ok(())
 }
 
+struct RelatedServices {
+    failed: Vec<String>,
+    critical: Vec<String>,
+}
+
 // An export is supplied by the user, not by the executor. Only associate
 // it with observations at that path. Never fill a missing fact from it.
 fn related_services(
@@ -118,7 +129,7 @@ fn related_services(
     groups: [&CheckGroup; 2],
     before: &Path,
     after: &Path,
-) -> Result<Vec<String>> {
+) -> Result<RelatedServices> {
     let exports = preview::declarations(before, after)?;
     let services = |index: usize| {
         let group = groups[index];
@@ -143,11 +154,33 @@ fn related_services(
     else {
         anyhow::bail!("need complete failed service lists to compare declarations");
     };
-    Ok(units
+    let declaration = |name: &str| format!("{name}: {}", preview::service_change(&exports, name));
+    let failed = units
         .into_iter()
         .filter(|(_, presence)| matches!(presence, Presence::New(_)))
-        .map(|(name, _)| format!("{name}: {}", preview::service_change(&exports, name)))
-        .collect())
+        .map(|(name, _)| declaration(name))
+        .collect();
+    let mut critical = Vec::new();
+    let selected = groups.map(|g| g.observed(tasks, Capability::CriticalServices));
+    if let [Some((old, left)), Some((new, right))] = selected {
+        ensure!(
+            old == exports[0].system && new == exports[1].system,
+            "declarations must match both critical service observations"
+        );
+        if let Difference::Critical(units) = difference(left, right)? {
+            for (name, states) in units {
+                // A selection change or missing observation cannot establish
+                // that the service itself changed state.
+                if let [Some(a), Some(b)] = states
+                    && a != b
+                    && ![a, b].contains(&CriticalState::Unknown)
+                {
+                    critical.push(declaration(name));
+                }
+            }
+        }
+    }
+    Ok(RelatedServices { failed, critical })
 }
 
 // The interactive result keeps the evidence links and long path-to-path
@@ -211,7 +244,7 @@ pub(super) fn verification(
         writeln!(out)?;
     }
     writeln!(out, "Service changes since baseline #{before}")?;
-    compare_check(out, tasks, first, second, services)?;
+    compare_services(out, tasks, first, second)?;
     if let Some(previous) = snapshot
         .checks
         .iter()
@@ -219,7 +252,7 @@ pub(super) fn verification(
         .find(|g| g.id < after && g.tracking.as_ref().is_some_and(|t| t.phase.follows(before)))
     {
         writeln!(out, "Service changes since check #{}", previous.id)?;
-        compare_check(out, tasks, previous, second, services)?;
+        compare_services(out, tasks, previous, second)?;
         writeln!(
             out,
             "Previous comparison: pikanix plan diff {} {after}",
@@ -233,6 +266,19 @@ pub(super) fn verification(
     Ok(())
 }
 
+fn compare_services(
+    out: &mut impl Write,
+    tasks: &[Task],
+    first: &CheckGroup,
+    second: &CheckGroup,
+) -> Result<()> {
+    compare_check(out, tasks, first, second, Capability::FailedServices)?;
+    if second.critical() {
+        compare_check(out, tasks, first, second, Capability::CriticalServices)?;
+    }
+    Ok(())
+}
+
 fn compare_check(
     out: &mut impl Write,
     tasks: &[Task],
@@ -242,9 +288,12 @@ fn compare_check(
 ) -> Result<()> {
     let [old, new] = [first, second].map(|g| g.task(tasks, cap));
     let mut mixed = false;
-    if cap == Capability::FailedServices {
+    if matches!(
+        cap,
+        Capability::FailedServices | Capability::CriticalServices
+    ) {
         for group in [first, second] {
-            if mixed_systems(group, tasks) {
+            if mixed_systems(group, tasks, cap) {
                 writeln!(
                     out,
                     "Unknown (Check #{} observed different running systems for generations and services)",
@@ -268,10 +317,27 @@ fn compare_check(
         (Some((left, None)), Some((right, None))) if cap == Capability::CurrentSystem => {
             running(out, left, right)?;
         }
-        _ => writeln!(
-            out,
-            "Unknown (need matching verified data from both checks)"
-        )?,
+        _ => {
+            if cap == Capability::CriticalServices {
+                writeln!(out, "Critical system services")?;
+                for group in [first, second] {
+                    if let Some((path, facts)) = group.observed(tasks, cap) {
+                        writeln!(
+                            out,
+                            "Check #{}: {}",
+                            group.id,
+                            crate::cli::report::summary(path, facts)
+                        )?;
+                    } else {
+                        writeln!(out, "Check #{}: unknown (no verified selection)", group.id)?;
+                    }
+                }
+            }
+            writeln!(
+                out,
+                "Unknown (need matching verified data from both checks)"
+            )?;
+        }
     }
     Ok(())
 }
@@ -322,13 +388,13 @@ fn compare_candidate(
     Ok(())
 }
 
-fn mixed_systems(group: &CheckGroup, tasks: &[Task]) -> bool {
+fn mixed_systems(group: &CheckGroup, tasks: &[Task], cap: Capability) -> bool {
     let running = |cap| {
         let (path, _) = observation(group.task(tasks, cap)?, cap)?;
         Some(path)
     };
     matches!(
-        (running(Capability::Generations), running(Capability::FailedServices)),
+        (running(Capability::Generations), running(cap)),
         (Some(a), Some(b)) if a != b
     )
 }
@@ -371,6 +437,7 @@ fn compare(out: &mut impl Write, before: &Facts, after: &Facts) -> Result<()> {
             field(out, "Boot candidate", a, b)?;
             writeln!(out, "Next boot: unknown")?;
         }
+        Ok(Difference::Critical(units)) => crate::cli::report::critical_changes(out, units)?,
         Ok(Difference::Services { totals: [0, 0], .. }) => {
             writeln!(out, "No failed services in either list.")?;
         }

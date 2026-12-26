@@ -1,4 +1,6 @@
 mod common;
+#[path = "tracked_checks_cli/critical.rs"]
+mod critical;
 #[path = "common/terminal.rs"]
 mod terminal;
 
@@ -315,8 +317,6 @@ const ORIGINAL: &str = "/nix/store/55555555555555555555555555555555-nixos-system
 // Install typed executor observations in private test state. The receipt is
 // intentionally uninformative so presentation text cannot substitute for facts.
 fn observe(data: &mut Value, group: usize, running: &str, services: &str, units: Value) {
-    let source: Value =
-        serde_json::from_str(include_str!("fixtures/tasks-v5-diagnostic.json")).unwrap();
     let generation = json!({"generations":{
         "booted": ORIGINAL, "profile": ORIGINAL, "generation": 42, "candidate": null
     }});
@@ -327,23 +327,39 @@ fn observe(data: &mut Value, group: usize, running: &str, services: &str, units:
         .into_iter()
         .enumerate()
     {
-        let step = &data["checks"][group]["steps"][i];
-        let id = step["task"].as_u64().unwrap();
-        let cap = step["capability"].clone();
-        let task = &mut data["tasks"][id as usize - 1];
-        let mut saved = source["tasks"][0]["progress"].clone();
-        let action = &mut saved["actions"][0];
-        action["capability"] = cap;
-        action["baseline"] = baseline.into();
-        action["execution"]["resource"] = task["scope"].clone();
-        action["execution"]["facts"] = json!({"v1":facts});
-        let reference = format!("pikanix:report:v1:{id}/inspect | {baseline}");
-        action["attempts"][0]["verification"]["evidence"] = reference.clone().into();
-        action["attempts"][0]["receipt"]["evidence"] = "ignore this receipt text".into();
-        saved["artifacts"][0]["reference"] = reference.into();
-        task["progress"] = saved;
-        task["status"] = "ReadyForAcceptance".into();
+        observe_step(data, group, i, baseline, facts);
     }
+}
+
+fn observe_step(data: &mut Value, group: usize, i: usize, baseline: &str, facts: Value) {
+    let source: Value =
+        serde_json::from_str(include_str!("fixtures/tasks-v5-diagnostic.json")).unwrap();
+    let step = &data["checks"][group]["steps"][i];
+    let id = step["task"].as_u64().unwrap();
+    let cap = step["capability"].clone();
+    let task = &mut data["tasks"][id as usize - 1];
+    let mut saved = source["tasks"][0]["progress"].clone();
+    let action = &mut saved["actions"][0];
+    action["capability"] = cap;
+    action["baseline"] = baseline.into();
+    action["execution"]["resource"] = task["scope"].clone();
+    action["execution"]["facts"] = json!({"v1":facts});
+    let mut reference = format!("pikanix:report:v1:{id}/inspect | {baseline}");
+    if let Some(units) = facts
+        .pointer("/critical-services/units")
+        .and_then(Value::as_array)
+    {
+        let names = units
+            .iter()
+            .map(|unit| unit[0].as_str().unwrap())
+            .collect::<Vec<_>>();
+        reference.push_str(&format!(" | units={}", names.join(",")));
+    }
+    action["attempts"][0]["verification"]["evidence"] = reference.clone().into();
+    action["attempts"][0]["receipt"]["evidence"] = "ignore this receipt text".into();
+    saved["artifacts"][0]["reference"] = reference.into();
+    task["progress"] = saved;
+    task["status"] = "ReadyForAcceptance".into();
 }
 
 fn save(s: &State, data: &Value) -> Vec<u8> {
@@ -507,6 +523,11 @@ fn same_boot_recovery_observes_once_after_separate_action_and_compares_matching_
     terminal(&s, &["plan", "verify", "--live"], "yes\n");
     let blocked = terminal(&s, &recovery, "yes\n");
     assert!(blocked.contains("incomplete verification"), "{blocked}");
+    assert!(
+        blocked.contains("pikanix plan check nixos.system-generations@1 systemd.failed-services@1")
+            && blocked.contains("pikanix plan diff 1 "),
+        "{blocked}"
+    );
     let mut data = state(&s);
     observe(
         &mut data,

@@ -24,6 +24,23 @@ pub(crate) struct CheckGroup {
 }
 
 impl CheckGroup {
+    pub(crate) fn critical(&self) -> bool {
+        self.steps
+            .iter()
+            .any(|s| s.1 == Capability::CriticalServices)
+    }
+
+    fn require_same_steps(&self, previous: &Self) -> Result<()> {
+        ensure!(
+            self.steps
+                .iter()
+                .map(|s| s.1)
+                .eq(previous.steps.iter().map(|s| s.1)),
+            "tracked check steps differ from baseline"
+        );
+        Ok(())
+    }
+
     // A boot can contain several runtime activations. Pin the group to
     // the first managed intent, including one whose receipt is missing.
     // An approval alone is revocable and does not establish a baseline.
@@ -58,9 +75,9 @@ impl CheckGroup {
     }
 
     pub(crate) fn complete(&self, tasks: &[Task]) -> bool {
-        tracking::STEPS
+        self.steps
             .iter()
-            .all(|&cap| self.observed(tasks, cap).is_some())
+            .all(|&(_, cap)| self.observed(tasks, cap).is_some())
     }
 
     // Do not backfill an outstanding query with evidence from the
@@ -98,8 +115,9 @@ impl Store {
         &self,
         reviewed: &PlanningSnapshot,
         tracked: Tracking,
+        critical: bool,
     ) -> Result<(u64, Vec<Task>)> {
-        self.new_group(&tracking::STEPS, Some(reviewed), Some(tracked))
+        self.new_group(tracking::steps(critical), Some(reviewed), Some(tracked))
     }
 
     fn new_group(
@@ -234,12 +252,18 @@ impl Loaded {
         for group in &self.checks {
             let Some(t) = &group.tracking else { continue };
             tracking::validate_boot(&t.boot)?;
-            ensure!(
-                group.steps.iter().map(|s| s.1).eq(tracking::STEPS),
-                "unexpected tracked check steps"
-            );
             match &t.phase {
-                Phase::Before(path) => system_output(path)?,
+                Phase::Before(path) => {
+                    system_output(path)?;
+                    ensure!(
+                        group
+                            .steps
+                            .iter()
+                            .map(|s| s.1)
+                            .eq(tracking::steps(group.critical()).iter().copied()),
+                        "unexpected tracked check steps"
+                    );
+                }
                 Phase::Live(id) | Phase::After(id) => {
                     ensure!(*id > 0 && *id < group.id, "invalid baseline check ID");
                     let baseline = &self.checks[*id as usize - 1];
@@ -252,6 +276,7 @@ impl Loaded {
                             == live),
                         "verification boot does not match its baseline and phase"
                     );
+                    group.require_same_steps(baseline)?;
                     if live {
                         baseline.require_complete(&self.tasks)?;
                     }
@@ -265,6 +290,7 @@ impl Loaded {
                     else {
                         anyhow::bail!("recovery check requires a unique verification on this boot");
                     };
+                    group.require_same_steps(previous)?;
                     previous.require_complete(&self.tasks)?;
                 }
             }

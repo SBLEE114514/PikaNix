@@ -378,7 +378,7 @@ impl Task {
                         None => cap.matches_untyped(baseline, reference, unresolved),
                         Some(facts) => {
                             facts.matches(cap, baseline, unresolved)
-                                && reference == super::evidence::reference(self.id, &action.intent)
+                                && reference == facts.reference(self.id, &action.intent)
                         }
                     }
                 };

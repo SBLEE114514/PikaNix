@@ -52,6 +52,7 @@ pub(super) fn run(args: &ArgMatches, tasks: &[Task]) -> Result<()> {
     )?;
     match comparison.difference {
         Difference::CurrentSystem => {}
+        Difference::Critical(units) => crate::cli::report::critical_changes(&mut out, units)?,
         Difference::Generations {
             booted,
             profile,

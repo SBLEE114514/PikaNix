@@ -25,6 +25,7 @@ impl Host for TestHost {
             ttl: 30,
             probe: None,
             unit: None,
+            critical: Vec::new(),
             trial: Some(Trial {
                 output: OUTPUT.into(),
                 sandbox: "/nix/store/cccccccccccccccccccccccccccccccc-bubblewrap-0.11.0".into(),
@@ -70,11 +71,12 @@ fn trial_grants_bind_the_exact_tool_and_lost_receipts_cannot_authorize_keep() {
             0,
             Capability::Trial(Tool::Ripgrep),
             &TestHost,
+            None,
             None
         )
         .is_err()
     );
-    approve(&mut t, &[], 0, cap, &TestHost, None).unwrap();
+    approve(&mut t, &[], 0, cap, &TestHost, None, None).unwrap();
     assert!(authorize(&t, &[], cap, &format!("{SYSTEM} | trial={OUTPUT}2")).is_err());
     let grant = reserve(&mut t, &[], 1000, &call, &TestHost)
         .unwrap()
@@ -95,7 +97,7 @@ fn trial_grants_bind_the_exact_tool_and_lost_receipts_cannot_authorize_keep() {
     .unwrap();
     assert!(grant.check(&t, &[], &TestHost).is_err());
     call.handoff = 1;
-    approve(&mut t, &[], 1, cap, &TestHost, None).unwrap();
+    approve(&mut t, &[], 1, cap, &TestHost, None, None).unwrap();
     assert!(reserve(&mut t, &[], 1000, &call, &TestHost).is_err());
     call.mode = Mode::Reconcile;
     let recovery = reserve(&mut t, &[], 1000, &call, &TestHost)

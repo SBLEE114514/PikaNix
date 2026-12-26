@@ -13,11 +13,18 @@ let
       default = [ ];
       inherit description;
     };
+  criticalReaders = builtins.sort builtins.lessThan cfg.criticalServiceReaders;
+  criticalUnits = builtins.sort builtins.lessThan cfg.criticalServices;
+  validService =
+    unit:
+    builtins.stringLength unit <= 255
+    && builtins.match "[A-Za-z0-9_][A-Za-z0-9_.:-]*(@[A-Za-z0-9_.:-]+)?[.]service" unit != null;
   users = lib.unique (
     cfg.readers
     ++ cfg.builders
     ++ cfg.generationReaders
     ++ cfg.serviceReaders
+    ++ criticalReaders
     ++ cfg.spaceReaders
     ++ cfg.restartUsers
     ++ cfg.tryJqUsers
@@ -83,6 +90,11 @@ let
     // lib.optionalAttrs (cfg.serviceReaders != [ ]) {
       serviceReaders = rule cfg.serviceReaders;
     }
+    // lib.optionalAttrs (criticalReaders != [ ]) {
+      criticalServices = rule criticalReaders // {
+        units = criticalUnits;
+      };
+    }
     // lib.optionalAttrs (cfg.spaceReaders != [ ]) {
       spaceReaders = rule cfg.spaceReaders;
     }
@@ -118,6 +130,16 @@ in
     '';
     generationReaders = uidList "Local user IDs allowed to compare NixOS system generations.";
     serviceReaders = uidList "Local user IDs allowed to inspect failed system services.";
+    criticalServiceReaders = uidList "Local user IDs allowed to inspect the status of criticalServices.";
+    criticalServices = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ ];
+      description = ''
+        Up to eight distinct system service names to inspect, configured
+        together with criticalServiceReaders. Use literal names ending in
+        .service. The executor reads only identity, load and activity states.
+      '';
+    };
     spaceReaders = uidList "Local user IDs allowed to inspect filesystem and Nix Store usage.";
     restartUsers = uidList "Local user IDs allowed to restart the specified user service.";
     restartUnit = lib.mkOption {
@@ -200,14 +222,21 @@ in
       }
       {
         assertion =
+          (criticalReaders == [ ]) == (criticalUnits == [ ])
+          && builtins.length criticalUnits <= 8
+          && lib.unique criticalReaders == criticalReaders
+          && lib.unique criticalUnits == criticalUnits
+          && builtins.all validService criticalUnits;
+        message = "services.pikanix.criticalServiceReaders and criticalServices must be set together without duplicates. Choose up to eight literal system service names.";
+      }
+      {
+        assertion =
           if cfg.restartUnit == null then
             cfg.restartUsers == [ ]
           else
             cfg.restartUsers != [ ]
             && cfg.restartUnit != "pikanix-executor.service"
-            && builtins.stringLength cfg.restartUnit <= 255
-            &&
-              builtins.match "[A-Za-z0-9_][A-Za-z0-9_.:-]*(@[A-Za-z0-9_.:-]+)?[.]service" cfg.restartUnit != null;
+            && validService cfg.restartUnit;
         message = "services.pikanix.restartUsers and restartUnit must be set together. Choose one valid user service other than pikanix-executor.service.";
       }
       {

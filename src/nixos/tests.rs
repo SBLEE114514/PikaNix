@@ -122,6 +122,60 @@ fn diagnostics_and_restart_require_independent_explicit_rules() {
 }
 
 #[test]
+fn critical_services_require_an_independent_canonical_policy() {
+    use serde_json::json;
+    let parse = |v: &serde_json::Value| parse_policy(v.to_string().as_bytes());
+    let cap = Capability::CriticalServices;
+    let mut policy = fixture();
+    policy["serviceReaders"] = json!({"users":[1001], "version":"1"});
+    assert!(parse(&policy).unwrap().rule(cap, "system").is_err());
+    policy["criticalServices"] = json!({
+        "users":[101, 1000], "version":"1", "units":["a.service", "worker@daily.service"]
+    });
+    let rule = parse(&policy).unwrap().rule(cap, "system").unwrap();
+    assert_eq!(rule.users, [101, 1000]);
+    assert_eq!(rule.critical, ["a.service", "worker@daily.service"]);
+    assert!(rule.unit.is_none());
+    let other = parse(&policy)
+        .unwrap()
+        .rule(Capability::FailedServices, "system")
+        .unwrap();
+    assert_eq!(other.users, [1001]);
+    assert!(other.critical.is_empty());
+    for (key, value) in [
+        ("users", json!([])),
+        ("users", json!([0])),
+        ("users", json!([4294967295_u32])),
+        ("users", json!([42, 42])),
+        ("users", json!([42, 4])),
+        ("version", json!("2")),
+        ("units", json!([])),
+        ("units", json!(["a.service", "a.service"])),
+        ("units", json!(["b.service", "a.service"])),
+        ("units", json!(["worker@.service"])),
+        ("units", json!(["--help.service"])),
+        ("units", json!(["*.service"])),
+        ("units", json!(["a.timer"])),
+        ("units", json!(["a.service\nb.service"])),
+        ("command", json!("status")),
+    ] {
+        let mut changed = policy.clone();
+        changed["criticalServices"][key] = value;
+        assert!(parse(&changed).is_err(), "{key}");
+    }
+    let mut names = (0..8)
+        .map(|n| format!("app{n}.service"))
+        .collect::<Vec<_>>();
+    policy["criticalServices"]["units"] = json!(names);
+    assert!(parse(&policy).is_ok());
+    names.push("app8.service".into());
+    policy["criticalServices"]["units"] = json!(names);
+    assert!(parse(&policy).is_err());
+    policy["criticalServices"] = json!(null);
+    assert!(parse(&policy).is_err());
+}
+
+#[test]
 fn current_system_path_must_be_a_direct_nixos_store_object() {
     let valid = format!("/nix/store/{HASH}-nixos-system-host-26.11.1");
     assert!(system_path(&valid).is_ok());

@@ -5,6 +5,7 @@ pub(crate) mod activation;
 pub(crate) mod boot;
 pub(crate) mod closure;
 pub(crate) mod config;
+mod critical;
 pub(crate) mod environment;
 mod generations;
 pub(crate) use generations::boot_id;
@@ -37,6 +38,7 @@ pub(crate) enum Job {
     CurrentSystem,
     Generations,
     FailedServices,
+    CriticalServices,
     Space,
     Restart(Mode),
     Trial(Tool, Mode),
@@ -278,6 +280,16 @@ impl Host for NixOS {
             | Capability::Generations
             | Capability::FailedServices
             | Capability::Space => current_system(),
+            Capability::CriticalServices => {
+                // A generation pins the selected units. Do not approve the
+                // list from one generation against another system's path.
+                let system = current_system()?;
+                ensure!(
+                    load_policy(&system)?.rule(rule.capability, &system)? == *rule,
+                    "critical service selection changed"
+                );
+                Ok(system)
+            }
             Capability::Trial(tool) => {
                 let pin = rule.trial.as_ref().context("trial disabled")?;
                 let exe = format!("{}/bin/{}", pin.output, tool.binary());
@@ -310,6 +322,7 @@ impl Host for NixOS {
         match (rule.capability, mode) {
             (Capability::Generations, _) => Ok(Job::Generations),
             (Capability::FailedServices, _) => Ok(Job::FailedServices),
+            (Capability::CriticalServices, _) => Ok(Job::CriticalServices),
             (Capability::Space, _) => Ok(Job::Space),
             (Capability::Restart, mode) => Ok(Job::Restart(mode)),
             (Capability::Trial(tool), mode) => Ok(Job::Trial(tool, mode)),
@@ -338,6 +351,10 @@ impl Host for NixOS {
             Job::Generations => return generations::inspect(baseline).map(Report::Facts),
             Job::FailedServices => {
                 return services::inspect(baseline, deadline, dispatch).map(Report::Facts);
+            }
+            Job::CriticalServices => {
+                return critical::inspect(baseline, &rule.critical, deadline, dispatch)
+                    .map(Report::Facts);
             }
             Job::Space => return space::inspect(deadline).map(Report::Facts),
             Job::Trial(tool, mode) => {

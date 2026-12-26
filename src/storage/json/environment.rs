@@ -94,19 +94,8 @@ fn verification() -> Observation {
 
 impl Loaded {
     pub(super) fn needs_environment(&self) -> bool {
-        let trial = |cap| matches!(cap, Capability::Trial(_));
         !self.declarations.is_empty()
-            || self.rules.iter().any(|r| trial(r.capability))
-            || self.tasks.iter().any(|t| {
-                t.authority
-                    .approval
-                    .as_ref()
-                    .is_some_and(|a| trial(a.capability))
-                    || t.actions.iter().any(|a| {
-                        a.execution.is_some()
-                            && Capability::lookup(&a.intent.capability).is_ok_and(trial)
-                    })
-            })
+            || self.uses_managed(|cap| matches!(cap, Capability::Trial(_)))
     }
 
     fn by_id(&self, id: u64) -> Result<&Task> {

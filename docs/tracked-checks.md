@@ -15,7 +15,9 @@ exports=$(mktemp -d) &&
 
 核对预览后，在交互终端运行 `pikanix plan track "$exports/candidate.json"`。也可以用 `pikanix plan track --config "$exports/new-config.json"` 跟踪[声明预览](./diagnostics.md#在构建前查看配置声明)的系统路径。两种办法选一种即可。
 
-确认建组只会在本地保存候选根路径、启动标识和任务。两次读取分别按当前策略授权，结果保留在各自的操作记录里。等两项核验完成后，再单独决定是否变更系统。候选文件未经认证，不提供激活权限。接续时无需保留原文件。
+如果还需要确定服务有没有悄悄停掉，先在原系统和候选系统[配置关键服务](./diagnostics.md#检查指定的关键服务)，再用 `pikanix plan track --critical "$exports/candidate.json"` 建立基线。`--critical` 也可与 `--config` 一起用。后续核验和复查沿用建组时选择的检查项，按当时运行系统的名单读取。已有两项检查的组不会自动扩展。
+
+确认建组只会在本地保存候选根路径、启动标识和任务。每项读取分别按当前策略授权，结果保留在各自的操作记录里。等各项核验完成后，再单独决定是否变更系统。候选文件未经认证，不提供激活权限。接续时无需保留原文件。
 
 ## 变更后
 
@@ -32,12 +34,13 @@ exports=$(mktemp -d) &&
 
 检查组绑定本次启动和第一项受管操作的运行路径。若中途重启或运行路径发生变化，缺项保持未知，旧记录不会被补写成新系统的状态。需要独立的新观测时使用 `pikanix plan check`。
 
-若核验中途紧急回退，原组可能无法补齐。先运行 `pikanix plan check nixos.system-generations@1 systemd.failed-services@1` 单独采集恢复后的状态，再用 `pikanix plan diff 1 4` 比较原基线和新组。请换成实际组号。
+若核验中途紧急回退，原组可能无法补齐。先运行 `pikanix plan check nixos.system-generations@1 systemd.failed-services@1` 单独采集恢复后的状态。若原基线包含关键服务，在这条检查命令末尾加 `systemd.critical-services@1`。再用 `pikanix plan diff 1 4` 比较原基线和新组。请换成实际组号。
 
 ## 怎样判断结果
 
 - `Running: match` 和 `Booted: different` 表示运行系统符合候选路径，本次启动使用的系统不同。系统配置档、引导项候选和下次实际启动分别判断。
 - `Newly failed: demo.service (exit-code)` 表示服务新出现在失败列表里，括号内是后续查询结果。基线缺失、列表不完整或同组观测来自不同运行系统时，差异标为未知，已核实的失败总数仍会显示。服务移出列表不能证明它已恢复正常。
+- `api.service: running -> inactive` 表示这个服务从运行变为未活动，即使两次都没有失败服务也会显示。`outside selection` 表示这一侧的名单不包含该服务。`unknown` 表示纳入名单但证据不足。缺少整项读取权限时对比会标为未知。
 - `Running vs baseline: match` 仅说明运行路径与最初记录一致。旧配置档代际可能已被清理。配置源、应用数据和激活回执需分别核对。
 
 可离线运行 `pikanix plan diff 1 2` 展开指定两组的证据，再用输出中的 `action show` 查看详情。核验不读取或重放管理员操作，也不能补发丢失的回执。
@@ -50,13 +53,13 @@ exports=$(mktemp -d) &&
 pikanix plan diff 1 2 --config base-config.json new-config.json
 ```
 
-只有两份声明分别匹配对应组采集的运行路径，并且两组失败列表都完整时，才会关联新增失败服务与服务单元、`wantedBy`、`requiredBy` 的变化。导出文件来自用户，关联只提供排查线索。未导出的服务不能据此判断是否安装。
+只有两份声明分别匹配对应组采集的运行路径，并且两组失败列表都完整时，才会关联新增失败服务与服务单元、`wantedBy`、`requiredBy` 的变化。若两次还核验了关键服务，程序也会列出两边都在名单中、状态明确且发生变化的服务。例如失败列表都为空，`api.service` 却从运行变为未活动时，可以检查 `wantedBy` 是否变更。导出文件来自用户，关联只提供排查线索。未导出的服务不能据此判断是否安装。
 
 <details>
 <summary>记录升级与降级</summary>
 
-首次跟踪会把任务文件升级到 v7。普通未跟踪检查仍可使用 v6。已有记录按原版本逐字节备份，例如从 v6 升级会产生 `tasks.v6.json.bak`。备份与原文件不一致时停止写入。读取历史不会迁移或重跑任务。
+普通跟踪至少需要 v7。选择 `--critical` 或在普通组里检查关键服务需要 v9。未启用这些选项的普通检查仍可使用 v6。已有记录按原版本逐字节备份，例如从 v6 升级会产生 `tasks.v6.json.bak`。备份与原文件不一致时停止写入。读取历史不会迁移或重跑任务。
 
-先同步升级 CLI 和执行器。旧版本无法读取 v7 时，请保留新版目录，按[备份和回退指南](./task-progress.md#升级备份和回退)在独立副本中核对升级前的状态。不要用旧副本覆盖新增记录。
+先同步升级 CLI 和执行器。旧版本无法读取当前格式时，请保留新版目录，按[备份和回退指南](./task-progress.md#升级备份和回退)在独立副本中核对升级前的状态。不要用旧副本覆盖新增记录。
 
 </details>

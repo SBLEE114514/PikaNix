@@ -78,7 +78,12 @@ impl Fixture {
 
     fn approve(&self, id: u64, handoff: u64, cap: Capability, host: &impl Host) -> Result<()> {
         self.store.guarded(self.store.identity()?, id, |t, rules| {
-            approve(t, rules, handoff, cap, host, None)
+            let reviewed = if cap == Capability::CriticalServices {
+                Some(host.baseline(&host.rule(cap)?)?)
+            } else {
+                None
+            };
+            approve(t, rules, handoff, cap, host, None, reviewed.as_deref())
         })
     }
 
@@ -163,6 +168,11 @@ impl Host for TestHost<'_> {
             ttl: 30,
             probe: None,
             trial: None,
+            critical: if cap == Capability::CriticalServices {
+                vec!["api.service".into(), "db.service".into()]
+            } else {
+                Vec::new()
+            },
             unit: (cap == Capability::Restart).then(|| "demo.service".into()),
         })
     }
@@ -205,6 +215,14 @@ impl Host for TestHost<'_> {
                 total: 0,
                 units: Vec::new(),
             })
+        } else if rule.capability == Capability::CriticalServices {
+            use crate::domain::evidence::CriticalState;
+            Report::Facts(Facts::CriticalServices {
+                units: vec![
+                    ("api.service".into(), CriticalState::Inactive),
+                    ("db.service".into(), CriticalState::Running),
+                ],
+            })
         } else if rule.capability == Capability::Restart {
             Report::Facts(Facts::Observed {
                 unit: "demo.service".into(),
@@ -220,6 +238,108 @@ impl Host for TestHost<'_> {
             }
         })
     }
+}
+
+#[test]
+fn critical_reports_must_cover_the_exact_approved_units() {
+    use crate::domain::evidence::CriticalState;
+    let cap = Capability::CriticalServices;
+    let f = Fixture::for_cap(false, cap);
+    let host = TestHost::new(&f);
+    host.baseline
+        .set("/nix/store/11111111111111111111111111111111-nixos-system-base");
+    f.store
+        .set_rule(Capability::FailedServices, None, Some(Decision::Allow))
+        .unwrap();
+    assert!(f.run(&host).is_err());
+    assert!(f.task().actions.is_empty());
+    f.approve(1, 0, cap, &host).unwrap();
+    let mut task = f.task();
+    let grant = reserve(
+        &mut task,
+        &f.store.rules().unwrap(),
+        f.actor,
+        &f.call,
+        &host,
+    )
+    .unwrap()
+    .unwrap();
+    for names in [
+        vec!["api.service"],
+        vec!["api.service", "extra.service"],
+        vec!["api.service", "db.service", "extra.service"],
+    ] {
+        let units = names
+            .into_iter()
+            .map(|name| (name.into(), CriticalState::Running))
+            .collect();
+        let error = grant
+            .record(&mut task, Report::Facts(Facts::CriticalServices { units }))
+            .unwrap_err();
+        assert!(error.to_string().contains("reviewed selection"));
+        assert_eq!(task, grant.reserved);
+    }
+    host.baseline
+        .set("/nix/store/22222222222222222222222222222222-nixos-system-next");
+    assert!(f.run(&host).is_err());
+    assert_eq!(host.calls.get(), 0);
+    let previous = f.task();
+    let stale = previous.authority.approval.as_ref().unwrap();
+    let result = f
+        .store
+        .guarded(f.store.identity().unwrap(), 1, |task, rules| {
+            approve(task, rules, 0, cap, &host, None, Some(&stale.baseline))
+        });
+    assert!(result.unwrap_err().to_string().contains("baseline changed"));
+    assert_eq!(f.task(), previous);
+    f.approve(1, 0, cap, &host).unwrap();
+    assert_eq!(f.run(&host).unwrap(), "Verified");
+    assert_eq!(f.run(&host).unwrap(), "Recorded");
+    assert_eq!(host.calls.get(), 1);
+}
+
+#[test]
+fn lost_critical_results_need_handoff_and_same_generation_reconciliation() {
+    const BASE: &str = "/nix/store/11111111111111111111111111111111-nixos-system-base";
+    let mut f = Fixture::for_cap(false, Capability::CriticalServices);
+    let host = TestHost::new(&f);
+    host.baseline.set(BASE);
+    host.lost.set(true);
+    f.approve(1, 0, f.call.capability, &host).unwrap();
+    assert!(f.run(&host).is_err());
+    host.lost.set(false);
+    assert!(f.run(&host).is_err());
+    f.store
+        .update(
+            1,
+            Change::Control {
+                operation: Control::Handoff(None),
+                after: 0,
+            },
+        )
+        .unwrap();
+    f.call.handoff = 1;
+    f.call.mode = Mode::Reconcile;
+    assert!(f.run(&host).is_err());
+    host.baseline
+        .set("/nix/store/22222222222222222222222222222222-nixos-system-next");
+    f.approve(1, 1, f.call.capability, &host).unwrap();
+    assert!(f.run(&host).is_err());
+    assert_eq!(host.checks.get(), 0);
+    host.baseline.set(BASE);
+    f.approve(1, 1, f.call.capability, &host).unwrap();
+    assert_eq!(f.run(&host).unwrap(), "Reconciled");
+    assert_eq!((host.calls.get(), host.checks.get()), (1, 1));
+    let task = f.task();
+    let action = &task.actions[0];
+    assert_eq!(
+        action.attempts[0].receipt.as_ref().unwrap().outcome,
+        Outcome::Unknown
+    );
+    assert!(matches!(
+        action.execution.as_ref().unwrap().facts,
+        Some(Facts::CriticalServices { .. })
+    ));
 }
 
 #[test]
@@ -801,12 +921,21 @@ fn a_queued_resume_cannot_repeat_a_check_finished_under_another_action_id() {
 
 #[test]
 fn tracked_reads_stay_on_one_running_system_even_with_standing_approval() {
-    use crate::application::plan::tracking::{Phase, STEPS, Tracking};
+    use crate::application::plan::tracking::{Phase, Tracking, steps};
     const OLD: &str = "/nix/store/11111111111111111111111111111111-nixos-system-old";
     const NEW: &str = "/nix/store/22222222222222222222222222222222-nixos-system-new";
     // A low-level takeover may run either task first. A lost result must
     // still pin the original system until the operation is reconciled.
-    for (first, lost) in [(0, false), (1, false), (0, true)] {
+    for (first, second, lost) in [
+        (0, 1, false),
+        (1, 0, false),
+        (0, 1, true),
+        (0, 2, false),
+        (2, 0, true),
+        (2, 1, false),
+    ] {
+        let critical = first == 2 || second == 2;
+        let selected = steps(critical);
         let mut f = Fixture::fresh(false);
         let host = TestHost::new(&f);
         host.baseline.set(OLD);
@@ -820,6 +949,7 @@ fn tracked_reads_stay_on_one_running_system_even_with_standing_approval() {
                     boot: crate::nixos::boot_id().unwrap(),
                     phase: Phase::Before(NEW.into()),
                 },
+                critical,
             )
             .unwrap();
         let revision = |store: &Store, index: usize| {
@@ -828,14 +958,13 @@ fn tracked_reads_stay_on_one_running_system_even_with_standing_approval() {
                 .revision
         };
         f.call.task = tasks[first].id;
-        f.call.capability = STEPS[first];
+        f.call.capability = selected[first];
         f.approve(f.call.task, 0, f.call.capability, &host).unwrap();
         let result = f.run_at(revision(&f.store, first), &host);
         assert_eq!(result.is_err(), lost);
         assert_eq!(host.calls.get(), 1);
-        let second = 1 - first;
         f.call.task = tasks[second].id;
-        f.call.capability = STEPS[second];
+        f.call.capability = selected[second];
         host.lost.set(false);
         host.baseline.set(NEW);
         let before = f.store.list().unwrap();
@@ -909,7 +1038,7 @@ fn service_status_after_lost_response_never_proves_restart_or_permits_replay() {
     host.baseline.set("generation-A | unit=demo.service");
     let grant = |handoff, unit| {
         f.store.guarded(f.store.identity()?, 1, |t, rules| {
-            approve(t, rules, handoff, cap, &host, unit)
+            approve(t, rules, handoff, cap, &host, unit, None)
         })
     };
     assert!(grant(0, None).is_err());

@@ -1,4 +1,6 @@
 mod checks;
+#[cfg(test)]
+mod critical;
 pub(crate) mod environment;
 mod workflow;
 use super::{
@@ -38,6 +40,8 @@ const POLICY_VERSION: u32 = 5;
 const CHECK_VERSION: u32 = 6;
 const TRACK_VERSION: u32 = 7;
 const ENVIRONMENT_VERSION: u32 = 8;
+const CRITICAL_VERSION: u32 = 9;
+const V8_BACKUP: &str = "tasks.v8.json.bak";
 const V7_BACKUP: &str = "tasks.v7.json.bak";
 const V6_BACKUP: &str = "tasks.v6.json.bak";
 const V5_BACKUP: &str = "tasks.v5.json.bak";
@@ -58,6 +62,27 @@ struct Loaded {
 }
 
 impl Loaded {
+    // A manual task or owner-reported action can contain arbitrary names.
+    // Only policy, approvals and executor records carry managed semantics.
+    fn uses_managed(&self, selected: fn(Capability) -> bool) -> bool {
+        self.rules.iter().any(|r| selected(r.capability))
+            || self.tasks.iter().any(|t| {
+                t.authority
+                    .approval
+                    .as_ref()
+                    .is_some_and(|a| selected(a.capability))
+                    || t.actions.iter().any(|a| {
+                        a.execution.is_some()
+                            && Capability::lookup(&a.intent.capability).is_ok_and(selected)
+                    })
+            })
+    }
+
+    fn needs_critical(&self) -> bool {
+        self.checks.iter().any(CheckGroup::critical)
+            || self.uses_managed(|cap| cap == Capability::CriticalServices)
+    }
+
     fn append_task(&mut self, owner: u32, request: Request, context: TaskContext) -> Result<u64> {
         let id = self.tasks.len() as u64 + 1;
         let mut task = Task::create(id, owner, request)?;
@@ -186,7 +211,7 @@ impl Record {
         task.executor = self.executor;
         match (version, self.progress) {
             (1, None) => {}
-            (OWNER_VERSION..=ENVIRONMENT_VERSION, Some(progress)) => {
+            (OWNER_VERSION..=CRITICAL_VERSION, Some(progress)) => {
                 progress.restore(&mut task, &self.status)?
             }
             _ => anyhow::bail!("progress does not match storage version"),
@@ -431,7 +456,8 @@ impl Store {
                     && self.read_private(dir, V4_BACKUP)?.is_none()
                     && self.read_private(dir, V5_BACKUP)?.is_none()
                     && self.read_private(dir, V6_BACKUP)?.is_none()
-                    && self.read_private(dir, V7_BACKUP)?.is_none(),
+                    && self.read_private(dir, V7_BACKUP)?.is_none()
+                    && self.read_private(dir, V8_BACKUP)?.is_none(),
                 "{STATE} missing but a backup exists; inspect snapshots before continuing"
             );
             return Ok(Loaded {
@@ -446,7 +472,7 @@ impl Store {
         };
         let data: Snapshot = serde_json::from_slice(&original).context("invalid tasks.json")?;
         ensure!(
-            (1..=ENVIRONMENT_VERSION).contains(&data.version),
+            (1..=CRITICAL_VERSION).contains(&data.version),
             "unsupported task storage version {}",
             data.version
         );
@@ -525,6 +551,10 @@ impl Store {
             state.version >= ENVIRONMENT_VERSION || !state.needs_environment(),
             "environment authority requires v8"
         );
+        ensure!(
+            state.version >= CRITICAL_VERSION || !state.needs_critical(),
+            "critical service checks and authority require v9"
+        );
         state.validate_declarations()?;
         Ok(state)
     }
@@ -534,7 +564,13 @@ impl Store {
         // Finish it on the next edit, even if that edit needs no new fields.
         state.validate_tracking()?;
         state.validate_declarations()?;
-        let version = if state.version == ENVIRONMENT_VERSION
+        let version = if state.version == CRITICAL_VERSION
+            || state.needs_critical()
+            || (state.version == ENVIRONMENT_VERSION
+                && self.read_private(dir, V8_BACKUP)?.is_some())
+        {
+            CRITICAL_VERSION
+        } else if state.version == ENVIRONMENT_VERSION
             || state.needs_environment()
             || (state.version == TRACK_VERSION && self.read_private(dir, V7_BACKUP)?.is_some())
         {
@@ -585,6 +621,7 @@ impl Store {
                 POLICY_VERSION => V5_BACKUP,
                 CHECK_VERSION => V6_BACKUP,
                 TRACK_VERSION => V7_BACKUP,
+                ENVIRONMENT_VERSION => V8_BACKUP,
                 _ => anyhow::bail!("unsupported upgrade"),
             };
             if self.read_private(dir, backup)?.is_none() {
@@ -763,7 +800,7 @@ mod tests {
     use super::*;
     use serde_json::{Value, json};
     use std::fs;
-    fn temporary_store() -> Store {
+    pub(super) fn temporary_store() -> Store {
         let dir = env::temp_dir().join(format!(
             "pikanix-test-{}-{}",
             std::process::id(),

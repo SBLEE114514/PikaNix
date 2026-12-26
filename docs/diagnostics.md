@@ -93,12 +93,36 @@ services.pikanix = {
 
 所有新名单默认留空。原有 `readers` 仍只管当前系统路径，`builders` 仍只管固定探针。每项还要经过用户策略、任务范围、交接序号、执行时限和当前系统基线核验。同一 UID 下的程序共享信任边界。
 
+### 检查指定的关键服务
+
+服务没有随系统启动时，失败列表可能仍为空。要专门核对这些服务，请在上面的 `services.pikanix` 配置块内加入以下选项，将示例名单换成要观察的系统服务。
+
+```nix
+criticalServiceReaders = [ 1000 ];
+criticalServices = [ "sshd.service" "systemd-journald.service" ];
+```
+
+名单默认都为空，启用时两者都要填写。最多提供八个不同的完整 `.service` 名称，不支持通配符或未实例化的模板。`serviceReaders` 只授权读取失败列表。普通的 `plan check`、模型建议和外部提案都不会自动追加关键服务。
+
+在终端运行 `pikanix plan check systemd.critical-services@1`。批准前核对名单。要跨重启比较，用 [`plan track --critical`](./tracked-checks.md)。低层脚本可先运行 `pikanix policy explain TASK systemd.critical-services --version 1`，将 `TASK` 换成实际编号。按需执行它给出的批准命令，其中的 `--baseline` 绑定本次审阅的运行系统。切换系统后需重新审阅。长期 `allow` 适用于该能力在未来代际配置的名单。需要逐次确认名单时保留默认的 `ask`。
+
+每项查询只请求 systemd 的 `Id`、`LoadState`、`ActiveState` 和 `SubState`。不读取日志、配置内容或进程参数，不会启动或修复服务。查询逐项进行，期间服务状态可能改变。
+
+| 观测 | 含义 |
+| --- | --- |
+| `running`、`exited` | systemd 记录服务正在运行，或主进程已退出但单元仍活动。后者常见于一次性任务。两者都不能证明应用能正常响应。 |
+| `inactive`、`failed` | 已加载但未活动，或处于失败状态。是否符合预期取决于服务用途。 |
+| `masked`、`missing` | 单元被屏蔽，或 systemd 找不到该单元。 |
+| `changing`、`unknown` | 正在切换状态，或缺乏可靠证据。别名、超时、查询失败或无法识别的组合都记为未知。 |
+| `outside selection` | 对比时这一侧的名单不包含该服务。无法据此判断是否卸载、停用或恢复。 |
+
 ## 怎样读报告
 
 | 能力与任务范围 | 重点看什么 | 遇到未知怎么办 |
 | --- | --- | --- |
 | `nixos.system-generations@1` · `nixos:system-generations` | 比较本次启动的系统、当前运行系统和系统配置档。若不同，重启前先核对变更。 | 在操作详情中查看三个路径、能读到的代际编号和启动候选。 |
 | `systemd.failed-services@1` · `systemd:failed-services` | 统计首次查询时失败的系统服务，列出最多十个可安全识别的单元和 systemd 的 `Result`，例如 `exit-code`、`timeout`。 | 列表与详情间状态可能改变。用 `systemctl --system status 单元名` 在本机继续查。诊断不读完整日志，不保留或展示单元描述。 |
+| `systemd.critical-services@1` · `systemd:critical-services` | 逐个查看[指定服务的状态](#检查指定的关键服务)，包括没有出现在失败列表中的服务。 | 核对当前代际的名单和单元全名，必要时单独复查。 |
 | `nix.store-space@1` · `nix:store-space` | 分别显示 `/` 和 `/nix/store` 所在文件系统的总量、普通用户可用量。可用不足 10% 标记 `low-space=yes`。 | 两个路径可能共用文件系统，不能把容量相加。Store 扫描未完成会显示 `unknown`，检查本身不会清理文件。 |
 
 系统代际检查读取 `/run/booted-system`、`/run/current-system` 和 `/nix/var/nix/profiles/system`。若能读到符合要求的 systemd-boot 条目，优先列出 EFI 一次性选择，缺少一次性变量时再查 `/boot/loader/loader.conf` 的精确默认项。固件选择、实际启动分区和人工覆盖无法由这些证据确定，因此下次实际启动目标仍标为 `unknown`。常见的受限启动分区可能只返回未知。不要为了诊断扩大启动分区的读取权限。

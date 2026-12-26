@@ -318,6 +318,8 @@ pub fn command() -> Command {
                 .about("Record a read-only baseline before a NixOS change, without activating it")
                 .arg(Arg::new("config").long("config").action(clap::ArgAction::SetTrue)
                     .help("Use a flake lib.preview configuration export instead of a closure"))
+                .arg(Arg::new("critical").long("critical").action(clap::ArgAction::SetTrue)
+                    .help("Also check the configured critical system services now and on verification"))
                 .arg(Arg::new("candidate").required(true).value_name("CANDIDATE.json")
                     .value_parser(clap::value_parser!(PathBuf))),
         )
@@ -351,7 +353,7 @@ pub fn command() -> Command {
                 .arg(Arg::new("config").long("config").num_args(2)
                     .value_names(["BEFORE.json", "AFTER.json"]).value_parser(clap::value_parser!(PathBuf))
                     .conflicts_with("candidate")
-                    .help("Relate newly failed services to exports of the two observed running systems"))
+                    .help("Relate new failures and critical service state changes to matching system exports"))
                 .arg(Arg::new("candidate").long("candidate")
                     .value_name("CANDIDATE.json").value_parser(clap::value_parser!(PathBuf))
                     .help("Compare the second group's generation evidence with a Nix closure export")),
@@ -412,6 +414,7 @@ pub fn run(args: &ArgMatches) -> Result<()> {
             &mut out,
             m.get_one::<PathBuf>("candidate").unwrap(),
             m.get_flag("config"),
+            m.get_flag("critical"),
         );
     }
     if op == "verify" {

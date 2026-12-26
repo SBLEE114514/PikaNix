@@ -6,6 +6,14 @@ use anyhow::{Result, ensure};
 
 pub(crate) const STEPS: [Capability; 2] = [Capability::Generations, Capability::FailedServices];
 
+pub(crate) fn steps(critical: bool) -> &'static [Capability] {
+    if critical {
+        &[STEPS[0], STEPS[1], Capability::CriticalServices]
+    } else {
+        &STEPS
+    }
+}
+
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) enum Phase {
     Before(String),

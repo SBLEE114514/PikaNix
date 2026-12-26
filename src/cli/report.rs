@@ -1,6 +1,8 @@
 //! Human-readable views of validated observations. The summary and the full
 //! report both use the original fields, including unavailable observations.
-use crate::domain::evidence::{BootSource, Capacity, Facts, ServiceResult, ServiceState, Snapshot};
+use crate::domain::evidence::{
+    BootSource, Capacity, CriticalState, Facts, ServiceResult, ServiceState, Snapshot,
+};
 
 pub(super) fn detail(baseline: &str, facts: &Facts) -> String {
     format!("running={baseline} | {}", body(baseline, facts))
@@ -48,6 +50,34 @@ pub(super) fn summary(baseline: &str, facts: &Facts) -> String {
     }
 }
 
+fn state_name(state: CriticalState) -> &'static str {
+    match state {
+        CriticalState::Running => "running",
+        CriticalState::Exited => "exited",
+        CriticalState::Failed => "failed",
+        CriticalState::Inactive => "inactive",
+        CriticalState::Masked => "masked",
+        CriticalState::Missing => "missing",
+        CriticalState::Changing => "changing",
+        CriticalState::Unknown => "unknown",
+    }
+}
+
+pub(super) fn critical_changes(
+    out: &mut impl std::io::Write,
+    units: crate::application::compare::UnitPairs<'_, CriticalState>,
+) -> std::io::Result<()> {
+    writeln!(
+        out,
+        "Critical system services (systemd state only, application health unverified)"
+    )?;
+    for (name, pair) in units {
+        let [from, to] = pair.map(|s| s.map_or("outside selection", state_name));
+        writeln!(out, "  {name}: {from} -> {to}")?;
+    }
+    Ok(())
+}
+
 fn body(baseline: &str, facts: &Facts) -> String {
     match facts {
         Facts::Generations {
@@ -69,6 +99,16 @@ fn body(baseline: &str, facts: &Facts) -> String {
             format!(
                 "booted: {booted} | system profile: {profile} | next boot: {}",
                 next_boot(baseline, candidate.as_ref())
+            )
+        }
+        Facts::CriticalServices { units } => {
+            let names = units
+                .iter()
+                .map(|(name, state)| format!("{name}: {}", state_name(*state)))
+                .collect::<Vec<_>>();
+            format!(
+                "Critical system services: {}. Application health unverified.",
+                names.join(", ")
             )
         }
         Facts::FailedServices { total, units } => {

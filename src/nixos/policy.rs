@@ -18,6 +18,8 @@ pub(super) struct Policy {
     #[serde(skip_serializing_if = "Option::is_none")]
     service_readers: Option<Readers>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    critical_services: Option<CriticalServices>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     space_readers: Option<Readers>,
     #[serde(skip_serializing_if = "Option::is_none")]
     restart_user_service: Option<Restart>,
@@ -40,6 +42,13 @@ struct TrialPolicy {
 struct Readers {
     users: Vec<u32>,
     version: String,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CriticalServices {
+    users: Vec<u32>,
+    version: String,
+    units: Vec<String>,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -120,6 +129,15 @@ pub(super) fn parse_policy(bytes: &[u8]) -> Result<Policy> {
             );
         }
     }
+    if let Some(r) = &p.critical_services {
+        ensure!(
+            r.version == Capability::CriticalServices.version()
+                && valid_users(&r.users)
+                && r.users.windows(2).all(|pair| pair[0] < pair[1])
+                && super::critical::valid_units(&r.units),
+            "invalid critical service policy"
+        );
+    }
     for (tool, trial) in [(Tool::Jq, &p.try_jq), (Tool::Ripgrep, &p.try_ripgrep)] {
         if let Some(t) = trial {
             ensure!(
@@ -149,6 +167,7 @@ impl Policy {
         let mut probe = None;
         let mut unit = None;
         let mut trial = None;
+        let mut critical = Vec::new();
         let users = match capability {
             Capability::CurrentSystem => self.current_system.users,
             Capability::Generations => {
@@ -160,6 +179,13 @@ impl Policy {
                 self.service_readers
                     .context("service check disabled")?
                     .users
+            }
+            Capability::CriticalServices => {
+                let r = self
+                    .critical_services
+                    .context("critical service check disabled")?;
+                critical = r.units;
+                r.users
             }
             Capability::Space => self.space_readers.context("space check disabled")?.users,
             Capability::Restart => {
@@ -200,6 +226,7 @@ impl Policy {
             probe,
             trial,
             unit,
+            critical,
         })
     }
 }

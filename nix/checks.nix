@@ -48,6 +48,14 @@ let
     };
   boot = bootSystem bootSettings { };
   unsafeBuild = evaluate settings { nix.settings.sandbox = false; };
+  critical =
+    users: units:
+    evaluate {
+      enable = true;
+      criticalServiceReaders = users;
+      criticalServices = units;
+    } { };
+  monitored = critical [ 1000 101 ] [ "worker@daily.service" "a.service" ];
   diagnostics = evaluate {
     enable = true;
     generationReaders = [ 1101 ];
@@ -143,6 +151,22 @@ in
     assert active.nix.settings.trusted-users == off.nix.settings.trusted-users;
     assert !(rejects active);
     assert rejects unsafeBuild;
+    assert !(rejects monitored);
+    assert
+      monitored.systemd.user.services.pikanix-executor.unitConfig.ConditionUser == [
+        "|101"
+        "|1000"
+      ];
+    assert rejects (critical [ ] [ "a.service" ]);
+    assert rejects (critical [ 1000 ] [ ]);
+    assert rejects (critical [ 1000 1000 ] [ "a.service" ]);
+    assert rejects (critical [ 1000 ] [ "a.service" "a.service" ]);
+    assert rejects (critical [ 1000 ] [ "a*.service" ]);
+    assert rejects (critical [ 1000 ] [ "a@.service" ]);
+    assert rejects (critical [ 1000 ] [ "--system.service" ]);
+    assert rejects (critical [ 1000 ] [ "a.timer" ]);
+    assert !(rejects (critical [ 1000 ] (builtins.genList (i: "app${toString i}.service") 8)));
+    assert rejects (critical [ 1000 ] (builtins.genList (i: "app${toString i}.service") 9));
     assert !(rejects diagnostics);
     assert
       diagnostics.systemd.user.services.pikanix-executor.unitConfig.ConditionUser == [
@@ -178,9 +202,10 @@ in
       grep -F '"currentSystem":{"users":[],"version":"1"}' ${policy empty}
       grep -F '"currentSystem":{"users":[1000],"version":"1"}' ${policy active}
       grep -F 'pikanix-probe-v1.drv' ${policy active}
-      if grep -E 'generationReaders|serviceReaders|spaceReaders|restartUserService|tryJq|tryRipgrep' ${policy empty} ${policy active}; then
+      if grep -E 'generationReaders|serviceReaders|criticalServices|spaceReaders|restartUserService|tryJq|tryRipgrep' ${policy empty} ${policy active}; then
         exit 1
       fi
+      grep -Fx '{"buildProbe":null,"criticalServices":{"units":["a.service","worker@daily.service"],"users":[101,1000],"version":"1"},"currentSystem":{"users":[],"version":"1"},"schema":1,"ttl":60}' ${policy monitored}
       grep -F '"currentSystem":{"users":[],"version":"1"}' ${policy diagnostics}
       grep -F '"output":"${pkgs.lib.getBin pkgs.jq}"' ${policy diagnostics}
       grep -F '"output":"${pkgs.lib.getBin pkgs.ripgrep}"' ${policy diagnostics}

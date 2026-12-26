@@ -54,12 +54,13 @@ pub enum Capability {
     BuildProbe,
     Generations,
     FailedServices,
+    CriticalServices,
     Space,
     Restart,
     Trial(Tool),
 }
 
-pub const REGISTRY: [Capability; 8] = [
+pub const REGISTRY: [Capability; 9] = [
     Capability::CurrentSystem,
     Capability::BuildProbe,
     Capability::Generations,
@@ -68,6 +69,7 @@ pub const REGISTRY: [Capability; 8] = [
     Capability::Restart,
     Capability::Trial(Tool::Jq),
     Capability::Trial(Tool::Ripgrep),
+    Capability::CriticalServices,
 ];
 
 /// The v1 probe pins its system, recipe, and expected output together.
@@ -84,7 +86,11 @@ impl Capability {
     pub(crate) fn read_only(self) -> bool {
         matches!(
             self,
-            Self::CurrentSystem | Self::Generations | Self::FailedServices | Self::Space
+            Self::CurrentSystem
+                | Self::Generations
+                | Self::FailedServices
+                | Self::CriticalServices
+                | Self::Space
         )
     }
 
@@ -133,7 +139,7 @@ impl Capability {
                     _ => unreachable!(),
                 }
             }
-            Self::Trial(_) => false,
+            Self::Trial(_) | Self::CriticalServices => false,
             Self::CurrentSystem => baseline == reference,
             Self::BuildProbe => {
                 let Some((system, recipe)) = baseline.split_once(" | ") else {
@@ -158,6 +164,7 @@ impl Capability {
         match self {
             Self::Generations => "nixos.system-generations",
             Self::FailedServices => "systemd.failed-services",
+            Self::CriticalServices => "systemd.critical-services",
             Self::Space => "nix.store-space",
             Self::Restart => "systemd.restart-user-service",
             Self::CurrentSystem => "nixos.current-system",
@@ -173,6 +180,7 @@ impl Capability {
             | Self::BuildProbe
             | Self::Generations
             | Self::FailedServices
+            | Self::CriticalServices
             | Self::Space
             | Self::Restart
             | Self::Trial(_) => "1",
@@ -183,6 +191,7 @@ impl Capability {
         match self {
             Self::Generations => "nixos:system-generations",
             Self::FailedServices => "systemd:failed-services",
+            Self::CriticalServices => "systemd:critical-services",
             Self::Space => "nix:store-space",
             Self::Restart => "systemd:restart-user-service",
             Self::CurrentSystem => "nixos:current-system",
@@ -199,6 +208,9 @@ impl Capability {
             }
             Self::FailedServices => {
                 "List failed system services and bounded status codes without journal contents"
+            }
+            Self::CriticalServices => {
+                "Check the states of up to eight system services selected by the running NixOS configuration, without reading logs"
             }
             Self::Space => "Check disk space and estimate Store usage without removing anything",
             Self::Restart => {

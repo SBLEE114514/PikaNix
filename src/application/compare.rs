@@ -3,7 +3,7 @@
 use crate::domain::{
     action::{Action, Step},
     capability::Capability,
-    evidence::{BootSource, Capacity, Facts, ServiceResult},
+    evidence::{BootSource, Capacity, CriticalState, Facts, ServiceResult},
     task::Task,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -16,6 +16,7 @@ pub(crate) struct Comparison<'a> {
 
 pub(crate) enum Difference<'a> {
     CurrentSystem,
+    Critical(UnitPairs<'a, CriticalState>),
     Generations {
         booted: [Option<&'a str>; 2],
         profile: [Option<&'a str>; 2],
@@ -98,8 +99,30 @@ pub(crate) fn compare<'a>(
     })
 }
 
+pub(crate) type UnitPairs<'a, T> = BTreeMap<&'a str, [Option<T>; 2]>;
+
+fn pair_units<'a, T: Copy>(
+    before: &'a [(String, T)],
+    after: &'a [(String, T)],
+) -> Result<UnitPairs<'a, T>> {
+    let mut rows = BTreeMap::new();
+    for (i, units) in [before, after].into_iter().enumerate() {
+        for (name, result) in units {
+            let pair = rows.entry(name.as_str()).or_insert([None, None]);
+            ensure!(
+                pair[i].replace(*result).is_none(),
+                "duplicate service observation"
+            );
+        }
+    }
+    Ok(rows)
+}
+
 pub(crate) fn difference<'a>(before: &'a Facts, after: &'a Facts) -> Result<Difference<'a>> {
     Ok(match (before, after) {
+        (Facts::CriticalServices { units: a }, Facts::CriticalServices { units: b }) => {
+            Difference::Critical(pair_units(a, b)?)
+        }
         (
             Facts::Generations {
                 booted: x,
@@ -152,16 +175,7 @@ pub(crate) fn difference<'a>(before: &'a Facts, after: &'a Facts) -> Result<Diff
                     .checked_sub(after.len())
                     .context("invalid service total")?,
             ];
-            let mut rows = BTreeMap::new();
-            for (i, units) in [before, after].into_iter().enumerate() {
-                for (name, result) in units {
-                    let pair = rows.entry(name.as_str()).or_insert([None, None]);
-                    ensure!(
-                        pair[i].replace(*result).is_none(),
-                        "duplicate service observation"
-                    );
-                }
-            }
+            let rows = pair_units(before, after)?;
             let units = rows
                 .into_iter()
                 .map(|(name, pair)| {

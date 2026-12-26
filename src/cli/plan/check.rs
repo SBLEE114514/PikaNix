@@ -164,11 +164,19 @@ fn review(
     t: &Task,
     cap: Capability,
 ) -> Result<Task> {
-    let baseline = NixOS.baseline(&system_rule(&NixOS, t.owner, cap)?)?;
+    let rule = system_rule(&NixOS, t.owner, cap)?;
+    let baseline = NixOS.baseline(&rule)?;
     let decision = store.guarded_at(identity, t.id, Some(&baseline), |current, rules| {
         ensure!(current == t, "task changed");
         Ok(decide(rules, t, cap))
     })?;
+    if cap == Capability::CriticalServices && decision != Decision::Deny {
+        writeln!(
+            out,
+            "Configured system services: {}",
+            rule.critical.join(", ")
+        )?;
+    }
     match decision {
         Decision::Deny => anyhow::bail!("user policy denies request"),
         Decision::Allow => {
@@ -187,11 +195,15 @@ fn review(
             ensure!(confirm(out)?, "approval skipped");
             store.guarded(identity, t.id, |current, rules| {
                 ensure!(current == t, "task changed during review");
-                approve(current, rules, t.handoff, cap, &NixOS, None)?;
-                ensure!(
-                    current.authority.approved(cap, &baseline),
-                    "baseline changed during review"
-                );
+                approve(
+                    current,
+                    rules,
+                    t.handoff,
+                    cap,
+                    &NixOS,
+                    None,
+                    Some(&baseline),
+                )?;
                 Ok(current.clone())
             })
         }

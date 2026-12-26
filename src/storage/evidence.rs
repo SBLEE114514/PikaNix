@@ -1,6 +1,8 @@
 //! Versioned observation records. Serde's remote derives keep the file
 //! vocabulary here and check field correspondence at compile time.
-use crate::domain::evidence::{BootSource, Capacity, Facts, ServiceResult, ServiceState, Snapshot};
+use crate::domain::evidence::{
+    BootSource, Capacity, CriticalState, Facts, ServiceResult, ServiceState, Snapshot,
+};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error};
 
 #[derive(Serialize, Deserialize)]
@@ -25,6 +27,9 @@ enum FactsV1 {
     FailedServices {
         total: usize,
         units: Vec<(String, ServiceResult)>,
+    },
+    CriticalServices {
+        units: Vec<(String, CriticalState)>,
     },
     Space {
         root: Option<Capacity>,
@@ -73,6 +78,19 @@ enum ServiceResultV1 {
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(remote = "CriticalState", rename_all = "kebab-case")]
+enum CriticalStateV1 {
+    Running,
+    Exited,
+    Inactive,
+    Failed,
+    Missing,
+    Masked,
+    Changing,
+    Unknown,
+}
+
+#[derive(Serialize, Deserialize)]
 #[serde(remote = "ServiceState", rename_all = "kebab-case")]
 enum ServiceStateV1 {
     Running,
@@ -116,6 +134,7 @@ macro_rules! elements {
 }
 elements!(BootSource, BootSourceV1);
 elements!(ServiceResult, ServiceResultV1);
+elements!(CriticalState, CriticalStateV1);
 elements!(Capacity, CapacityV1);
 
 // Block counts multiplied by block size can exceed JSON's u64 range.
@@ -145,6 +164,35 @@ mod optional_bytes {
 mod tests {
     use super::*;
     use crate::domain::evidence::{Capacity, Facts};
+    #[test]
+    fn critical_observations_round_trip_and_unknown_states_do_not_decode_as_unknown() {
+        use CriticalState::*;
+        let states = [
+            Running, Exited, Inactive, Failed, Missing, Masked, Changing, Unknown,
+        ];
+        let facts = Facts::CriticalServices {
+            units: states
+                .into_iter()
+                .enumerate()
+                .map(|(i, state)| (format!("unit{i}.service"), state))
+                .collect(),
+        };
+        let record = RecordedFacts::V1(facts.clone());
+        let mut json = serde_json::to_value(record).unwrap();
+        let RecordedFacts::V1(restored) = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(restored, facts);
+        let body = &mut json["v1"]["critical-services"];
+        assert_eq!(body["units"][7][1], "unknown");
+        body["extra"] = true.into();
+        assert!(serde_json::from_value::<RecordedFacts>(json.clone()).is_err());
+        json["v1"]["critical-services"]
+            .as_object_mut()
+            .unwrap()
+            .remove("extra");
+        json["v1"]["critical-services"]["units"][7][1] = "future".into();
+        assert!(serde_json::from_value::<RecordedFacts>(json).is_err());
+    }
+
     #[test]
     fn large_filesystem_values_round_trip_through_snapshot_validation() {
         let bytes = u128::from(u64::MAX) * 4096;

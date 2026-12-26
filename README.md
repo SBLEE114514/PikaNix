@@ -118,6 +118,8 @@ After an interruption, use **`pikanix plan resume`** to continue the latest unfi
 
 To resume after a reboot, save a baseline with `pikanix plan track candidate.json`, then run `pikanix plan verify` on the next boot. Use `plan verify --live` after a temporary switch and `plan verify --recovery` after restoring it. The [tracking guide](./docs/tracked-checks.md) explains how to read the boot, runtime and service evidence.
 
+A service can stop without appearing on the failed list. With [critical services configured](./docs/diagnostics.md#检查指定的关键服务), use `pikanix plan track --critical candidate.json` to include them in every verification. `running -> inactive` describes what systemd observed. Application health still needs a separate check.
+
 > [!WARNING]
 > Administrator actions default to off. [Runtime activation](./docs/activation.md) changes the running system immediately. [Changing the boot default](./docs/boot.md) writes the system profile and EFI partition on supported systemd-boot machines. It never requests a reboot. Both can run privileged scripts. Each change and rollback requires separate approval.
 
@@ -135,6 +137,7 @@ The [NixOS module](./nix/module.nix) defaults to off. An administrator selects e
 | --- | --- | --- |
 | `nixos.system-generations@1` | `nixos:system-generations` | Compare the booted system, running system and system profile. The actual next boot target can remain unknown. |
 | `systemd.failed-services@1` | `systemd:failed-services` | List failed system services and available result codes without collecting journal logs. |
+| `systemd.critical-services@1` | `systemd:critical-services` | Check the states of up to eight named system services selected by the administrator. Opt in with `plan check systemd.critical-services@1`. |
 | `nix.store-space@1` | `nix:store-space` | Report filesystem capacity and estimate Store usage. No cleanup. |
 | `nixos.current-system@1` | `nixos:current-system` | Verify the Store path of the running system. |
 | `nix.build-probe@1` | `nix:probe` | Realise a fixed local derivation and verify the output, deriver and contents. User projects are outside its scope. |
@@ -181,7 +184,7 @@ If a receipt is missing, inspect the original job before retrying. Follow [recon
 
 Tasks live in `$XDG_STATE_HOME/pikanix/tasks.json`. If the variable is unset or relative, the directory defaults to `~/.local/state/pikanix/`. Workflows use `workflows.json` there. Save plan files separately. Keep secrets out of arguments and evidence.
 
-Managed operations require task format v3 or newer, sessions and agent assignments v4, saved rules or approvals v5, new check groups v6 and tracked changes v7. Tool trial authorizations, results and declarations require v8. The separate administrator journal stays at v1 until a persistent boot request or a rollback after handoff needs [v2](./docs/boot.md#日志与兼容). Upgrades preserve a byte-for-byte backup. Update the CLI, module and executor together for execution protocol v2. Before a downgrade, preserve the entire state directory and plans. Follow the [migration guide](./docs/task-progress.md#升级备份和回退) to inspect backups without replaying work.
+Managed operations require task format v3 or newer, sessions and agent assignments v4, saved rules or approvals v5, new check groups v6 and tracked changes v7. Tool trial authorizations, results and declarations require v8. Critical service rules, approvals, observations and check groups require v9. The separate administrator journal stays at v1 until a persistent boot request or a rollback after handoff needs [v2](./docs/boot.md#日志与兼容). Upgrades preserve a byte-for-byte backup. Update the CLI, module and executor together for execution protocol v2. Before a downgrade, preserve the entire state directory and plans. Follow the [migration guide](./docs/task-progress.md#升级备份和回退) to inspect backups without replaying work.
 
 </details>
 

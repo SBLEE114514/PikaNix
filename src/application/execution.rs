@@ -4,6 +4,7 @@ use crate::domain::{
     action::{Action, Attempt, Execution, Intent, Observation, Outcome, Stamp, Step, managed_id},
     artifact::Artifact,
     capability::Capability,
+    evidence::Facts,
     policy::{Approval, Decision, Preference, check_scope, decide},
     task::{Status, Task},
 };
@@ -86,6 +87,7 @@ pub(crate) struct Rule {
     pub probe: Option<Probe>,
     pub trial: Option<Trial>,
     pub unit: Option<String>,
+    pub critical: Vec<String>,
 }
 
 pub(crate) enum Report {
@@ -93,7 +95,7 @@ pub(crate) enum Report {
         receipt: &'static str,
         reference: String,
     },
-    Facts(crate::domain::evidence::Facts),
+    Facts(Facts),
 }
 
 /// Submit a single bounded operation while the task is locked. Waiting for
@@ -198,11 +200,15 @@ impl Grant {
                     facts.matches(cap, &self.intent.baseline, unresolved),
                     "invalid observation"
                 );
+                if let Facts::CriticalServices { units } = &facts {
+                    ensure!(
+                        units.iter().map(|(name, _)| name).eq(&self.rule.critical),
+                        "critical service results differ from the reviewed selection"
+                    );
+                }
+                let reference = facts.reference(task.id, &self.intent);
                 execution.facts = Some(facts);
-                (
-                    "local observation recorded",
-                    crate::domain::evidence::reference(task.id, &self.intent),
-                )
+                ("local observation recorded", reference)
             }
         };
         execution.checked = Some(self.stamp.clone());
@@ -296,7 +302,12 @@ pub(crate) fn approve(
     cap: Capability,
     host: &impl Host,
     unit: Option<&str>,
+    reviewed_baseline: Option<&str>,
 ) -> Result<()> {
+    ensure!(
+        cap != Capability::CriticalServices || reviewed_baseline.is_some(),
+        "expected --baseline from policy explain for the reviewed service list"
+    );
     ensure!(t.handoff == handoff, "stale handoff sequence");
     check_scope(t, cap)?;
     ensure!(
@@ -309,6 +320,10 @@ pub(crate) fn approve(
         "expected --unit matching the exact configured user service for restart only"
     );
     let baseline = host.baseline(&rule)?;
+    ensure!(
+        reviewed_baseline.is_none_or(|expected| expected == baseline),
+        "baseline changed during review"
+    );
     check_target(t, cap, &baseline)?;
     if !t.authority.approved(cap, &baseline) {
         t.authority.invalidate()?;

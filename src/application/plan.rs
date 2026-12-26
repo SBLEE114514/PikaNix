@@ -56,6 +56,7 @@ pub(crate) fn action_id(cap: Capability) -> &'static str {
     match cap {
         Capability::Generations => "generations",
         Capability::FailedServices => "services",
+        Capability::CriticalServices => "critical",
         Capability::Space => "space",
         Capability::Restart => "restart",
         Capability::CurrentSystem => "inspect",
@@ -183,12 +184,13 @@ fn positions(mut slots: Vec<usize>, options: &[Capability]) -> Result<Vec<usize>
 }
 
 // Manual plans and recovery can include a pinned build probe.
-pub(crate) const OPTIONS: [Capability; 5] = [
+pub(crate) const OPTIONS: [Capability; 6] = [
     Capability::CurrentSystem,
     Capability::BuildProbe,
     Capability::Generations,
     Capability::FailedServices,
     Capability::Space,
+    Capability::CriticalServices,
 ];
 pub(crate) const HEALTH: [Capability; 3] = [
     Capability::Generations,
@@ -218,6 +220,9 @@ pub(crate) fn request(cap: Capability) -> Request {
     let acceptance = match cap {
         Capability::Generations => "Report comparisons and unknown boot selection explicitly",
         Capability::FailedServices => "Report failures, available reasons and missing details",
+        Capability::CriticalServices => {
+            "Report every selected service state, including missing or unknown units"
+        }
         Capability::Space => "Report filesystem capacity separately from Store estimates",
         Capability::Trial(_) => "Verify the fixed sample result against the pinned tool output",
         Capability::Restart => "Check the new active invocation of the selected user service",

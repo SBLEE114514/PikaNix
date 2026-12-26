@@ -1,6 +1,7 @@
 //! Facts from a managed check. Human descriptions and recommendations are
 //! deliberately absent. Storage gives this vocabulary its own version.
 pub(crate) const MAX_FAILED_UNITS: usize = 10;
+pub(crate) const MAX_CRITICAL_UNITS: usize = 8;
 
 use super::{action::Intent, capability::Capability};
 use anyhow::{Context, Result, ensure};
@@ -16,6 +17,9 @@ pub(crate) enum Facts {
         profile: Option<String>,
         generation: Option<u64>,
         candidate: Option<(BootSource, String)>,
+    },
+    CriticalServices {
+        units: Vec<(String, CriticalState)>,
     },
     FailedServices {
         total: usize,
@@ -41,6 +45,18 @@ pub(crate) enum Facts {
 pub(crate) enum BootSource {
     OneShot,
     Default,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CriticalState {
+    Running,
+    Exited,
+    Inactive,
+    Failed,
+    Missing,
+    Masked,
+    Changing,
+    Unknown,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -104,14 +120,27 @@ impl Capacity {
     }
 }
 
-pub(crate) fn reference(task: u64, intent: &Intent) -> String {
-    format!(
-        "pikanix:report:v1:{task}/{} | {}",
-        intent.id, intent.baseline
-    )
-}
-
 impl Facts {
+    pub(crate) fn reference(&self, task: u64, intent: &Intent) -> String {
+        let mut reference = format!(
+            "pikanix:report:v1:{task}/{} | {}",
+            intent.id, intent.baseline
+        );
+        // Only this new observation depends on a variable selection of
+        // exact names. Detect omitted or substituted units on reload.
+        if let Self::CriticalServices { units } = self {
+            reference.push_str(" | units=");
+            reference.push_str(
+                &units
+                    .iter()
+                    .map(|(unit, _)| unit.as_str())
+                    .collect::<Vec<_>>()
+                    .join(","),
+            );
+        }
+        reference
+    }
+
     pub(crate) fn matches(&self, cap: Capability, baseline: &str, unresolved: bool) -> bool {
         // Only a verified invocation can produce a sample. A later
         // observation of the binary cannot attest to an earlier result.
@@ -150,6 +179,10 @@ impl Facts {
                         .chain(profile)
                         .chain(candidate.iter().map(|(_, path)| path))
                         .all(|path| system_path(path).is_ok())
+            }
+            (Capability::CriticalServices, Self::CriticalServices { units }) => {
+                system_output(baseline).is_ok()
+                    && valid_critical_units(units.iter().map(|(name, _)| name.as_str()))
             }
             (Capability::FailedServices, Self::FailedServices { total, units }) => {
                 units.len() <= MAX_FAILED_UNITS
@@ -233,6 +266,21 @@ pub(crate) fn system_output(path: &str) -> Result<()> {
         "expected a NixOS system output"
     );
     Ok(())
+}
+
+// Canonical ordering makes policy membership and saved evidence unambiguous.
+pub(crate) fn valid_critical_units<'a>(names: impl ExactSizeIterator<Item = &'a str>) -> bool {
+    if !(1..=MAX_CRITICAL_UNITS).contains(&names.len()) {
+        return false;
+    }
+    let mut previous = None;
+    for name in names {
+        if !valid_service(name) || previous.is_some_and(|p| p >= name) {
+            return false;
+        }
+        previous = Some(name);
+    }
+    true
 }
 
 pub(crate) fn valid_service(unit: &str) -> bool {

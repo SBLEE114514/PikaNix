@@ -2,7 +2,7 @@
 {
   name = "pikanix-boot";
   nodes.machine =
-    { ... }:
+    { lib, pkgs, ... }:
     {
       imports = [ (import ./activation-guest.nix { inherit module candidate; }) ];
       virtualisation.useBootLoader = true;
@@ -16,6 +16,18 @@
       environment.etc."machine-id".text = "1234567890abcdef1234567890abcdef\n";
       services.pikanix.activationOwners = [ 1001 ];
       services.pikanix.bootOwners = [ 1000 ];
+      services.pikanix.criticalServiceReaders = [ 1000 ];
+      services.pikanix.criticalServices = [ "pikanix-monitor.service" ];
+      # Removing a boot dependency leaves a loaded, inactive service.
+      # Failed-unit lists alone cannot distinguish the two generations.
+      systemd.services.pikanix-monitor = {
+        wantedBy = [ "multi-user.target" ];
+        serviceConfig.ExecStart = "${pkgs.coreutils}/bin/sleep infinity";
+      };
+      specialisation.pika.configuration.systemd.services.pikanix-monitor.wantedBy = lib.mkForce [ ];
+      specialisation.pika.configuration.services.pikanix.criticalServices = [
+        "systemd-journald.service"
+      ];
       # The trial admits an additional boot owner. The original system
       # admits that UID for runtime tests only.
       specialisation.pika.configuration.services.pikanix.bootOwners = [ 1001 ];
@@ -53,7 +65,7 @@
 
     def checks(args: str) -> str:
         command = shlex.quote("pikanix plan " + args)
-        return machine.succeed(as_alice(f"printf 'yes\\nyes\\nyes\\n' | timeout 90 script -qec {command} /dev/null"))
+        return machine.succeed(as_alice(f"printf 'yes\\nyes\\nyes\\nyes\\n' | timeout 90 script -qec {command} /dev/null"))
 
     def read(path: str) -> str:
         return machine.succeed(f"readlink -e {path}").strip()
@@ -95,8 +107,20 @@
         machine.succeed(as_alice(
             f"nix --extra-experimental-features nix-command path-info --recursive --json {trial} > candidate.json"
         ))
-        tracked = checks("track candidate.json")
-        assert "Check #1 saved" in tracked and tracked.count("Result: ") == 2, tracked
+        machine.wait_for_unit("pikanix-monitor.service")
+        tracked = checks("track --critical candidate.json")
+        assert "Check #1 saved" in tracked and tracked.count("Result: ") == 3, tracked
+        assert "Configured system services: pikanix-monitor.service" in tracked, tracked
+        assert "pikanix-monitor.service: running" in tracked, tracked
+        cap = "systemd.critical-services"
+        task = machine.succeed(as_alice(
+            "pikanix task create --goal status --scope systemd:critical-services --read-only --constraint local --acceptance checked"
+        )).strip()
+        review = machine.succeed(as_alice(f"pikanix policy explain {task} {cap} --version 1"))
+        assert "Configured system services: pikanix-monitor.service" in review, review
+        (approval,) = re.findall(r"^Approve: (.+)$", review, re.MULTILINE)
+        assert shlex.split(approval) == ["pikanix", "policy", "approve", task, cap, "--version", "1",
+                                         "--handoff", "0", "--baseline", base], review
 
     with subtest("separate boot authority, exact journal upgrade and refusal after an ESP edit"):
         runtime = instance(machine.succeed(f"{cli} prepare --owner 1000 --task 7 --action trial --handoff 0"))
@@ -173,11 +197,19 @@
         ready()
         assert status(trial, trial, trial) == selected
         machine.succeed("test -f /etc/pikanix-trial")
+        prior = machine.succeed(as_alice("sha256sum .local/state/pikanix/tasks.json"))
+        machine.fail(as_alice(approval))
+        assert machine.succeed(as_alice("sha256sum .local/state/pikanix/tasks.json")) == prior
         result = checks("verify 1")
         assert "Different boot" in result and "Running: match" in result and "Booted: match" in result, result
         assert "Running vs baseline: different" in result, result
+        machine.fail("systemctl is-active --quiet pikanix-monitor.service")
+        machine.fail("systemctl is-failed --quiet pikanix-monitor.service")
+        change_state = "pikanix-monitor.service: running -> inactive"
+        assert change_state in result, result
+        assert "systemd-journald.service: outside selection -> running" in result, result
         saved = machine.succeed(as_alice("sha256sum .local/state/pikanix/tasks.json"))
-        checks("verify 1")
+        assert change_state in checks("verify 1")
         assert machine.succeed(as_alice("sha256sum .local/state/pikanix/tasks.json")) == saved
 
     with subtest("restoring the former profile needs its own approval and a separate boot"):
@@ -197,6 +229,9 @@
         machine.fail("test -f /etc/pikanix-trial")
         result = checks("verify 1")
         assert "Booted: different" in result and "Running vs baseline: match" in result, result
+        machine.wait_for_unit("pikanix-monitor.service")
+        assert "pikanix-monitor.service: inactive -> running" in result, result
+        assert "systemd-journald.service: running -> outside selection" in result, result
 
     with subtest("an interrupted loader receipt leaves a durable dispatch and cannot replay"):
         lost = instance(machine.succeed(prepare(8)))

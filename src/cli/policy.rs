@@ -54,6 +54,9 @@ pub fn command() -> Command {
         .subcommand(
             request("approve")
                 .about("Approve this task and handoff for the current baseline")
+                .arg(Arg::new("baseline").long("baseline").help(
+                    "Reviewed system path from policy explain, required only for critical services",
+                ))
                 .arg(
                     Arg::new("unit")
                         .long("unit")
@@ -104,6 +107,11 @@ pub fn run(args: &ArgMatches, store: Store) -> Result<()> {
         }
         "approve" => {
             let id = number(m, "task");
+            let baseline = m.get_one::<String>("baseline").map(String::as_str);
+            ensure!(
+                baseline.is_none() || cap == Capability::CriticalServices,
+                "--baseline is only for critical services"
+            );
             store.guarded(store.identity()?, id, |t, rules| {
                 approve(
                     t,
@@ -112,6 +120,7 @@ pub fn run(args: &ArgMatches, store: Store) -> Result<()> {
                     cap,
                     &NixOS,
                     m.get_one::<String>("unit").map(String::as_str),
+                    baseline,
                 )
             })?;
             return super::saved(
@@ -163,6 +172,12 @@ fn explain(out: &mut impl Write, t: &Task, rules: &[Preference], cap: Capability
     let decision = decide(rules, t, cap);
     writeln!(out, "User decision: {}", decision.name())?;
     let rule = system_rule(&NixOS, t.owner, cap);
+    if cap == Capability::CriticalServices
+        && decision != Decision::Deny
+        && let Ok(r) = &rule
+    {
+        writeln!(out, "Configured system services: {}", r.critical.join(", "))?;
+    }
     let mut target = String::new();
     if let Ok(r) = &rule
         && let Some(unit) = &r.unit
@@ -180,6 +195,14 @@ fn explain(out: &mut impl Write, t: &Task, rules: &[Preference], cap: Capability
         target = format!(" --unit {unit}");
     }
     let system = rule.and_then(|rule| NixOS.baseline(&rule));
+    if cap == Capability::CriticalServices
+        && let Ok(path) = &system
+    {
+        // The generation pins the immutable service selection. Quote the
+        // path so a valid Nix store name containing '?' stays literal.
+        crate::domain::evidence::system_output(path)?;
+        target = format!(" --baseline '{path}'");
+    }
     match &system {
         Ok(_) => writeln!(out, "System: eligible")?,
         Err(e) => writeln!(out, "System: blocked ({e})")?,

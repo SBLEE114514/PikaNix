@@ -114,6 +114,8 @@ pikanix plan check
 
 需要跨重启接续时，先用 `pikanix plan track candidate.json` 保存基线，重启后运行 `pikanix plan verify`。试用期间可用 `plan verify --live`，恢复后用 `plan verify --recovery`。[跟踪指南](./docs/tracked-checks.md)说明了怎样区分运行系统、实际启动和服务状态。
 
+服务可能已经停了，却没出现在失败列表里。[配置关键服务](./docs/diagnostics.md#检查指定的关键服务)后，用 `pikanix plan track --critical candidate.json` 让每次核验都带上这项检查。`running -> inactive` 表示 systemd 观察到服务从运行变为未活动。应用是否可用仍需另行验证。
+
 > [!WARNING]
 > 管理员操作默认关闭。[临时激活](./docs/activation.md)会立刻切换运行系统。[更改默认启动项](./docs/boot.md)会持久修改系统配置档和 EFI 分区，只支持特定的 systemd-boot 布局，不会自动重启。两者都可能执行特权脚本。每次变更和回退都需单独批准。
 
@@ -131,6 +133,7 @@ pikanix plan check
 | --- | --- | --- |
 | `nixos.system-generations@1` | `nixos:system-generations` | 对比本次启动的系统、当前运行系统和系统配置档。下次实际启动目标可能仍为未知。 |
 | `systemd.failed-services@1` | `systemd:failed-services` | 列出失败的系统服务和可读到的结果码，不采集服务日志。 |
+| `systemd.critical-services@1` | `systemd:critical-services` | 核对管理员指定的最多八个系统服务。用 `plan check systemd.critical-services@1` 单独检查。 |
 | `nix.store-space@1` | `nix:store-space` | 查看文件系统容量、估算 Store 占用，不清理文件。 |
 | `nixos.current-system@1` | `nixos:current-system` | 核验当前运行系统在 Nix Store 中的路径。 |
 | `nix.build-probe@1` | `nix:probe` | 构建或复用固定的本地探针，核验输出、来源派生及内容。仅限测试配方，无法构建任意项目。 |
@@ -177,7 +180,7 @@ pikanix plan check
 
 任务保存在 `$XDG_STATE_HOME/pikanix/tasks.json`。环境变量未设置或使用相对路径时，默认目录为 `~/.local/state/pikanix/`。工作流保存在同目录下的 `workflows.json`。请另行保存计划文件，不要将凭据写入命令参数或证据。
 
-受管操作至少需要任务格式 v3，创建会话或指定 Agent 至少需要 v4，保存规则或批准需要 v5，新建检查组需要 v6，首次跟踪变更需要 v7，试用授权、试用结果和环境声明需要 v8。管理员激活日志独立使用格式 1，首次保存持久启动请求或按新交接序号准备回退时使用[格式 2](./docs/boot.md#日志与兼容)。升级时会逐字节备份原文件。请同步升级 CLI、模块和执行器，保持执行协议 v2 一致。降级前保留完整状态目录与计划，按[迁移指南](./docs/task-progress.md#升级备份和回退)在副本中核对备份，避免重放历史操作。
+受管操作至少需要任务格式 v3，创建会话或指定 Agent 至少需要 v4，保存规则或批准需要 v5，新建检查组需要 v6，首次跟踪变更需要 v7，试用授权、试用结果和环境声明需要 v8。关键服务的规则、批准、观测和检查组需要 v9。管理员激活日志独立使用格式 1，首次保存持久启动请求或按新交接序号准备回退时使用[格式 2](./docs/boot.md#日志与兼容)。升级时会逐字节备份原文件。请同步升级 CLI、模块和执行器，保持执行协议 v2 一致。降级前保留完整状态目录与计划，按[迁移指南](./docs/task-progress.md#升级备份和回退)在副本中核对备份，避免重放历史操作。
 
 </details>
 

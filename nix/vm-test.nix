@@ -18,6 +18,14 @@
       builders = [ 1000 ];
       generationReaders = [ 1000 ];
       serviceReaders = [ 1000 ];
+      criticalServiceReaders = [ 1000 ];
+      criticalServices = [
+        "systemd-journald.service"
+        "pikanix-broken.service"
+        "pikanix-missing.service"
+        "pikanix-masked.service"
+        "pikanix-once.service"
+      ];
       spaceReaders = [ 1000 ];
       restartUsers = [ 1000 ];
       restartUnit = "demo.service";
@@ -28,6 +36,13 @@
       serviceConfig = {
         Type = "oneshot";
         ExecStart = "${pkgs.coreutils}/bin/false";
+      };
+    };
+    systemd.services.pikanix-once = {
+      serviceConfig = {
+        Type = "oneshot";
+        ExecStart = "${pkgs.coreutils}/bin/true";
+        RemainAfterExit = true;
       };
     };
     systemd.user.services.demo = {
@@ -120,10 +135,10 @@
         assert "Verified" in alice(f"capability run {task} read {inspect}")
         assert current in alice(f"artifact show {task} result.read")
         machine.fail(user("bob", f"pikanix task show {task}"))
-        state = "/home/alice/.local/state/pikanix/tasks.json"
-        for path in (state, socket):
+        tasks_file = "/home/alice/.local/state/pikanix/tasks.json"
+        for path in (tasks_file, socket):
             assert machine.succeed(f"stat -c '%u:%a' {path}").strip() == "1000:600"
-        machine.fail(user("bob", f"test -r {state}"))
+        machine.fail(user("bob", f"test -r {tasks_file}"))
         machine.fail(user("bob", f"test -w {socket}"))
         reader = machine.succeed(user("bob", "pikanix " + create + "nixos:current-system")).strip()
         assert reader == task
@@ -307,12 +322,20 @@
     def diagnostic(capability: str) -> str:
         scope = capability.replace(".", ":")
         args = f"{capability} --version 1 --handoff 0"
+        critical = capability == "systemd.critical-services"
+        approval = args + (f" --baseline {shlex.quote(current)}" if critical else "")
         # Bob's existing current-system permission covers none of these reads.
         denied = machine.succeed(user("bob", "pikanix " + create + scope + " --read-only")).strip()
-        machine.fail(user("bob", f"pikanix policy approve {denied} {args}"))
+        machine.fail(user("bob", f"pikanix policy approve {denied} {approval}"))
         machine.fail(user("bob", f"pikanix capability run {denied} inspect {args}"))
         task_id = alice(create + scope + " --read-only")
-        alice(f"policy approve {task_id} {args}")
+        if critical:
+            review = alice(f"policy explain {task_id} {capability} --version 1")
+            assert "Configured system services: pikanix-broken.service, pikanix-masked.service" in review, review
+            (command,) = re.findall(r"^Approve: (.+)$", review, re.MULTILINE)
+            assert shlex.split(command) == shlex.split(f"pikanix policy approve {task_id} {approval}"), review
+            machine.fail(user("alice", f"pikanix policy approve {task_id} {capability} --version 1 --handoff 0"))
+        alice(f"policy approve {task_id} {approval}")
         report = alice(f"capability run {task_id} inspect {args}")
         assert "Verified" in report, report
         return report
@@ -337,6 +360,28 @@
             failures = diagnostic("systemd.failed-services")
             assert "pikanix-broken.service: exit-code" in failures, failures
             assert "pikanix-private-description" not in failures
+            machine.succeed("systemctl is-failed --quiet pikanix-broken.service")
+        finally:
+            machine.succeed("systemctl reset-failed pikanix-broken.service")
+
+    with subtest("a separate reader sees the exact critical states without starting any service"):
+        machine.succeed("systemctl mask --runtime pikanix-masked.service")
+        machine.succeed("systemctl start pikanix-once.service")
+        observed = diagnostic("systemd.critical-services")
+        for service, expected_state in [
+            ("systemd-journald", "running"),
+            ("pikanix-once", "exited"),
+            ("pikanix-missing", "missing"),
+            ("pikanix-masked", "masked"),
+            ("pikanix-broken", "inactive"),
+        ]:
+            assert f"{service}.service: {expected_state}" in observed, observed
+        assert "pikanix-private-description" not in observed and "Application health unverified" in observed
+        machine.fail("systemctl is-active --quiet pikanix-broken.service")
+        machine.fail("systemctl start pikanix-broken.service")
+        try:
+            failed = diagnostic("systemd.critical-services")
+            assert "pikanix-broken.service: failed" in failed and "pikanix-private-description" not in failed, failed
             machine.succeed("systemctl is-failed --quiet pikanix-broken.service")
         finally:
             machine.succeed("systemctl reset-failed pikanix-broken.service")
@@ -378,7 +423,7 @@
         (second,) = re.findall(r"action show (\d+) services", fresh)
         assert second != first
 
-        snapshot = machine.succeed(f"sha256sum {state}")
+        snapshot = machine.succeed(f"sha256sum {tasks_file}")
         history = alice("plan history")
         assert re.findall(r"Check #(\d+)", history) == ["2", "1"], history
         assert history.count("2/2 verified") == 2, history
@@ -390,7 +435,7 @@
         assert re.search(r"No longer listed as failed: .*pikanix-broken\.service", diff), diff
         comparison = alice(f"action compare {first} {second}")
         assert "No longer listed: pikanix-broken.service (exit-code)" in comparison, comparison
-        assert machine.succeed(f"sha256sum {state}") == snapshot
+        assert machine.succeed(f"sha256sum {tasks_file}") == snapshot
 
     def invocation(name: str) -> str:
         machine.succeed(user(name, "systemctl --user is-active --quiet demo.service"))

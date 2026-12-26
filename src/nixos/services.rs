@@ -38,12 +38,21 @@ pub(super) fn inspect(system: &str, deadline: Instant, dispatch: &impl Dispatch)
             "--",
             unit,
         ];
-        // A unit may vanish after listing. Keep other observations if a
-        // detail query fails, but always propagate a rejected dispatch.
-        let until = deadline.min(Instant::now() + Duration::from_secs(2));
-        let child = dispatch.submit(|| spawn(system, &args, until))?;
-        Ok(collect(child, until).unwrap_or_default())
+        detail_query(system, &args, deadline, dispatch)
     })
+}
+
+// Every system service lookup needs its own grant check. Only a failed
+// observation after dispatch can be represented as an unknown state.
+pub(super) fn detail_query(
+    system: &str,
+    args: &[&str],
+    deadline: Instant,
+    dispatch: &impl Dispatch,
+) -> Result<String> {
+    let until = deadline.min(Instant::now() + Duration::from_secs(2));
+    let child = dispatch.submit(|| spawn(system, args, until))?;
+    Ok(collect(child, until).unwrap_or_default())
 }
 
 fn summarize(rows: &str, mut lookup: impl FnMut(&str) -> Result<String>) -> Result<Facts> {
@@ -308,6 +317,12 @@ mod tests {
     #[test]
     fn no_client_can_run_outside_dispatch() {
         let deadline = Instant::now() + Duration::from_secs(1);
+        assert_eq!(
+            super::super::critical::inspect("/no-system", &["a.service".into()], deadline, &Fence)
+                .unwrap_err()
+                .to_string(),
+            "fenced"
+        );
         assert_eq!(
             inspect("/no-system", deadline, &Fence)
                 .unwrap_err()

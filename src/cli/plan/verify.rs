@@ -2,7 +2,7 @@
 //! checks go to the executor. No export is sent to Nix or to a model.
 use super::{check, diff, history, preview};
 use crate::{
-    application::plan::tracking::{Phase, STEPS, Tracking},
+    application::plan::tracking::{Phase, Tracking, steps},
     domain::capability::Capability,
     nixos::{boot_id, closure::Closure, config::Config},
     storage::json::{PlanningSnapshot, Store},
@@ -11,7 +11,7 @@ use anyhow::{Context, Result, ensure};
 use clap::ArgMatches;
 use std::{io::Write, path::Path};
 
-pub(super) fn track(out: &mut impl Write, path: &Path, config: bool) -> Result<()> {
+pub(super) fn track(out: &mut impl Write, path: &Path, config: bool, critical: bool) -> Result<()> {
     check::require_terminal()?;
     let root = if config {
         Config::read(path)?.system
@@ -24,7 +24,7 @@ pub(super) fn track(out: &mut impl Write, path: &Path, config: bool) -> Result<(
         boot: boot_id()?,
         phase: Phase::Before(root),
     };
-    start(out, &store, &snapshot, tracking)
+    start(out, &store, &snapshot, tracking, critical)
 }
 
 fn start(
@@ -32,6 +32,7 @@ fn start(
     store: &Store,
     snapshot: &PlanningSnapshot,
     tracking: Tracking,
+    critical: bool,
 ) -> Result<()> {
     let (label, before) = match &tracking.phase {
         Phase::Before(root) => {
@@ -46,20 +47,26 @@ fn start(
         out,
         "Read-only checks. Saving the boot ID, candidate reference, tasks and results locally. No activation, reboot or repair."
     )?;
-    preview(out, &STEPS)?;
+    let selected = steps(critical);
+    preview(out, selected)?;
     check::require_executor()?;
     write!(out, "Create {label} check? Type yes to continue [no] ")?;
     if !check::confirm(out)? {
         return Ok(writeln!(out, "No tasks created.")?);
     }
     check::require_executor()?;
-    let (id, tasks) = store.insert_tracked(snapshot, tracking)?;
+    let (id, tasks) = store.insert_tracked(snapshot, tracking, critical)?;
     writeln!(
         out,
         "Check #{id} saved. Continue: pikanix plan verify {}",
         before.unwrap_or(id)
     )?;
-    check::execute(out, store, snapshot.identity, tasks.iter().zip(STEPS))
+    check::execute(
+        out,
+        store,
+        snapshot.identity,
+        tasks.iter().zip(selected.iter().copied()),
+    )
 }
 
 pub(super) fn resume(out: &mut impl Write, args: &ArgMatches) -> Result<()> {
@@ -108,7 +115,23 @@ pub(super) fn resume(out: &mut impl Write, args: &ArgMatches) -> Result<()> {
     let phase = if recovery || (!live && find(&repeat).is_some()) {
         let previous = find(&verification)
             .context("no verification on this boot; use plan verify after reboot or plan verify --live after a runtime change")?;
-        previous.require_complete(&snapshot.tasks)?;
+        if let Err(incomplete) = previous.require_complete(&snapshot.tasks) {
+            let pins = steps(group.critical())
+                .iter()
+                .map(|cap| format!("{}@{}", cap.name(), cap.version()))
+                .collect::<Vec<_>>()
+                .join(" ");
+            writeln!(
+                out,
+                "If already restored, leave missing observations unknown. Run a separate check: pikanix plan check {pins}"
+            )?;
+            writeln!(
+                out,
+                "Compare with the new check number: pikanix plan diff {} NEW",
+                group.id
+            )?;
+            return Err(incomplete);
+        }
         let original = group
             .observed(&snapshot.tasks, Capability::Generations)
             .map_or("Unknown", |(path, _)| path);
@@ -155,7 +178,7 @@ pub(super) fn resume(out: &mut impl Write, args: &ArgMatches) -> Result<()> {
     let tracking = Tracking { boot, phase };
     let result = match existing {
         Some(after) => history::resume_group(out, &store, &snapshot, after),
-        None => start(out, &store, &snapshot, tracking.clone()),
+        None => start(out, &store, &snapshot, tracking.clone(), group.critical()),
     };
     // Even when one query was denied, show the evidence we do have. Do
     // not substitute the two newest groups or reload the supplied file.
