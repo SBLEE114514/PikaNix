@@ -6,6 +6,49 @@ const INSTANCE: &str = "0123456789abcdef0123456789abcdef";
 const CANDIDATE: &str = "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-nixos-system-trial";
 
 #[test]
+fn inspection_flags_cannot_accidentally_save_or_approve_a_host_request() {
+    let s = State::new();
+    for op in [
+        "prepare",
+        "prepare-boot",
+        "prepare-rollback",
+        "prepare-boot-rollback",
+    ] {
+        let help = s.ok(&["activation", op, "--help"]);
+        assert!(
+            help.contains("--preview") && help.contains("--declarations"),
+            "{help}"
+        );
+        let mut cmd = s.cli(&["activation", op, "--action", "audit", "--declarations"]);
+        if op.ends_with("rollback") {
+            cmd.arg(INSTANCE);
+        } else {
+            cmd.args(["--owner", "1000", "--task", "17", "--handoff", "0"]);
+        }
+        let out = cmd.output().unwrap();
+        assert_eq!(out.status.code(), Some(2), "{out:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("--preview"),
+            "{out:?}"
+        );
+    }
+    assert!(
+        s.ok(&["activation", "review", "--help"])
+            .contains("--declarations")
+    );
+    for op in ["test", "boot", "rollback", "boot-rollback"] {
+        for flag in ["--preview", "--declarations"] {
+            let out = s
+                .cli(&["activation", op, INSTANCE, "--candidate", CANDIDATE, flag])
+                .output()
+                .unwrap();
+            assert_eq!(out.status.code(), Some(2), "{out:?}");
+        }
+    }
+    assert!(!s.file().exists());
+}
+
+#[test]
 fn no_user_authority_or_implicit_elevation_for_host_activation() {
     let s = State::new();
     let help = s.ok(&["activation", "--help"]);
@@ -49,6 +92,22 @@ fn no_user_authority_or_implicit_elevation_for_host_activation() {
             "0",
         ],
         &["show"],
+        &[
+            "prepare-rollback",
+            INSTANCE,
+            "--action",
+            "restore",
+            "--preview",
+        ],
+        &[
+            "prepare-boot-rollback",
+            INSTANCE,
+            "--action",
+            "restore",
+            "--preview",
+            "--declarations",
+        ],
+        &["review", INSTANCE, "--declarations"],
         &["test", INSTANCE, "--candidate", CANDIDATE],
         &[
             "prepare-boot",

@@ -17,6 +17,14 @@
 
 本节的 `activation` 命令都由本机管理员执行。先检查本次实际启动、当前运行、系统配置档、固件所选项和引导器默认项。首次准备要求启动系统、配置档与默认项一致，当前运行系统可为原系统或已经临时试用的候选。
 
+先预览，不保存请求或占用日志名额。
+
+```sh
+pikanix activation prepare-boot --owner 1000 --task 17 --action persist --handoff 0 --preview
+```
+
+`Store comparison base` 是当前系统配置档，即使运行系统已临时切换到候选，也会保留持久变更前后的实际差异。若两个系统都发布了声明，可按[预览指南](./activation.md#先看影响再决定是否申请)加 `--declarations`。加 `--all` 展开全部变化。准备好审阅实际请求后再执行以下命令。
+
 ```sh
 pikanix activation boot-status
 pikanix activation prepare-boot --owner 1000 --task 17 --action persist --handoff 0
@@ -39,6 +47,8 @@ pikanix activation boot-status
 ## 单独批准恢复
 
 只允许恢复最近一次未撤销的启动变更，且其结果必须已核实、仍与现场一致。之后的临时试用不会取代这条启动记录。主机有待决定或待核实的操作时，先处理该操作。任务交接后，回退使用日志中最新的交接序号和新的审批实例。用原 `INSTANCE` 准备，核对新的 `RESTORE_INSTANCE` 和旧配置档路径 `OLD_SYSTEM`，再决定是否批准。
+
+先运行 `pikanix activation prepare-boot-rollback INSTANCE --action restore --preview` 可查看将恢复到哪个系统、哪些 Store 路径变化。预览同样要求目标和原操作的记录匹配。核对无误后，重新申请并单独批准。
 
 ```sh
 pikanix activation prepare-boot-rollback INSTANCE --action restore

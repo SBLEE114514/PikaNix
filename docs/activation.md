@@ -54,9 +54,21 @@ pikanix plan track candidate.json
 
 如果主机启用了[构建时发布声明](./diagnostics.md#从本机系统产物读取声明)，普通用户也可以用 `pikanix plan preview --from-store OLD_SYSTEM NEW_SYSTEM` 对比两个实际产物，再用 `pikanix plan track --from-store NEW_SYSTEM` 代替上述导出和跟踪步骤。将两个参数替换为完整的 NixOS Store 路径。清单不会改变管理员入口的候选选择或授权。
 
+## 先看影响，再决定是否申请
+
+已有固定构建后，管理员选择主机任务编号和新的逻辑操作名。以下以任务 17 为例。先只做预览。
+
+```sh
+pikanix activation prepare --owner 1000 --task 17 --action trial --handoff 0 --preview
+```
+
+- 四个 `prepare` 入口都支持 `--preview`。程序按原规则检查主机策略、运行系统、候选、已有变更和交接序号，读取实际 Store 闭包。预览不会保存请求、生成可批准的实例、启动审批计时、升级日志或创建 GC 根。预览期间会短暂锁定主机日志，避免并发提交干扰核对。
+- 默认每侧最多列出八个变化路径。加 `--all` 查看完整差异。若两个系统都[发布了声明](./diagnostics.md#从本机系统产物读取声明)，还可加 `--declarations` 查看软件、服务、启动配置、声明的提交号和锁文件摘要。两份声明从这次闭包对比使用的确切系统产物中读取。它们无法证明实际构建输入、应用可用性或启动结果。
+- 显式要求的声明缺失或格式错误时命令失败。去掉 `--declarations` 可单独检查实际闭包。`prepare` 系列只在预览时接受此选项。已保存的请求可用 `pikanix activation review INSTANCE --declarations` 核对，读取失败时原请求仍在。
+
 ## 审批一次切换
 
-管理员选择一个主机任务编号和新的逻辑操作名。以下以任务 17 为例。
+移除 `--preview` 和 `--declarations` 后再次准备，会重新检查全部输入并**写入待批准的主机请求**。预览不固定系统状态，请审阅这次新生成的结果。
 
 ```sh
 pikanix activation prepare --owner 1000 --task 17 --action trial --handoff 0
@@ -65,6 +77,8 @@ pikanix activation review INSTANCE
 ```
 
 检查运行基线、候选、系统配置档、代际、启动标识、有效期和闭包差异。`prepare` 默认每侧列出前八项，`--all` 或 `review` 显示全部。使用报告中本次生成的 `INSTANCE`。在有效期内明确执行其中一种操作。
+
+若在查看完整差异时超过审批窗口，`review` 返回非零且不会再提示执行激活命令。撤销原请求，重新准备并核对变更。已派发的操作要按[中断处理流程](#回退或核对中断)核查。
 
 | 决定 | 管理员命令 |
 | --- | --- |
@@ -78,6 +92,8 @@ pikanix activation review INSTANCE
 ## 回退或核对中断
 
 若要恢复最近一次试用的运行基线，先核实应用数据与旧程序兼容，再单独准备。以下 `INSTANCE` 指原试用实例，`RESTORE_INSTANCE` 和 `OLD_SYSTEM` 来自新的报告。
+
+可先执行 `pikanix activation prepare-rollback INSTANCE --action restore --preview` 查看恢复范围和反向差异。保留的恢复目标来自原操作的运行基线。确认要申请时再执行以下命令。
 
 ```sh
 pikanix activation prepare-rollback INSTANCE --action restore

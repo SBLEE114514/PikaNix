@@ -306,6 +306,7 @@ fn store(system: &str, args: &[&str]) -> Result<String> {
 }
 
 pub(crate) struct Changes {
+    pub before: String,
     pub added: Vec<String>,
     pub removed: Vec<String>,
 }
@@ -413,6 +414,7 @@ impl Selection {
         let before = closure(&self.baseline, self.previous_system())?;
         let after = closure(&self.baseline, &self.candidate)?;
         Ok(Changes {
+            before: self.previous_system().to_owned(),
             added: after.difference(&before).cloned().collect(),
             removed: before.difference(&after).cloned().collect(),
         })

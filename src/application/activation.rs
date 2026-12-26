@@ -17,6 +17,12 @@ pub(crate) struct Key {
     pub handoff: u64,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Preparation {
+    Preview,
+    Record,
+}
+
 impl Key {
     fn bind(self, selection: &Selection, instance: String, issued: u64) -> Result<Request> {
         Ok(Request {
@@ -53,15 +59,20 @@ pub(crate) fn build(owner: u32) -> Result<String> {
     Ok(selection.candidate)
 }
 
-pub(crate) fn prepare(key: Key, target: Target) -> Result<(Activation, Changes)> {
+pub(crate) fn prepare(
+    key: Key,
+    target: Target,
+    mode: Preparation,
+) -> Result<(Activation, Changes)> {
     let mut journal = Journal::open()?;
-    review(&mut journal, key, None, target)
+    review(&mut journal, key, None, target, mode)
 }
 
 pub(crate) fn prepare_restore(
     instance: &str,
     action: String,
     target: Target,
+    mode: Preparation,
 ) -> Result<(Activation, Changes)> {
     let mut journal = Journal::open()?;
     let (record, handoff) = Activation::rollback_source(&journal.records, target)?;
@@ -76,7 +87,7 @@ pub(crate) fn prepare_restore(
         action,
         handoff,
     };
-    review(&mut journal, key, Some(instance), target)
+    review(&mut journal, key, Some(instance), target, mode)
 }
 
 fn review(
@@ -84,7 +95,9 @@ fn review(
     key: Key,
     restore: Option<&str>,
     target: Target,
+    mode: Preparation,
 ) -> Result<(Activation, Changes)> {
+    journal.check_slot(restore.is_some())?;
     let selection = host::select(key.uid, restore, target)?;
     let diff = selection.review()?;
     ensure!(
@@ -93,8 +106,12 @@ fn review(
     );
     let request = key.bind(&selection, instance_id()?, host::now()?)?;
     let activation = Activation::prepare(&journal.records, request)?;
-    journal.records.push(activation.clone());
-    journal.commit()?;
+    // Use the same validation for a preview, but never publish its
+    // tentative identity. A subsequent preparation must reread all inputs.
+    if mode == Preparation::Record {
+        journal.records.push(activation.clone());
+        journal.commit()?;
+    }
     Ok((activation, diff))
 }
 
@@ -138,7 +155,22 @@ pub(crate) fn inspect(instance: &str) -> Result<(Activation, Changes)> {
     let (selection, live) = recheck(&record.request)?;
     ensure!(record.request == live, "reviewed host inputs changed");
     let diff = selection.review()?;
+    ensure!(
+        recheck(&record.request)?.1 == live,
+        "host inputs changed during review"
+    );
     Ok((record.clone(), diff))
+}
+
+// Printing a large diff can outlive the approval or a concurrent revoke.
+// Never keep the journal locked while writing to the terminal.
+pub(crate) fn confirm_pending(reviewed: &Request) -> Result<()> {
+    let mut journal = Journal::open()?;
+    let current = latest(&mut journal)?;
+    current
+        .check_pending(reviewed, host::now()?)
+        .context("approval is no longer current, inspect pikanix activation show")?;
+    Ok(())
 }
 
 pub(crate) fn activate(

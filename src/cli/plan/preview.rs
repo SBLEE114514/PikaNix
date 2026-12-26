@@ -140,12 +140,34 @@ pub(super) fn installed(
     after: &Path,
     all: bool,
 ) -> Result<()> {
+    let [a, b] = read_installed(out, before, after)?;
+    changes(out, &a.config, &b.config, all)
+}
+
+fn read_installed(out: &mut impl Write, before: &Path, after: &Path) -> Result<[Installed; 2]> {
     let outputs = [Installed::read(before)?, Installed::read(after)?];
     sources(out, &outputs)?;
-    changes(out, &outputs[0].config, &outputs[1].config, all)
+    Ok(outputs)
+}
+
+// An activation already shows the runtime baseline, comparison base and
+// candidate. Do not label a different boot profile as another baseline.
+pub(in crate::cli) fn installed_changes(
+    out: &mut impl Write,
+    before: &Path,
+    after: &Path,
+    all: bool,
+) -> Result<()> {
+    let [a, b] = read_installed(out, before, after)?;
+    effects(out, &a.config, &b.config, all)
 }
 
 fn changes(out: &mut impl Write, a: &Config, b: &Config, all: bool) -> Result<()> {
+    writeln!(out, "Baseline:  {}\nCandidate: {}", a.system, b.system)?;
+    effects(out, a, b, all)
+}
+
+fn effects(out: &mut impl Write, a: &Config, b: &Config, all: bool) -> Result<()> {
     let targets = |names: &std::collections::BTreeSet<String>| {
         if names.is_empty() {
             "none".to_owned()
@@ -157,7 +179,6 @@ fn changes(out: &mut impl Write, a: &Config, b: &Config, all: bool) -> Result<()
                 .join(", ")
         }
     };
-    writeln!(out, "Baseline:  {}\nCandidate: {}", a.system, b.system)?;
     for (name, left, right) in [
         ("Loader", a.boot.loader.as_str(), b.boot.loader.as_str()),
         ("Kernel", &a.boot.kernel, &b.boot.kernel),

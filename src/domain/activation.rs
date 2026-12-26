@@ -240,19 +240,8 @@ impl Activation {
 
     // The administrator approves and consumes the request in one transition.
     // Persist it under the host lock before starting the first command.
-    pub(crate) fn dispatch(
-        &mut self,
-        instance: &str,
-        candidate: &str,
-        live: &Request,
-        now: u64,
-    ) -> Result<()> {
-        self.check_instance(instance)?;
+    pub(crate) fn check_pending(&self, live: &Request, now: u64) -> Result<()> {
         ensure!(self.phase == Phase::Pending, "activation is not pending");
-        ensure!(
-            candidate == self.request.candidate,
-            "different activation candidate"
-        );
         ensure!(
             &self.request == live,
             "activation request or host inputs changed"
@@ -261,6 +250,22 @@ impl Activation {
             (live.issued..live.expires).contains(&now),
             "activation outside approval window"
         );
+        Ok(())
+    }
+
+    pub(crate) fn dispatch(
+        &mut self,
+        instance: &str,
+        candidate: &str,
+        live: &Request,
+        now: u64,
+    ) -> Result<()> {
+        self.check_instance(instance)?;
+        ensure!(
+            candidate == self.request.candidate,
+            "different activation candidate"
+        );
+        self.check_pending(live, now)?;
         self.phase = if live.boot_plan.is_some() {
             Phase::SettingProfile
         } else {
@@ -522,10 +527,15 @@ mod tests {
     #[test]
     fn revocation_before_dispatch_is_final_and_records_no_effect() {
         let mut a = pending();
+        assert!(a.check_pending(&request(), 99).is_err());
+        assert!(a.check_pending(&request(), 100).is_ok());
+        assert!(a.check_pending(&request(), 199).is_ok());
+        assert!(a.check_pending(&request(), 200).is_err());
         assert!(a.revoke(NEXT).is_err());
         assert!(a.receipt(ID, true, Some(NEW.into())).is_err());
         assert!(a.observe(ID, NEW.into(), &request().boot).is_err());
         a.revoke(ID).unwrap();
+        assert!(a.check_pending(&request(), 101).is_err());
         assert_eq!(a.phase, Phase::Revoked);
         assert!(a.dispatch(ID, NEW, &request(), 101).is_err());
         assert!(a.receipt(ID, true, None).is_err());

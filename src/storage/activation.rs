@@ -190,17 +190,25 @@ enum PhaseRecord {
     Failed,
 }
 
-fn validate(records: &[Activation]) -> Result<()> {
+fn capacity(count: usize, rollback: bool) -> Result<()> {
     ensure!(
-        records.len() <= MAX_RECORDS,
+        count <= MAX_RECORDS,
         "activation history full, keep this journal and use native NixOS recovery"
     );
-    if records.len() == MAX_RECORDS {
-        ensure!(
-            records[MAX_RECORDS - 1].request.source.restores().is_some(),
-            "last activation entry reserved for rollback"
-        );
-    }
+    ensure!(
+        count < MAX_RECORDS || rollback,
+        "last activation entry reserved for rollback"
+    );
+    Ok(())
+}
+
+fn validate(records: &[Activation]) -> Result<()> {
+    capacity(
+        records.len(),
+        records
+            .last()
+            .is_some_and(|a| a.request.source.restores().is_some()),
+    )?;
     for (i, record) in records.iter().enumerate() {
         record.validate()?;
         Activation::prepare(&records[..i], record.request.clone())?;
@@ -444,6 +452,10 @@ impl Drop for Journal {
 }
 
 impl Journal {
+    pub(crate) fn check_slot(&self, rollback: bool) -> Result<()> {
+        capacity(self.records.len() + 1, rollback)
+    }
+
     pub(crate) fn into_records(mut self) -> Vec<Activation> {
         std::mem::take(&mut self.records)
     }

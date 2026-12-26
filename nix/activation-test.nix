@@ -89,9 +89,26 @@
         assert f"Instance: {instance}" in reviewed and f"Candidate: {output}" in reviewed
         return instance
 
+    with subtest("a runtime preview cannot reserve authority, publish an instance or create a GC root"):
+        before = machine.succeed(f"ls -lA {directory}")
+        preview = prepare(17) + " --preview"
+        machine.fail(as_alice(preview))
+        machine.fail(preview + " --declarations")
+        machine.fail(prepare(17) + " --declarations")
+        report = machine.succeed(preview)
+        assert "Preview only" in report and f"Candidate: {output}" in report, report
+        assert f"Store comparison base: {baseline}" in report and "Added Store paths:" in report, report
+        assert "Instance:" not in report and "Approve and activate" not in report and "Expires at" not in report, report
+        assert machine.succeed(preview) == report
+        assert before == machine.succeed(f"ls -lA {directory}")
+        machine.succeed(f"test ! -e {directory}/journal.json")
+        assert boot_targets() == targets and machine.succeed("readlink -e /run/current-system").strip() == baseline
+
     with subtest("one outstanding review, exact candidate and revocable instance"):
         machine.fail(as_alice(prepare(17)))
         first = review()
+        machine.fail(prepare(18) + " --preview")
+        machine.fail(f"{cli} review {first} --declarations")
         machine.fail(prepare(18))
         attempt = f"{cli} test {first} --candidate {output}"
         for command in (f"{cli} show", f"{cli} revoke {first}", attempt):
@@ -123,6 +140,13 @@
 
     with subtest("the original approval cannot authorize a rollback"):
         machine.fail(f"{cli} rollback {second} --candidate {baseline}")
+        saved = machine.succeed(f"sha256sum {directory}/journal.json")
+        plan = machine.succeed(f"{cli} prepare-rollback {second} --action restore --preview --all")
+        assert f"Runtime rollback of: {second}" in plan and f"Candidate: {baseline}" in plan, plan
+        assert "Preview only" in plan and "Instance:" not in plan and "application data" in plan, plan
+        assert machine.succeed(f"sha256sum {directory}/journal.json") == saved
+        machine.fail(f"{cli} prepare-rollback {second} --action trial --preview")
+        assert machine.succeed("readlink -e /run/current-system").strip() == output
         report = machine.succeed(f"{cli} prepare-rollback {second} --action restore")
         (rollback,) = re.findall(r"Instance: ([a-f0-9]{32})\b", report)
         assert f"Candidate: {baseline}" in report and rollback != second, report

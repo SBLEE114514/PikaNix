@@ -1,7 +1,7 @@
 use super::{field, number, positive, string};
 use crate::{
-    application::activation::{self, Key},
-    domain::activation::{Activation, BootPlan, BootReading, Phase, Source, Target},
+    application::activation::{self, Key, Preparation},
+    domain::activation::{Activation, BootPlan, BootReading, Phase, Request, Source, Target},
 };
 use anyhow::{Context, Result, ensure};
 use clap::{Arg, ArgAction, ArgMatches, Command, value_parser};
@@ -11,6 +11,17 @@ pub(super) fn command() -> Command {
     let owner = || field("owner").value_parser(value_parser!(u32).range(1..u32::MAX as i64));
     let instance = || Arg::new("instance").required(true);
     let all = || Arg::new("all").long("all").action(ArgAction::SetTrue);
+    let preview =
+        || {
+            Arg::new("preview").long("preview").action(ArgAction::SetTrue)
+        .help("Check the proposed change without saving a request or starting an approval window")
+        };
+    let declarations = || {
+        Arg::new("declarations")
+            .long("declarations")
+            .action(ArgAction::SetTrue)
+            .help("Also compare declarations published by both system outputs")
+    };
     let prepare = |name, about: &'static str| {
         Command::new(name)
             .about(about)
@@ -18,6 +29,8 @@ pub(super) fn command() -> Command {
             .arg(positive("task").long("task"))
             .arg(field("action"))
             .arg(field("handoff").value_parser(value_parser!(u64)))
+            .arg(preview())
+            .arg(declarations().requires("preview"))
             .arg(all().help("Show all changed paths"))
     };
     let reverse = |name, about: &'static str| {
@@ -25,6 +38,8 @@ pub(super) fn command() -> Command {
             .about(about)
             .arg(instance())
             .arg(field("action"))
+            .arg(preview())
+            .arg(declarations().requires("preview"))
             .arg(all())
     };
     let approve = |name, about: &'static str| {
@@ -54,7 +69,7 @@ pub(super) fn command() -> Command {
             .arg(Arg::new("entry").long("entry").requires("profile")))
         .subcommand(Command::new("show").about("View the host journal without dispatch")
             .arg(all().help("Include earlier records")))
-        .subcommand(Command::new("review").about("Recheck a pending instance and show all actual Store changes").arg(instance()))
+        .subcommand(Command::new("review").about("Recheck a pending instance and show all actual Store changes").arg(instance()).arg(declarations()))
         .subcommand(Command::new("revoke").about("Withdraw a pending request").arg(instance()))
         .subcommand(Command::new("reconcile").about("Record observations without repeating any command").arg(instance()))
 }
@@ -78,8 +93,7 @@ fn reading(out: &mut impl Write, target: &BootReading) -> Result<()> {
     Ok(())
 }
 
-fn show(out: &mut impl Write, record: &Activation) -> Result<()> {
-    let r = &record.request;
+fn describe(out: &mut impl Write, r: &Request, phase: Option<Phase>) -> Result<()> {
     let operation = match r.target() {
         Target::Boot => "NixOS boot (persistent profile and loader change)",
         Target::Runtime => "NixOS test (runtime activation)",
@@ -89,11 +103,10 @@ fn show(out: &mut impl Write, record: &Activation) -> Result<()> {
         "Host action: {operation}\nOwner UID: {}   Task: {}   Action: {}   Handoff: {}",
         r.uid, r.task, r.action, r.handoff
     )?;
-    writeln!(
-        out,
-        "Instance: {}\nPhase: {:?}\nBaseline: {}\nCandidate: {}",
-        r.instance, record.phase, r.baseline, r.candidate
-    )?;
+    if let Some(phase) = phase {
+        writeln!(out, "Instance: {}\nPhase: {phase:?}", r.instance)?;
+    }
+    writeln!(out, "Baseline: {}\nCandidate: {}", r.baseline, r.candidate)?;
     match &r.source {
         Source::Build(drv) => writeln!(out, "Derivation: {drv}")?,
         Source::Restore(id) if r.boot_plan.is_some() => writeln!(out, "Boot rollback of: {id}")?,
@@ -111,6 +124,27 @@ fn show(out: &mut impl Write, record: &Activation) -> Result<()> {
         writeln!(out, "At review, before changing the boot default")?;
         plan(out, before)?;
     }
+    Ok(())
+}
+
+fn impact(out: &mut impl Write, r: &Request) -> Result<()> {
+    if r.boot_plan.is_some() {
+        writeln!(
+            out,
+            "Approval changes the persistent system profile first, then updates systemd-boot. A failure can leave only the profile changed. Privileged scripts may modify files. No reboot or runtime switch requested."
+        )?;
+    } else {
+        writeln!(
+            out,
+            "Approval changes the running system, can restart services and run privileged scripts with lasting effects. It does not request a boot target change."
+        )?;
+    }
+    Ok(())
+}
+
+fn show(out: &mut impl Write, record: &Activation) -> Result<()> {
+    let r = &record.request;
+    describe(out, r, Some(record.phase))?;
     if let Some(generation) = record.registered_generation {
         writeln!(
             out,
@@ -120,17 +154,7 @@ fn show(out: &mut impl Write, record: &Activation) -> Result<()> {
     match record.phase {
         Phase::Pending => {
             writeln!(out, "Expires at Unix second: {}", r.expires)?;
-            if r.boot_plan.is_some() {
-                writeln!(
-                    out,
-                    "Approval changes the persistent system profile first, then updates systemd-boot. A failure can leave only the profile changed. Privileged scripts may modify files. No reboot or runtime switch requested."
-                )?;
-            } else {
-                writeln!(
-                    out,
-                    "Approval changes the running system, can restart services and run privileged scripts with lasting effects. It does not request a boot target change."
-                )?;
-            }
+            impact(out, r)?;
             writeln!(
                 out,
                 "Full changes: pikanix activation review {}",
@@ -239,6 +263,13 @@ pub(super) fn run(args: &ArgMatches) -> Result<()> {
             writeln!(out, "Built and retained: {path}\nNo activation requested.")?;
         }
         "prepare" | "prepare-boot" | "prepare-rollback" | "prepare-boot-rollback" | "review" => {
+            let preview = op != "review" && m.get_flag("preview");
+            let mode = if preview {
+                Preparation::Preview
+            } else {
+                Preparation::Record
+            };
+            let all = op == "review" || m.get_flag("all");
             let (record, changes) = if op == "review" {
                 activation::inspect(&instance())?
             } else if matches!(op, "prepare" | "prepare-boot") {
@@ -248,18 +279,29 @@ pub(super) fn run(args: &ArgMatches) -> Result<()> {
                     action: string(m, "action"),
                     handoff: number(m, "handoff"),
                 };
-                activation::prepare(key, target)?
+                activation::prepare(key, target, mode)?
             } else {
-                activation::prepare_restore(&instance(), string(m, "action"), target)?
+                activation::prepare_restore(&instance(), string(m, "action"), target, mode)?
             };
-            show(&mut out, &record)?;
+            if preview {
+                writeln!(
+                    out,
+                    "Preview only. No request saved. No approval window started."
+                )?;
+                describe(&mut out, &record.request, None)?;
+                impact(&mut out, &record.request)?;
+            } else {
+                show(&mut out, &record)?;
+            }
+            writeln!(out, "Store comparison base: {}", changes.before)?;
+            if m.get_flag("declarations") {
+                super::plan::installed_changes(&mut out, changes.before.as_ref(),
+                    record.request.candidate.as_ref(), all)
+                    .context("inspect declarations on both outputs or omit --declarations for the Store comparison only")?;
+            }
             for (label, paths) in [("Added", changes.added), ("Removed", changes.removed)] {
                 writeln!(out, "{label} Store paths: {}", paths.len())?;
-                let count = if op == "review" || m.get_flag("all") {
-                    paths.len()
-                } else {
-                    paths.len().min(8)
-                };
+                let count = if all { paths.len() } else { paths.len().min(8) };
                 for path in &paths[..count] {
                     writeln!(out, "  {path}")?;
                 }
@@ -271,6 +313,14 @@ pub(super) fn run(args: &ArgMatches) -> Result<()> {
                 out,
                 "Inspect changes before approval. Privileged scripts can modify application data. A system rollback cannot restore that data."
             )?;
+            if preview {
+                writeln!(
+                    out,
+                    "Configuration sources and application data require separate recovery. To request approval, repeat without --preview or --declarations and review the fresh results."
+                )?;
+                return Ok(());
+            }
+            activation::confirm_pending(&record.request)?;
             writeln!(
                 out,
                 "Approve and activate: pikanix activation {} {} --candidate {}",
@@ -292,7 +342,12 @@ pub(super) fn run(args: &ArgMatches) -> Result<()> {
             ensure!(!records.is_empty(), "no host activation recorded");
             let capacity = crate::storage::activation::MAX_RECORDS;
             writeln!(out, "Host history: {}/{}", records.len(), capacity)?;
-            if records.len() + 1 >= capacity {
+            if records.len() == capacity {
+                writeln!(
+                    out,
+                    "Host history full. Preserve the journal and use native NixOS recovery for further changes."
+                )?;
+            } else if records.len() + 1 == capacity {
                 writeln!(
                     out,
                     "Host history at capacity for trials. The final entry is for rollback only. Keep a native NixOS recovery path."

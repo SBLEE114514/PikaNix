@@ -5,6 +5,7 @@ mod diff;
 mod history;
 pub(super) use history::overview;
 mod preview;
+pub(super) use preview::installed_changes;
 mod verify;
 use crate::{
     application::{

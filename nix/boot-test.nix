@@ -148,6 +148,12 @@
         machine.succeed(f"{cli} revoke {runtime}")
         machine.succeed(f"cp {directory}/journal.json /run/before-upgrade")
         assert json.loads(machine.succeed("cat /run/before-upgrade"))["version"] == 1
+        dry = machine.succeed(prepare(7) + " --preview --declarations --all")
+        assert "Preview only" in dry and "Instance:" not in dry, dry
+        assert "Revision: different. Lock digest: match." in dry and "Changed service: pikanix-monitor.service" in dry, dry
+        assert "persistent system profile" in dry and f"Store comparison base: {base}" in dry, dry
+        machine.succeed(f"cmp {directory}/journal.json /run/before-upgrade && test ! -e {directory}/journal.v1.json.bak")
+        assert status(base, base, base) == original
         machine.fail(as_alice(prepare(7)))
         first = instance(machine.succeed(prepare(7)))
         machine.succeed(f"cmp {directory}/journal.v1.json.bak /run/before-upgrade")
@@ -178,6 +184,11 @@
         assert 1001 in json.loads(machine.succeed("cat /etc/pikanix/boot.json"))["owners"]
         denied = machine.fail(f"{cli} prepare-boot --owner 1001 --task 6 --action persist --handoff 0 2>&1")
         assert "original profile lacks recovery authority" in denied, denied
+        machine.fail(f"{cli} prepare-boot --owner 1001 --task 6 --action persist --handoff 0 --preview")
+        dry = machine.succeed(prepare(6) + " --preview --declarations --all")
+        assert f"Store comparison base: {base}" in dry and f"Baseline: {trial}" in dry, dry
+        assert dry.count("Baseline:") == 1 and dry.count("Candidate:") == 1, dry
+        assert "Revision: different." in dry and "Changed service: pikanix-monitor.service" in dry, dry
         allowed = instance(machine.succeed(prepare(6)))
         machine.succeed(f"{cli} revoke {allowed}")
         restore = instance(machine.succeed(f"{cli} prepare-rollback {live} --action undo"))
@@ -187,7 +198,8 @@
 
     with subtest("register a generation and update the default without changing the live system"):
         change = instance(machine.succeed(prepare(7)))
-        review = machine.succeed(f"{cli} review {change}")
+        review = machine.succeed(f"{cli} review {change} --declarations")
+        assert "Changed service: pikanix-monitor.service" in review and "Revision: different." in review, review
         assert f"Configured default: {original}" in review and f"Candidate: {trial}" in review, review
         run = f"{cli} boot {change} --candidate {trial}"
         result = machine.succeed(run)
@@ -240,6 +252,14 @@
         assert machine.succeed(as_alice("sha256sum .local/state/pikanix/tasks.json")) == saved
 
     with subtest("restoring the former profile needs its own approval and a separate boot"):
+        journal = machine.succeed(f"sha256sum {directory}/journal.json")
+        dry = machine.succeed(f"{cli} prepare-boot-rollback {change} --action restore --preview --declarations")
+        assert "Handoff: 1" in dry and "Instance:" not in dry and f"Boot rollback of: {change}" in dry, dry
+        assert f"Store comparison base: {trial}" in dry and f"Candidate: {base}" in dry, dry
+        assert "Before declared configuration revision: " + "2" * 40 in dry, dry
+        assert "After declared configuration revision: " + "1" * 40 in dry, dry
+        assert machine.succeed(f"sha256sum {directory}/journal.json") == journal
+        assert status(trial, trial, trial) == selected
         review = machine.succeed(f"{cli} prepare-boot-rollback {change} --action restore")
         assert "Handoff: 1" in review, review
         rollback = instance(review)
