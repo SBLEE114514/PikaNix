@@ -1,3 +1,4 @@
+mod compare;
 use super::{field, number, positive, saved, string};
 use crate::{
     application::task::{Repository, Tasks},
@@ -31,7 +32,7 @@ fn observation(name: &'static str, help: &'static str) -> Command {
 
 pub fn command() -> Command {
     Command::new("action")
-        .about("Record intent and owner-reported evidence without running a capability")
+        .about("Record intent, inspect evidence and compare saved checks offline")
         .subcommand_required(true)
         .arg_required_else_help(true)
         .subcommand(
@@ -56,6 +57,7 @@ pub fn command() -> Command {
             ),
         )
         .subcommand(sub("show", "Inspect all attempts and their artifacts"))
+        .subcommand(compare::command())
 }
 
 fn show(task: &Task, id: &str) -> Result<()> {
@@ -121,6 +123,9 @@ fn show(task: &Task, id: &str) -> Result<()> {
 
 pub fn run(args: &ArgMatches, tasks: Tasks<impl Repository>) -> Result<()> {
     let (op, m) = args.subcommand().unwrap();
+    if op == "compare" {
+        return compare::run(m, &tasks.list()?);
+    }
     let task = number(m, "task");
     let id = string(m, "action");
     if op == "show" {

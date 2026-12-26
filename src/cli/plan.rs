@@ -1,6 +1,9 @@
 //! An editable local proposal, independent of task storage and gateway RPC.
 //! Never copy free text, credentials, approvals or execution history into it.
 mod check;
+mod diff;
+mod history;
+mod preview;
 use crate::{
     application::{
         execution::{Call, Host, Mode, authorize, boot_ms, system_rule},
@@ -16,7 +19,7 @@ use crate::{
     storage::json::Store,
 };
 use anyhow::{Context, Result, ensure};
-use clap::{Arg, ArgMatches, Command};
+use clap::{Arg, ArgGroup, ArgMatches, Command};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashSet,
@@ -105,13 +108,8 @@ pub(super) fn ask(out: &mut impl Write, args: &ArgMatches) -> Result<()> {
         out,
         "Proposal only. Check the scope and effects before creating tasks."
     )?;
-    preview(out, &caps)?;
-    if caps == plan::HEALTH {
-        writeln!(
-            out,
-            "Interactive read-only checks as owner: pikanix plan check"
-        )?;
-    }
+    preview_proposal(out, &caps)?;
+    writeln!(out, "Alternatively, create a new plan assigned to Pika:")?;
     write!(out, "pikanix plan create --read-only --agent pika")?;
     for cap in caps {
         write!(out, " {}@{}", cap.name(), cap.version())?;
@@ -134,6 +132,23 @@ pub(super) fn preview(out: &mut impl Write, caps: &[Capability]) -> Result<()> {
             request.constraints.join(", "),
             request.acceptance
         )?;
+    }
+    Ok(())
+}
+
+pub(super) fn preview_proposal(out: &mut impl Write, caps: &[Capability]) -> Result<()> {
+    preview(out, caps)?;
+    // Print only canonical, locally resolved pins. Never execute proposal text.
+    if !caps.is_empty() && caps.iter().all(|cap| cap.read_only()) {
+        writeln!(
+            out,
+            "Review the matching unfinished check or confirm a new one as owner."
+        )?;
+        write!(out, "pikanix plan check --reuse")?;
+        for cap in caps {
+            write!(out, " {}@{}", cap.name(), cap.version())?;
+        }
+        writeln!(out)?;
     }
     Ok(())
 }
@@ -291,8 +306,37 @@ pub fn command() -> Command {
         .subcommand_required(true)
         .subcommand(
             Command::new("check")
-                .about("Create local read-only tasks as owner, review permissions and see results in this terminal")
+                .about("Review and run local read-only checks as owner")
+                .arg(Arg::new("reuse").long("reuse").action(clap::ArgAction::SetTrue)
+                    .help("Review the latest unfinished check with these exact steps or confirm a new group"))
                 .arg(pins().required(false)),
+        )
+        .subcommand(Command::new("history").about("List saved system checks, newest first"))
+        .subcommand(
+            Command::new("preview")
+                .about("Compare local Nix closure or configuration exports without activation")
+                .arg(Arg::new("config").long("config").action(clap::ArgAction::SetTrue).help("Compare evaluated declarations from the flake lib.preview function"))
+                .arg(Arg::new("before").required(true).value_name("BEFORE.json").value_parser(clap::value_parser!(PathBuf)))
+                .arg(Arg::new("after").required(true).value_name("AFTER.json").value_parser(clap::value_parser!(PathBuf)))
+                .arg(Arg::new("all").long("all").action(clap::ArgAction::SetTrue)
+                    .help("Show all changed paths instead of the five largest on each side")),
+        )
+        .subcommand(
+            Command::new("diff")
+                .about("Compare two saved check groups in the given order without running checks")
+                .arg(super::positive("before").value_name("BEFORE").required(false).required_unless_present("last"))
+                .arg(super::positive("after").value_name("AFTER").required(false).required_unless_present("last"))
+                .arg(Arg::new("last").long("last").action(clap::ArgAction::SetTrue)
+                    .conflicts_with_all(["before", "after"])
+                    .help("Compare the two most recently created checks, including incomplete ones"))
+                .arg(Arg::new("candidate").long("candidate")
+                    .value_name("CANDIDATE.json").value_parser(clap::value_parser!(PathBuf))
+                    .help("Compare the second group's generation evidence with a Nix closure export")),
+        )
+        .subcommand(
+            Command::new("resume")
+                .about("Review and continue a saved check in this terminal (default: latest unfinished)")
+                .arg(super::positive("check").required(false).value_name("GROUP")),
         )
         .subcommand(
             Command::new("export")
@@ -302,7 +346,10 @@ pub fn command() -> Command {
         .subcommand(
             Command::new("report")
                 .about("Review saved read-only checks together without issuing new requests")
-                .arg(super::positive("task").num_args(1..=MAX_TASKS)),
+                .arg(super::positive("task").required(false).num_args(1..=MAX_TASKS))
+                .arg(super::positive("check").required(false).long("check").value_name("GROUP"))
+                .arg(Arg::new("last").long("last").action(clap::ArgAction::SetTrue))
+                .group(ArgGroup::new("source").args(["task", "check", "last"]).required(true)),
         )
         .subcommand(
             Command::new("create")
@@ -334,10 +381,41 @@ pub fn run(args: &ArgMatches) -> Result<()> {
     if op == "check" {
         return check::run(&mut out, m);
     }
+    if op == "history" {
+        return history::list(&mut out);
+    }
+    if op == "preview" {
+        let render = if m.get_flag("config") {
+            preview::configuration
+        } else {
+            preview::run
+        };
+        return render(
+            &mut out,
+            m.get_one::<PathBuf>("before").unwrap(),
+            m.get_one::<PathBuf>("after").unwrap(),
+            m.get_flag("all"),
+        );
+    }
+    if op == "diff" {
+        return diff::run(
+            &mut out,
+            m.get_one::<u64>("before")
+                .copied()
+                .zip(m.get_one::<u64>("after").copied()),
+            m.get_one::<PathBuf>("candidate").map(PathBuf::as_path),
+        );
+    }
+    if op == "resume" {
+        return history::resume(&mut out, m.get_one::<u64>("check").copied());
+    }
     if op == "export" {
         return export(&mut out, m, false);
     }
     if op == "report" {
+        if !m.contains_id("task") {
+            return history::report(&mut out, m.get_one::<u64>("check").copied());
+        }
         return check::report(&mut out, m);
     }
     if op == "create" {

@@ -20,6 +20,17 @@ printf '%s\n' '{"protocol":1,"operations":["nixos.current-system@1","nix.build-p
 
 `--only` 由本地用户指定，限定本次审阅可接受的能力和版本，允许子集。省略时仅接受当前系统路径核对。从 `0.1.0-dev.11` 起，开发探针只在 `proposal catalog --include-probe` 中列出。审阅旧提案时须显式用 `--only` 列出 `nix.build-probe@1` 和其他允许的版本。该参数不会修改长期规则或批准任务，也不会限制外部程序自身的权限。
 
+## 允许建议只读诊断
+
+从 `0.1.0-dev.12` 起，可用 `pikanix proposal catalog --include-diagnostics` 向客户端列出系统代际、失败的系统服务和磁盘空间。默认目录和默认审阅范围仍只有当前系统路径。下面只允许两项诊断。
+
+```sh
+printf '%s\n' '{"protocol":1,"operations":["nixos.system-generations@1","nix.store-space@1"]}' |
+  pikanix proposal review --only nixos.system-generations@1 nix.store-space@1
+```
+
+纯只读提案通过审阅后，CLI 按建议顺序用本机定义生成 `pikanix plan check --reuse` 命令。只有手动运行这条命令时才会查找[匹配的未完成检查](./diagnostics.md#采纳只读建议)。无匹配时先确认是否新建，执行前仍逐项核对授权。旧客户端请按其目录选择版本。
+
 ## 为客户端生成提案
 
 运行 `pikanix proposal catalog` 获取协议版本和静态能力目录。每项包括 `pin`、`resource` 和 `effect`，不包含用户编号、真实 Store 路径、任务、会话、策略或当前可用性。用户可以事先复制这份公开目录，客户端无需访问 PikaNix 的状态目录或执行器。
@@ -43,7 +54,7 @@ print(json.dumps({"protocol": 1, "operations": [wanted]}))
 | 字段 | 规则 |
 | --- | --- |
 | `protocol` | 整数 1。独立于本地计划格式和执行器协议。 |
-| `operations` | 按建议顺序列出 1 至 2 个不同的 `能力名@版本` 字符串，须逐项匹配公开目录。 |
+| `operations` | 按建议顺序列出 1 至 5 个不同的 `能力名@版本` 字符串，须逐项匹配公开目录和本次审阅范围。最多四项只读操作和一项开发探针。 |
 
 其他字段、重复键、未知版本、越界能力、空列表和尾随对象都会导致整份提案被拒绝。提案无法指定任务、规划者、资源路径、命令、批准或回执。审阅失败时保留原文件，修正后重新审阅。旧 CLI 可以忽略独立的提案文件，任务数据无需迁移。
 

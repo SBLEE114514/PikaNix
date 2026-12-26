@@ -1,0 +1,212 @@
+//! A check ID selects a set of tasks. Progress always comes from a single
+//! validated snapshot, and the selected tasks stay fixed during confirmation.
+use super::check;
+use crate::{
+    application::plan,
+    domain::{
+        action::Step,
+        capability::Capability,
+        task::{Status, Task},
+    },
+    storage::json::{CheckGroup, PlanningSnapshot, Store},
+};
+use anyhow::{Context, Result, ensure};
+use std::io::Write;
+
+struct Check<'a> {
+    id: u64,
+    rows: Vec<(&'a Task, Capability)>,
+    pending: Vec<(&'a Task, Capability)>,
+    verified: usize,
+    blocked: usize,
+    closed: usize,
+}
+
+impl<'a> Check<'a> {
+    fn read(snapshot: &'a PlanningSnapshot, group: &CheckGroup) -> Result<Self> {
+        let mut check = Self {
+            id: group.id,
+            rows: Vec::new(),
+            pending: Vec::new(),
+            verified: 0,
+            blocked: 0,
+            closed: 0,
+        };
+        for &(id, cap) in &group.steps {
+            // The store validates consecutive task IDs starting at one.
+            let task = snapshot
+                .tasks
+                .get(id as usize - 1)
+                .context("missing check task")?;
+            check.rows.push((task, cap));
+            if plan::check_action(task, cap).is_some_and(|action| action.latest() == Step::Verified)
+            {
+                check.verified += 1;
+            } else {
+                match task.status() {
+                    Status::Created if task.context.agent.is_none() => {
+                        check.pending.push((task, cap))
+                    }
+                    Status::Cancelled | Status::Completed => check.closed += 1,
+                    _ => check.blocked += 1,
+                }
+            }
+        }
+        Ok(check)
+    }
+
+    fn summary(&self, out: &mut impl Write) -> Result<()> {
+        write!(
+            out,
+            "Check #{}   {}/{} verified   {} pending   {} blocked",
+            self.id,
+            self.verified,
+            self.rows.len(),
+            self.pending.len(),
+            self.blocked,
+        )?;
+        if self.closed != 0 {
+            write!(out, "   {} closed without verification", self.closed)?;
+        }
+        writeln!(out)?;
+        Ok(())
+    }
+
+    fn unfinished(&self) -> bool {
+        !self.pending.is_empty() || self.blocked > 0
+    }
+
+    fn report(&self, out: &mut impl Write) -> Result<()> {
+        self.summary(out)?;
+        check::show_saved(out, &self.rows)
+    }
+}
+
+pub(super) fn list(out: &mut impl Write) -> Result<()> {
+    let snapshot = Store::local()?.planning_snapshot()?;
+    if snapshot.checks.is_empty() {
+        writeln!(out, "No saved checks. Start one with pikanix plan check.")?;
+        return Ok(());
+    }
+    for group in snapshot.checks.iter().rev() {
+        let check = Check::read(&snapshot, group)?;
+        check.summary(out)?;
+        for (task, cap) in check.rows {
+            writeln!(
+                out,
+                "  {}@{}   {}",
+                cap.name(),
+                cap.version(),
+                check::status(task)
+            )?;
+        }
+    }
+    writeln!(
+        out,
+        "View: pikanix plan report --check GROUP   Continue: pikanix plan resume [GROUP]"
+    )?;
+    Ok(())
+}
+
+fn select(snapshot: &PlanningSnapshot, id: Option<u64>, unfinished: bool) -> Result<Check<'_>> {
+    for group in snapshot.checks.iter().rev() {
+        if id.is_some_and(|id| id != group.id) {
+            continue;
+        }
+        let check = Check::read(snapshot, group)?;
+        if id.is_some() || !unfinished || check.unfinished() {
+            return Ok(check);
+        }
+    }
+    match id {
+        Some(id) => anyhow::bail!("unknown check #{id}; inspect pikanix plan history"),
+        None if unfinished => anyhow::bail!("no unfinished checks; inspect pikanix plan history"),
+        None => anyhow::bail!("no saved checks; start one with pikanix plan check"),
+    }
+}
+
+pub(super) fn report(out: &mut impl Write, id: Option<u64>) -> Result<()> {
+    let snapshot = Store::local()?.planning_snapshot()?;
+    select(&snapshot, id, false)?.report(out)
+}
+
+pub(super) fn resume(out: &mut impl Write, id: Option<u64>) -> Result<()> {
+    check::require_terminal()?;
+    let store = Store::local()?;
+    let snapshot = store.planning_snapshot()?;
+    let saved = select(&snapshot, id, true)?;
+    resume_saved(out, &store, &snapshot, saved)
+}
+
+// Only false means no match. A declined or blocked resume never falls back
+// to creating a replacement check.
+pub(super) fn resume_matching(
+    out: &mut impl Write,
+    store: &Store,
+    snapshot: &PlanningSnapshot,
+    caps: &[Capability],
+) -> Result<bool> {
+    for group in snapshot.checks.iter().rev() {
+        if group
+            .steps
+            .iter()
+            .map(|step| step.1)
+            .eq(caps.iter().copied())
+        {
+            let saved = Check::read(snapshot, group)?;
+            if saved.unfinished() {
+                resume_saved(out, store, snapshot, saved)?;
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+fn resume_saved(
+    out: &mut impl Write,
+    store: &Store,
+    snapshot: &PlanningSnapshot,
+    saved: Check<'_>,
+) -> Result<()> {
+    saved.report(out)?;
+    if saved.pending.is_empty() {
+        ensure!(
+            saved.blocked == 0,
+            "no pending checks can run; inspect blocked tasks first"
+        );
+        writeln!(out, "Nothing to resume.")?;
+        return Ok(());
+    }
+    check::require_executor()?;
+    writeln!(
+        out,
+        "Only these pending read-only checks will run. Results are saved locally."
+    )?;
+    for (task, cap) in &saved.pending {
+        writeln!(
+            out,
+            "  {}@{}   handoff {}   {}",
+            cap.name(),
+            cap.version(),
+            task.handoff,
+            cap.description()
+        )?;
+    }
+    write!(
+        out,
+        "Resume check #{}? Type yes to continue [no] ",
+        saved.id
+    )?;
+    if !check::confirm(out)? {
+        writeln!(out, "Check unchanged.")?;
+        return Ok(());
+    }
+    writeln!(out, "Resuming check #{}", saved.id)?;
+    check::execute(out, store, snapshot.identity, saved.pending.into_iter())?;
+    ensure!(
+        saved.blocked == 0,
+        "some checks remain blocked; inspect pikanix plan history"
+    );
+    Ok(())
+}

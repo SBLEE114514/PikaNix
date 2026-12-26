@@ -768,6 +768,25 @@ fn planning_after_a_verified_action_never_proposes_another_run() {
 }
 
 #[test]
+fn a_queued_resume_cannot_repeat_a_check_finished_under_another_action_id() {
+    let mut f = Fixture::new();
+    let host = TestHost::new(&f);
+    let (_, tasks) = f
+        .store
+        .insert_check(&[Capability::CurrentSystem], None)
+        .unwrap();
+    f.call.task = tasks[0].id;
+    let revision = tasks[0].authority.revision;
+    f.call.action = "takeover".into();
+    assert_eq!(f.run_at(revision, &host).unwrap(), "Verified");
+    assert_eq!(f.run_at(revision, &host).unwrap(), "Recorded");
+    f.call.action = "inspect".into();
+    assert!(f.run_at(revision, &host).is_err());
+    assert_eq!(host.calls.get(), 1);
+    assert_eq!(f.store.list().unwrap()[1].actions.len(), 1);
+}
+
+#[test]
 fn workflow_expansion_does_not_copy_approvals_to_later_runs_or_added_effects() {
     use crate::application::workflow::Workflow;
     let mut f = Fixture::fresh(true);

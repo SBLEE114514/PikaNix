@@ -19,8 +19,15 @@ fn review(s: &State, args: &[&str], data: &[u8]) -> Output {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    child.stdin.take().unwrap().write_all(data).unwrap();
-    child.wait_with_output().unwrap()
+    // Invalid --only pins are rejected before stdin is read. The child can
+    // close its pipe first, especially in optimized builds.
+    let written = child.stdin.take().unwrap().write_all(data);
+    let output = child.wait_with_output().unwrap();
+    if let Err(error) = written {
+        assert_eq!(error.kind(), std::io::ErrorKind::BrokenPipe);
+        assert!(!output.status.success());
+    }
+    output
 }
 
 fn rejected(out: Output) {
@@ -82,6 +89,44 @@ fn external_client_needs_only_a_static_catalog_and_cannot_assign_or_execute() {
     s.fails(&["plan", "run", path.to_str().unwrap(), "--confirm", "1@0"]);
     rejected(review(&s, &[], s.ok(&["agent", "plan", "1"]).as_bytes()));
     assert_eq!(before, fs::read(s.file()).unwrap());
+}
+
+#[test]
+fn diagnostic_suggestions_are_opt_in_and_preserve_check_order_without_dispatch() {
+    let s = State::new();
+    let pins = [
+        "nix.store-space@1",
+        "nixos.system-generations@1",
+        "systemd.failed-services@1",
+    ];
+    let extra = s.ok(&["proposal", "catalog", "--include-diagnostics"]);
+    let catalog: Value = serde_json::from_str(&extra).unwrap();
+    let entries = catalog["capabilities"].as_array().unwrap();
+    assert_eq!(entries.len(), 4);
+    for pin in pins {
+        assert!(entries.iter().any(|entry| entry["pin"] == pin));
+    }
+    assert!(!extra.contains(BUILD) && !extra.contains("restart"));
+    let body = json!({"protocol":1,"operations":pins}).to_string();
+    rejected(review(&s, &[], body.as_bytes()));
+    rejected(review(&s, &["--only", pins[0]], body.as_bytes()));
+    let allowed = ["--only", pins[2], pins[1], pins[0]];
+    let output = success(review(&s, &allowed, body.as_bytes()));
+    assert!(
+        output
+            .lines()
+            .any(|s| s == format!("pikanix plan check --reuse {}", pins.join(" ")))
+    );
+    assert!(!output.contains("--agent") && !output.contains("--confirm"));
+    for pin in ["systemd.restart-user-service@1", "nix.store-space@2"] {
+        let body = json!({"protocol":1,"operations":[pin]}).to_string();
+        rejected(review(&s, &["--only", pin], body.as_bytes()));
+    }
+    let mixed = json!({"protocol":1,"operations":[pins[0],BUILD]}).to_string();
+    rejected(review(&s, &allowed, mixed.as_bytes()));
+    let output = success(review(&s, &["--only", pins[0], BUILD], mixed.as_bytes()));
+    assert!(!output.contains("plan check"));
+    assert!(!s.file().parent().unwrap().exists());
 }
 
 #[test]

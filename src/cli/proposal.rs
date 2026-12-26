@@ -1,6 +1,6 @@
 //! Data-only interchange for ordinary external clients. No task store,
 //! executable discovery, credentials, policy lookup or gateway calls.
-use super::plan::{preview, selection};
+use super::plan::{preview_proposal, selection};
 use crate::domain::capability::Capability;
 use anyhow::{Result, ensure};
 use clap::{Arg, ArgMatches, Command};
@@ -11,7 +11,13 @@ use std::io::{self, Read, Write};
 const PROTOCOL: u32 = 1;
 const MAX_BYTES: u64 = 4096;
 // Extending local planning must not automatically extend the public surface.
-const PUBLIC: [Capability; 2] = [Capability::CurrentSystem, Capability::BuildProbe];
+const PUBLIC: [Capability; 5] = [
+    Capability::CurrentSystem,
+    Capability::BuildProbe,
+    Capability::Generations,
+    Capability::FailedServices,
+    Capability::Space,
+];
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -27,6 +33,12 @@ pub(super) fn command() -> Command {
         .subcommand(
             Command::new("catalog")
                 .about("Print the public JSON catalog without reading local state")
+                .arg(
+                    Arg::new("include-diagnostics")
+                        .long("include-diagnostics")
+                        .action(clap::ArgAction::SetTrue)
+                        .help("Include the three optional read-only system diagnostics"),
+                )
                 .arg(
                     Arg::new("include-probe")
                         .long("include-probe")
@@ -57,7 +69,14 @@ pub(super) fn run(args: &ArgMatches) -> Result<()> {
         Some(("catalog", m)) => {
             let capabilities: Vec<_> = PUBLIC
                 .into_iter()
-                .filter(|cap| cap.read_only() || m.get_flag("include-probe"))
+                .filter(|cap| match cap {
+                    Capability::CurrentSystem => true,
+                    Capability::BuildProbe => m.get_flag("include-probe"),
+                    Capability::Generations | Capability::FailedServices | Capability::Space => {
+                        m.get_flag("include-diagnostics")
+                    }
+                    Capability::Restart => false,
+                })
                 .map(|cap| {
                     json!({
                         "pin": format!("{}@{}", cap.name(), cap.version()),
@@ -74,19 +93,18 @@ pub(super) fn run(args: &ArgMatches) -> Result<()> {
             let only = m
                 .get_many::<String>("only")
                 .map(|pins| selection(pins, &PUBLIC))
-                .transpose()?;
+                .transpose()?
+                .unwrap_or_else(|| vec![Capability::CurrentSystem]);
             let caps = read(io::stdin().lock())?;
             ensure!(
-                caps.iter().all(|cap| only
-                    .as_ref()
-                    .map_or_else(|| cap.read_only(), |allowed| allowed.contains(cap))),
-                "proposal exceeds the --only selection. The developer probe requires explicit --only pins"
+                caps.iter().all(|cap| only.contains(cap)),
+                "proposal exceeds the --only selection. Diagnostics and the developer probe require explicit --only pins"
             );
             writeln!(
                 out,
                 "Untrusted external proposal. No tasks created or permissions granted."
             )?;
-            preview(&mut out, &caps)?;
+            preview_proposal(&mut out, &caps)?;
         }
         _ => unreachable!(),
     }

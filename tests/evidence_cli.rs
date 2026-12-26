@@ -44,6 +44,47 @@ fn historical_reports_are_visible_without_guessing_conclusions_or_running_again(
 }
 
 #[test]
+fn check_history_distinguishes_verified_pending_and_paused_steps_offline() {
+    let s = State::new();
+    let mut value = legacy(&s);
+    save(&s, &value);
+    s.ok(&["plan", "create", "--read-only", "nix.store-space@1"]);
+    value = serde_json::from_slice(&fs::read(s.file()).unwrap()).unwrap();
+    value["version"] = 6.into();
+    value["checks"] = json!([{"id":1,"steps":[
+        {"task":1,"capability":"nixos.system-generations","version":"1"},
+        {"task":2,"capability":"nix.store-space","version":"1"}
+    ]}]);
+    save(&s, &value);
+    let before = fs::read(s.file()).unwrap();
+    let history = s.ok(&["plan", "history"]);
+    assert!(
+        history.contains("1/2 verified") && history.contains("1 pending"),
+        "{history}"
+    );
+    let report = s.ok(&["plan", "report", "--last"]);
+    assert!(
+        report.contains("generation 42") && report.contains("Unknown"),
+        "{report}"
+    );
+    assert_eq!(before, fs::read(s.file()).unwrap());
+    s.ok(&["task", "revoke", "2", "--after", "0"]);
+    let history = s.ok(&["plan", "history"]);
+    assert!(
+        history.contains("0 pending") && history.contains("1 blocked"),
+        "{history}"
+    );
+    s.ok(&["task", "resume", "2", "--after", "1"]);
+    s.ok(&["task", "handoff", "2", "--after", "2", "--to", "pika"]);
+    let history = s.ok(&["plan", "history"]);
+    assert!(
+        history.contains("1 blocked") && history.contains("agent pika"),
+        "{history}"
+    );
+    assert!(s.ok(&["plan", "report", "--last"]).contains("agent pika"));
+}
+
+#[test]
 fn saved_facts_drive_the_report_and_reject_wrong_types_and_invalid_ranges() {
     let s = State::new();
     let mut value = legacy(&s);

@@ -346,6 +346,52 @@
         assert re.search(r"Filesystem / total=[0-9]+ B available=[0-9]+ B", space), space
         assert "Filesystem /nix/store" in space and "reclaimable=unknown" in space, space
 
+    def check_health(answers: str, reuse: bool = False, incomplete: bool = False) -> str:
+        # The CLI requires both input and output to be terminals for approvals.
+        flags = "--reuse " if reuse else ""
+        cmd = f"pikanix plan check {flags}systemd.failed-services@1 nixos.system-generations@1"
+        terminal = f"printf '%s\\n' {answers} | timeout 30 script -qec {shlex.quote(cmd)} /dev/null"
+        status, transcript = machine.execute(user("alice", terminal))
+        assert (status != 0) == incomplete, transcript
+        return transcript
+
+    with subtest("resume only pending reads and compare two saved checks offline"):
+        assert "No saved checks" in alice("plan history")
+        machine.fail("systemctl start pikanix-broken.service")
+        try:
+            partial = check_health("yes no", incomplete=True)
+            assert "approval skipped" in partial and "pikanix-broken.service: exit-code" in partial, partial
+            assert "1/2 verified   1 pending" in alice("plan history")
+            (first,) = re.findall(r"action show (\d+) services", partial)
+            original = alice(f"action show {first} services")
+            assert original.count("Attempt ") == 1, original
+        finally:
+            machine.succeed("systemctl reset-failed pikanix-broken.service")
+
+        # The service state has changed. Reusing the group must preserve its first observation.
+        resumed = check_health("yes yes", reuse=True)
+        pending = resumed.split("Resuming check #1", 1)[1]
+        assert pending.count("Result: ") == 1 and "nixos.system-generations@1" in pending, resumed
+        assert alice(f"action show {first} services") == original
+        assert "2/2 verified" in alice("plan history")
+        fresh = check_health("yes yes")
+        (second,) = re.findall(r"action show (\d+) services", fresh)
+        assert second != first
+
+        snapshot = machine.succeed(f"sha256sum {state}")
+        history = alice("plan history")
+        assert re.findall(r"Check #(\d+)", history) == ["2", "1"], history
+        assert history.count("2/2 verified") == 2, history
+        assert "pikanix-broken.service: exit-code" in alice("plan report --check 1")
+        latest = alice("plan report --last")
+        assert latest == alice("plan report --check 2") and "pikanix-broken.service" not in latest, latest
+        diff = alice("plan diff --last")
+        assert diff == alice("plan diff 1 2") and f"Running: {current} -> {current}" in diff, diff
+        assert re.search(r"No longer listed as failed: .*pikanix-broken\.service", diff), diff
+        comparison = alice(f"action compare {first} {second}")
+        assert "No longer listed: pikanix-broken.service (exit-code)" in comparison, comparison
+        assert machine.succeed(f"sha256sum {state}") == snapshot
+
     def invocation(name: str) -> str:
         machine.succeed(user(name, "systemctl --user is-active --quiet demo.service"))
         value = machine.succeed(user(name, "systemctl --user show demo.service --property=InvocationID --value"))

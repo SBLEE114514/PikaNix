@@ -120,14 +120,18 @@ fn comparison(baseline: &str, path: &str) -> String {
     format!("{path} ({relation})")
 }
 
+pub(super) fn source_name(source: &BootSource) -> &'static str {
+    match source {
+        BootSource::OneShot => "EFI one-shot",
+        BootSource::Default => "loader.conf default",
+    }
+}
+
 fn next_boot(baseline: &str, candidate: Option<&(BootSource, String)>) -> String {
     let Some((source, path)) = candidate else {
         return "unknown (boot loader selection unverified)".into();
     };
-    let source = match source {
-        BootSource::OneShot => "EFI one-shot",
-        BootSource::Default => "loader.conf default",
-    };
+    let source = source_name(source);
     format!(
         "unknown | {source} candidate: {}",
         comparison(baseline, path)
@@ -145,7 +149,7 @@ fn capacity(value: Option<&Capacity>) -> String {
     )
 }
 
-fn service_result(result: &ServiceResult) -> &'static str {
+pub(super) fn service_result(result: &ServiceResult) -> &'static str {
     match result {
         ServiceResult::Inactive => "now inactive",
         ServiceResult::Active => "now active",

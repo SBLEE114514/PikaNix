@@ -1,6 +1,7 @@
 //! A proposal names resources. Only the current task history determines
 //! whether there is new work, a job to inspect, or a result to review.
 use crate::domain::{
+    action::Action,
     capability::Capability,
     task::{Request, Status, Task},
 };
@@ -59,6 +60,18 @@ pub(crate) fn action_id(cap: Capability) -> &'static str {
         Capability::CurrentSystem => "inspect",
         Capability::BuildProbe => "probe",
     }
+}
+
+// A grouped check owns one managed observation. Later manual work and
+// lifecycle changes can prevent dispatch, but cannot erase its evidence.
+pub(crate) fn check_action(task: &Task, cap: Capability) -> Option<&Action> {
+    let mut managed = task.actions.iter().filter(|a| a.execution.is_some());
+    let action = managed.next()?;
+    (managed.next().is_none()
+        && action.intent.capability == cap.name()
+        && action.intent.capability_version == cap.version()
+        && action.execution.as_ref()?.resource == cap.resource())
+    .then_some(action)
 }
 
 // Only verified managed evidence for this exact operation can advance a

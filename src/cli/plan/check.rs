@@ -9,7 +9,7 @@ use crate::{
     domain::{
         capability::Capability,
         policy::{Decision, decide},
-        task::{Task, TaskContext},
+        task::Task,
     },
     nixos::NixOS,
     storage::json::Store,
@@ -27,32 +27,81 @@ pub(super) fn run(out: &mut impl Write, args: &ArgMatches) -> Result<()> {
         caps.iter().all(|cap| cap.read_only()),
         "plan check accepts read-only capabilities only"
     );
-    ensure!(
-        io::stdin().is_terminal() && io::stdout().is_terminal(),
-        "interactive terminal required; use plan create --read-only for scripts"
-    );
-    ensure!(
-        crate::gateway::socket_present(),
-        "executor socket unavailable; check systemctl --user status pikanix-executor.service"
-    );
+    require_terminal()?;
     let store = Store::local()?;
-    let identity = store.identity()?;
+    let reviewed = if args.get_flag("reuse") {
+        let snapshot = store.planning_snapshot()?;
+        if super::history::resume_matching(out, &store, &snapshot, &caps)? {
+            return Ok(());
+        }
+        require_executor()?;
+        writeln!(
+            out,
+            "No matching unfinished check. New tasks and results will be saved locally."
+        )?;
+        super::preview(out, &caps)?;
+        write!(
+            out,
+            "Create a new check as owner? Type yes to continue [no] "
+        )?;
+        if !confirm(out)? {
+            return Ok(writeln!(out, "No tasks created.")?);
+        }
+        Some(snapshot)
+    } else {
+        None
+    };
+    require_executor()?;
+    let identity = match &reviewed {
+        Some(snapshot) => snapshot.identity,
+        None => store.identity()?,
+    };
     writeln!(
         out,
         "Read-only system check. Saving local tasks and results. No repair or cleanup."
     )?;
-    let tasks = store.insert_many(
-        caps.iter().copied().map(plan::request).collect(),
-        TaskContext::default(),
+    let (id, tasks) = store.insert_check(&caps, reviewed.as_ref())?;
+    writeln!(
+        out,
+        "Check #{id} saved. View: pikanix plan report --check {id}   Continue: pikanix plan resume {id}"
     )?;
-    let ids = tasks
-        .iter()
-        .map(|t| t.id.to_string())
-        .collect::<Vec<_>>()
-        .join(" ");
-    writeln!(out, "Reopen these checks: pikanix plan report {ids}")?;
+    execute(out, &store, identity, tasks.iter().zip(caps))
+}
+
+pub(super) fn require_terminal() -> Result<()> {
+    ensure!(
+        io::stdin().is_terminal() && io::stdout().is_terminal(),
+        "interactive terminal required; use plan create --read-only for scripts"
+    );
+    Ok(())
+}
+
+pub(super) fn require_executor() -> Result<()> {
+    ensure!(
+        crate::gateway::socket_present(),
+        "executor socket unavailable; check systemctl --user status pikanix-executor.service"
+    );
+    Ok(())
+}
+
+pub(super) fn confirm(out: &mut impl Write) -> Result<bool> {
+    out.flush()?;
+    let mut answer = String::new();
+    io::stdin()
+        .lock()
+        .read_line(&mut answer)
+        .context("confirmation input failed")?;
+    Ok(answer.trim() == "yes")
+}
+
+pub(super) fn execute<'a>(
+    out: &mut impl Write,
+    store: &Store,
+    identity: (u64, u64),
+    steps: impl Iterator<Item = (&'a Task, Capability)>,
+) -> Result<()> {
     let mut incomplete = false;
-    for (t, cap) in tasks.iter().zip(caps) {
+    for (t, cap) in steps {
         writeln!(
             out,
             "\nTask {}   {}@{}   {}\n{}",
@@ -62,13 +111,13 @@ pub(super) fn run(out: &mut impl Write, args: &ArgMatches) -> Result<()> {
             cap.resource(),
             cap.description()
         )?;
-        let result = review(out, &store, identity, t, cap).and_then(|reviewed| {
+        let result = review(out, store, identity, t, cap).and_then(|reviewed| {
             let snapshot = store.planning_snapshot()?;
             ensure!(
                 snapshot.identity == identity && super::task(&snapshot.tasks, t.id)? == &reviewed,
                 "task changed after review"
             );
-            run_step(&store, identity, &reviewed, cap, &snapshot.rules)
+            run_step(store, identity, &reviewed, cap, &snapshot.rules)
         });
         match result {
             Err(e) => {
@@ -76,6 +125,12 @@ pub(super) fn run(out: &mut impl Write, args: &ArgMatches) -> Result<()> {
                 writeln!(out, "Unknown ({e:#}). Inspect pikanix task show {}.", t.id)?;
             }
             Ok(reply) => {
+                if reply.status == "Recorded" {
+                    writeln!(
+                        out,
+                        "Recorded earlier. Reusing saved evidence without another query."
+                    )?;
+                }
                 writeln!(
                     out,
                     "Result: {}\nEvidence: pikanix action show {} {}",
@@ -111,18 +166,16 @@ fn review(
             writeln!(out, "Standing rule allows this check.")?;
             Ok(t.clone())
         }
+        Decision::Ask if t.authority.approved(cap, &baseline) => {
+            writeln!(out, "Task already approved for this baseline.")?;
+            Ok(t.clone())
+        }
         Decision::Ask => {
             write!(
                 out,
                 "Approve this task on {baseline}? Type yes to approve [no] "
             )?;
-            out.flush()?;
-            let mut answer = String::new();
-            io::stdin()
-                .lock()
-                .read_line(&mut answer)
-                .context("approval input failed")?;
-            ensure!(answer.trim() == "yes", "approval skipped");
+            ensure!(confirm(out)?, "approval skipped");
             store.guarded(identity, t.id, |current, rules| {
                 ensure!(current == t, "task changed during review");
                 approve(current, rules, t.handoff, cap, &NixOS, None)?;
@@ -133,6 +186,13 @@ fn review(
                 Ok(current.clone())
             })
         }
+    }
+}
+
+pub(super) fn status(task: &Task) -> String {
+    match task.context.agent {
+        Some(agent) => format!("{:?}   agent {}", task.status(), agent.id()),
+        None => format!("{:?}", task.status()),
     }
 }
 
@@ -149,21 +209,24 @@ pub(super) fn report(out: &mut impl Write, args: &ArgMatches) -> Result<()> {
         ensure!(cap.read_only(), "only read-only checks have reports");
         rows.push((task, cap));
     }
+    show_saved(out, &rows)
+}
+
+pub(super) fn show_saved(out: &mut impl Write, rows: &[(&Task, Capability)]) -> Result<()> {
     writeln!(out, "Saved system checks (local history, no live queries)")?;
-    for (task, cap) in rows {
-        writeln!(
-            out,
-            "Task {}   {}   {:?}",
-            task.id,
-            cap.name(),
-            task.status()
-        )?;
+    for &(task, cap) in rows {
+        writeln!(out, "Task {}   {}   {}", task.id, cap.name(), status(task))?;
         let mut found = false;
         for action in &task.actions {
             let Some(exec) = &action.execution else {
                 continue;
             };
             let Some(check) = &action.attempts[0].verification else {
+                writeln!(
+                    out,
+                    "Unresolved: pikanix action show {} {} (inspect before retrying)",
+                    task.id, action.intent.id
+                )?;
                 continue;
             };
             found = true;

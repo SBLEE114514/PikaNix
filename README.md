@@ -10,7 +10,7 @@
 
 <p align="center">
   <strong>An agent-native system for NixOS</strong><br>
-  Check your system, decide what can change, and pick up where you left off.
+  Preview system changes, verify the results, resume interrupted work and recover when needed.
 </p>
 
 <p align="center">
@@ -106,7 +106,15 @@ pikanix plan check
 The CLI checks **system generations**, **failed system services** and **disk space** in order. When prompted, type `yes` to approve one task or press Enter to skip it. A standing rule may already allow a check. Skipped or blocked checks show `Unknown` and the other checks continue. For disk space alone, run `pikanix plan check nix.store-space@1`.
 
 > [!NOTE]
-> Each run saves new local tasks, approvals and results. The system checks are read-only. They leave services, boot settings and files in the Nix Store unchanged. Reopen the group with `pikanix plan report 1 2 3` using the printed task IDs. Use `action show` for details.
+> By default, `plan check` saves a new group of tasks, approvals and results locally. Add `--reuse` to look for an unfinished group with the same steps in the same order. The checks leave services, boot settings and files in the Nix Store unchanged.
+
+After an interruption, use **`pikanix plan resume`** to continue the latest unfinished group. Once you confirm, only unstarted owner-managed tasks are eligible. Each still needs authorization. Verified results stay as recorded. Use `pikanix plan history` to find other groups or `pikanix plan report --last` to view the latest group offline.
+
+### Compare system changes
+
+- **Before building** · Compare packages, system services and boot settings with `pikanix plan preview --config base-config.json new-config.json`. The [export guide](./docs/diagnostics.md#在构建前查看配置声明) uses the flake’s `lib.preview` function.
+- **Before a change** · Use `pikanix plan preview current.json candidate.json` to see which Store paths were added or removed across [two Nix closure exports](./docs/diagnostics.md#变更前预览和变更后对比).
+- **After a change** · Run a fresh `pikanix plan check`, then use `pikanix plan diff --last` to compare the latest two groups. Add `--candidate candidate.json` to see whether the booted and running systems match the candidate.
 
 ### Available operations
 
@@ -151,7 +159,7 @@ If a receipt is missing, inspect the original job before retrying. Follow [recon
 - **Sessions** · `pikanix session create` returns an ID. Add `--session ID --agent pika` to `task create` to associate a task with both. Closing a session leaves tasks intact. A handoff invalidates the old executor’s authority.
 - **Planning** · `pika` is the only built-in planning identity. Tasks from `plan create` and `workflow start` are manual unless you add `--agent pika`. Use `plan export 1 2` to reconstruct a draft, or `pikanix agent plan 1 2` with actual read-only Pika task IDs and save the output to a new file. Review the order before running it. An optional [local GGUF model](./docs/local-plans.md#可选的本地模型排序) can help with supported requests or ordering.
 - **Workflows** · `pikanix workflow register check@1 nixos.current-system@1 nix.store-space@1` saves a sequence with pinned versions. Inspect it with `pikanix workflow show check@1`. Save the output of `pikanix workflow start check@1` to a new plan file.
-- **External proposals** · `pikanix proposal catalog` exports public definitions. Review a suggestion with `pikanix proposal review --only nixos.current-system@1 < suggestion.json`. This reads no task state and neither starts nor isolates the external client.
+- **External proposals** · `pikanix proposal catalog` lists the current system check. Add `--include-diagnostics` for [three more checks](./docs/external-proposals.md#允许建议只读诊断). Use `proposal review --only` to select the versions you will review. Review reads no task state and neither starts nor isolates the external client.
 
 </details>
 
@@ -160,7 +168,7 @@ If a receipt is missing, inspect the original job before retrying. Follow [recon
 
 Tasks live in `$XDG_STATE_HOME/pikanix/tasks.json`. If the variable is unset or relative, the directory defaults to `~/.local/state/pikanix/`. Workflows use `workflows.json` there. Save plan files separately. Keep secrets out of arguments and evidence.
 
-Managed operations require task format v3 or newer, sessions and agent assignments v4, and saved rules or approvals v5. Upgrades preserve a byte-for-byte backup. Update the CLI, module and executor together for execution protocol v2. Before a downgrade, preserve the entire state directory and plans. Follow the [migration guide](./docs/task-progress.md#升级备份和回退) to inspect backups without replaying work.
+Managed operations require task format v3 or newer, sessions and agent assignments v4, saved rules or approvals v5, and new check groups v6. Upgrades preserve a byte-for-byte backup. Update the CLI, module and executor together for execution protocol v2. Before a downgrade, preserve the entire state directory and plans. Follow the [migration guide](./docs/task-progress.md#升级备份和回退) to inspect backups without replaying work.
 
 </details>
 
@@ -185,14 +193,23 @@ The **agent** plans, a **session** holds context and a **service** can trigger w
 
 ## Roadmap
 
-| Stage | Scope |
-| --- | --- |
-| **Available through P6** | Local tasks and evidence, sessions and handoff, task approvals, editable plans, workflows, offline proposals, system checks and a separately approved user-service restart. |
-| **P7 · planned** | More high-level operations that work with AI off, alongside the low-level CLI for scripts and recovery. |
-| **P8 · planned** | Clarify ambiguous requests and let users revise scope and effects before execution. |
-| **Later** | Managed third-party clients, desktop integration, service automation, user-owned memory and an ISO installer with optional AI components. |
+**Available today** · P6 introduced system checks and a separately approved user service restart. P7 adds check history and resumption. Early P8 and P9 work supports reusing read-only checks and comparing exports offline. System upgrades and rollbacks are still planned.
 
-A temporary toolchain for building an arbitrary project and managed system activation are future scenarios. The current probe runs only its fixed recipe. A generation rollback would still require separate recovery of application data.
+**Target experience** · [A NixOS update across a reboot](./Agent-native-NixOS-v0.8.md#一次跨重启的系统更新)
+
+Preview changes → Build a candidate → Approve activation → Resume verification after reboot → Investigate failures and choose a recovery option.
+
+| Planned stage | What users will be able to do |
+| --- | --- |
+| **P8 · Shared operations** | Clarify scope, then use the CLI or accept an agent suggestion with the same tasks and permission checks. |
+| **P9 · Change preview** | Compare configurations and generations to see expected changes to packages, services and boot targets. |
+| **P10 · Controlled activation** | Build a candidate, review the actual differences and activate only the approved build. |
+| **P11 · Verification and recovery** | Verify the booted system and services, approve a rollback if needed and check the result. |
+| **P12 · Environments** | Try software temporarily, then choose whether to save it for a project, a user or the whole machine. |
+
+These stages have no deadlines. Each must work with AI off, preserve permission boundaries and resume without repeating work.
+
+Longer-term goals include desktop integration, managed third-party clients, service automation, user-owned memory and an ISO installer with optional AI components.
 
 ## Documentation
 

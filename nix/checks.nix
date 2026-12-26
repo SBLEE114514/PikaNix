@@ -2,6 +2,7 @@
   pkgs,
   package,
   module,
+  preview,
   nixpkgs,
   system,
 }:
@@ -51,6 +52,14 @@ let
 in
 {
   inherit package;
+  preview = import ./preview-check.nix {
+    inherit
+      pkgs
+      package
+      evaluate
+      preview
+      ;
+  };
   probe = pkgs.runCommand "pikanix-probe-check" { } ''
     printf 'PikaNix build probe v1\n' | cmp - ${probe}
     touch "$out"

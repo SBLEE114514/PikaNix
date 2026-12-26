@@ -1,5 +1,7 @@
 //! NixOS-only adapter. No argument, file name or expression from an RPC is
 //! passed to Nix. The only derivation is pinned by the installed module.
+pub(crate) mod closure;
+pub(crate) mod config;
 mod generations;
 pub(crate) mod inference;
 mod policy;

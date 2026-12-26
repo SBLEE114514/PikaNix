@@ -5,7 +5,8 @@
 | 目的 | 入口 | 对任务的影响 |
 | --- | --- | --- |
 | 为选定操作创建任务 | `plan create` 或 `workflow start` | 默认手工管理，加 `--agent pika` 将新任务交给 Pika 规划 |
-| 回看一组只读检查 | `plan report 1 2 3` | 从本地记录汇总结果，不重新执行 |
+| 查找和回看检查组 | `plan history` 或 `plan report --last` | 从本地记录汇总结果，旧任务仍可用 `plan report 1 2 3` |
+| 接续最近未完成的检查组 | `plan resume` | 在终端确认后逐项核权，沿用原任务并跳过已核验项 |
 | 从已有任务恢复计划 | `plan export 1 2` | 按给出的编号顺序导出，不修改任务归属、进度或授权 |
 | 让 Pika 为已有只读任务生成计划 | `agent plan 1 2` | 只接受归 Pika 的任务，默认保持输入顺序，可显式选择本地模型排序 |
 | 用自然语言请求只读建议 | `agent ask --local-model /path/to/model.gguf` | 只预览建议，不创建任务 |
@@ -24,6 +25,8 @@ printf '%s\n' '请查看当前运行的系统和可用磁盘空间。' |
 Pika 可以建议四种只读检查，分别是运行系统路径 `nixos.current-system@1`、系统代际 `nixos.system-generations@1`、失败的系统服务 `systemd.failed-services@1` 和磁盘空间 `nix.store-space@1`。模型可选择零至四项并排列顺序。程序拒绝重复和越界编号。构建探针与重启均不在候选范围内。
 
 指令从标准输入读取，限一行、最多 1024 字节，不会写入任务。请勿输入凭据。模型可能误解语义或漏掉约束，请逐项核对能力版本、资源、效果和验收条件。空建议、错误或不符合预期时可直接结束。`agent ask` 不创建任务、不授权、不执行检查。
+
+纯只读建议会列出固定版本的 `plan check --reuse` 命令。亲自检查时，核对后运行它，可[接续匹配的检查](./diagnostics.md#采纳只读建议)，没有匹配时先确认是否新建。想交给 Pika 规划新任务时，选择 `plan create --read-only --agent pika`。只需选一种。
 
 ### 确认建任务
 

@@ -10,9 +10,11 @@
       pkgs = nixpkgs.legacyPackages.${system};
       package = pkgs.callPackage ./nix/package.nix { };
       module = import ./nix/module.nix;
+      preview = import ./nix/preview.nix { inherit (nixpkgs) lib; };
     in
     {
       nixosModules.default = module;
+      lib.preview = preview;
       packages.${system} = {
         default = package;
         pikanix = package;
@@ -24,6 +26,7 @@
           pkgs
           package
           module
+          preview
           nixpkgs
           system
           ;

@@ -1,3 +1,4 @@
+mod checks;
 mod workflow;
 use super::{
     context::{ContextRecord, Sessions},
@@ -15,6 +16,7 @@ use crate::{
     },
 };
 use anyhow::{Context, Result, ensure};
+pub(crate) use checks::CheckGroup;
 use rustix::{
     fs::{AtFlags, Mode, OFlags, RenameFlags, openat, renameat, renameat_with, unlinkat},
     io::Errno,
@@ -32,6 +34,8 @@ const OWNER_VERSION: u32 = 2;
 const MANAGED_VERSION: u32 = 3;
 const CONTEXT_VERSION: u32 = 4;
 const POLICY_VERSION: u32 = 5;
+const CHECK_VERSION: u32 = 6;
+const V5_BACKUP: &str = "tasks.v5.json.bak";
 const V4_BACKUP: &str = "tasks.v4.json.bak";
 const V3_BACKUP: &str = "tasks.v3.json.bak";
 const STATE: &str = "tasks.json";
@@ -44,6 +48,17 @@ struct Loaded {
     tasks: Vec<Task>,
     sessions: Vec<Session>,
     rules: Vec<Preference>,
+    checks: Vec<CheckGroup>,
+}
+
+impl Loaded {
+    fn append_task(&mut self, owner: u32, request: Request, context: TaskContext) -> Result<u64> {
+        let id = self.tasks.len() as u64 + 1;
+        let mut task = Task::create(id, owner, request)?;
+        task.context = context;
+        self.tasks.push(task);
+        Ok(id)
+    }
 }
 
 fn status_name(status: Status) -> &'static str {
@@ -69,6 +84,8 @@ struct Snapshot {
     sessions: Option<Sessions>,
     #[serde(skip_serializing_if = "Option::is_none")]
     policy: Option<PolicyRecord>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    checks: Option<Vec<checks::CheckRecord>>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -107,7 +124,7 @@ impl Record {
             status: status_name(t.status()).into(),
             progress: Some(ProgressRecord::from(t)),
             paused: (version >= MANAGED_VERSION).then_some(t.paused),
-            authority: (version == POLICY_VERSION).then(|| AuthorityRecord::encode(t)),
+            authority: (version >= POLICY_VERSION).then(|| AuthorityRecord::encode(t)),
             context: (version >= CONTEXT_VERSION).then(|| t.context.into()),
             parent: t.parent,
             executor: t.executor.clone(),
@@ -156,10 +173,9 @@ impl Record {
         task.executor = self.executor;
         match (version, self.progress) {
             (1, None) => {}
-            (
-                OWNER_VERSION | MANAGED_VERSION | CONTEXT_VERSION | POLICY_VERSION,
-                Some(progress),
-            ) => progress.restore(&mut task, &self.status)?,
+            (OWNER_VERSION..=CHECK_VERSION, Some(progress)) => {
+                progress.restore(&mut task, &self.status)?
+            }
             _ => anyhow::bail!("progress does not match storage version"),
         }
         ensure!(
@@ -171,7 +187,7 @@ impl Record {
             "unsupported task state"
         );
         ensure!(
-            self.authority.is_some() == (version == POLICY_VERSION),
+            self.authority.is_some() == (version >= POLICY_VERSION),
             "task authority does not match storage version"
         );
         if let Some(record) = self.authority {
@@ -216,6 +232,17 @@ impl crate::application::execution::ExecutionStore for Store {
         let original = task.clone();
         let result = edit(task, &state.rules)?;
         if task != &original {
+            // A queued resume may race a takeover using another action ID.
+            // Check this under the reservation lock, before dispatch.
+            if !original.actions.is_empty() && task.actions.len() > original.actions.len() {
+                ensure!(
+                    !state
+                        .checks
+                        .iter()
+                        .any(|g| g.steps.iter().any(|s| s.0 == id)),
+                    "a saved check cannot dispatch a second operation"
+                );
+            }
             task.validate_history()?;
             self.save(&dir, &state)?;
         }
@@ -226,6 +253,7 @@ pub(crate) struct PlanningSnapshot {
     pub identity: (u64, u64),
     pub tasks: Vec<Task>,
     pub rules: Vec<Preference>,
+    pub checks: Vec<CheckGroup>,
 }
 
 impl Store {
@@ -237,6 +265,7 @@ impl Store {
             identity: (meta.dev(), meta.ino()),
             tasks: state.tasks,
             rules: state.rules,
+            checks: state.checks,
         })
     }
 
@@ -349,7 +378,8 @@ impl Store {
                 self.read_private(dir, V1_BACKUP)?.is_none()
                     && self.read_private(dir, V2_BACKUP)?.is_none()
                     && self.read_private(dir, V3_BACKUP)?.is_none()
-                    && self.read_private(dir, V4_BACKUP)?.is_none(),
+                    && self.read_private(dir, V4_BACKUP)?.is_none()
+                    && self.read_private(dir, V5_BACKUP)?.is_none(),
                 "{STATE} missing but a backup exists; inspect snapshots before continuing"
             );
             return Ok(Loaded {
@@ -358,14 +388,12 @@ impl Store {
                 tasks: vec![],
                 sessions: vec![],
                 rules: vec![],
+                checks: vec![],
             });
         };
         let data: Snapshot = serde_json::from_slice(&original).context("invalid tasks.json")?;
         ensure!(
-            matches!(
-                data.version,
-                1 | OWNER_VERSION | MANAGED_VERSION | CONTEXT_VERSION | POLICY_VERSION
-            ),
+            (1..=CHECK_VERSION).contains(&data.version),
             "unsupported task storage version {}",
             data.version
         );
@@ -381,8 +409,12 @@ impl Store {
             "sessions do not match storage version"
         );
         ensure!(
-            data.policy.is_some() == (data.version == POLICY_VERSION),
+            data.policy.is_some() == (data.version >= POLICY_VERSION),
             "policy does not match storage version"
+        );
+        ensure!(
+            data.checks.is_some() == (data.version >= CHECK_VERSION),
+            "checks do not match storage version"
         );
         let rules = data
             .policy
@@ -403,19 +435,29 @@ impl Store {
                 r.into_task(self.owner, data.version, sessions.len(), &rules)
             })
             .collect::<Result<Vec<_>>>()?;
-        Ok(Loaded {
+        let mut state = Loaded {
             version: data.version,
             original: Some(original),
             rules,
             sessions,
             tasks,
-        })
+            checks: vec![],
+        };
+        for record in data.checks.unwrap_or_default() {
+            state.push_check(record.decode()?)?;
+        }
+        Ok(state)
     }
 
     fn save(&self, dir: &File, state: &Loaded) -> Result<()> {
         // A matching source-version backup means migration was interrupted.
         // Finish it on the next edit, even if that edit needs no new fields.
-        let version = if state.version == POLICY_VERSION
+        let version = if state.version == CHECK_VERSION
+            || !state.checks.is_empty()
+            || (state.version == POLICY_VERSION && self.read_private(dir, V5_BACKUP)?.is_some())
+        {
+            CHECK_VERSION
+        } else if state.version == POLICY_VERSION
             || !state.rules.is_empty()
             || state.tasks.iter().any(|t| t.authority.approval.is_some())
             || (state.version == CONTEXT_VERSION && self.read_private(dir, V4_BACKUP)?.is_some())
@@ -448,6 +490,7 @@ impl Store {
                 OWNER_VERSION => V2_BACKUP,
                 MANAGED_VERSION => V3_BACKUP,
                 CONTEXT_VERSION => V4_BACKUP,
+                POLICY_VERSION => V5_BACKUP,
                 _ => anyhow::bail!("unsupported upgrade"),
             };
             if self.read_private(dir, backup)?.is_none() {
@@ -460,7 +503,9 @@ impl Store {
         }
         let data = Snapshot {
             version,
-            policy: (version == POLICY_VERSION)
+            checks: (version >= CHECK_VERSION)
+                .then(|| state.checks.iter().map(Into::into).collect()),
+            policy: (version >= POLICY_VERSION)
                 .then(|| PolicyRecord::encode(self.owner, &state.rules)),
             sessions: (version >= CONTEXT_VERSION).then(|| Sessions::encode(&state.sessions)),
             tasks: state
@@ -535,9 +580,7 @@ impl Store {
         }
         let start = state.tasks.len();
         for request in requests {
-            let mut task = Task::create(state.tasks.len() as u64 + 1, self.owner, request)?;
-            task.context = context;
-            state.tasks.push(task);
+            state.append_task(self.owner, request, context)?;
         }
         self.save(dir, &state)?;
         Ok(state.tasks.split_off(start))
@@ -610,6 +653,7 @@ impl Repository for Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::{Value, json};
     use std::fs;
     fn temporary_store() -> Store {
         let dir = env::temp_dir().join(format!(
@@ -662,5 +706,156 @@ mod tests {
         assert_eq!(fs::read_to_string(stale).unwrap(), "partial");
         fs::remove_dir_all(&store.dir).unwrap();
         assert_eq!(result.unwrap().id, 1);
+    }
+
+    const V5_DIAGNOSTIC: &str = include_str!("../../tests/fixtures/tasks-v5-diagnostic.json");
+
+    fn install_legacy(store: &Store, sample: &str) -> Vec<u8> {
+        let bytes = sample
+            .replace("1000", &store.owner.to_string())
+            .into_bytes();
+        store
+            .replace(&store.lock().unwrap(), &bytes, None, STATE)
+            .unwrap();
+        bytes
+    }
+
+    #[test]
+    fn ordinary_edit_finishes_interrupted_v5_upgrade_only_with_exact_backup() {
+        let store = temporary_store();
+        let path = store.dir.join(STATE);
+        let backup = store.dir.join("tasks.v5.json.bak");
+        let original = install_legacy(&store, V5_DIAGNOSTIC);
+        let old: Value = serde_json::from_slice(&original).unwrap();
+        fs::copy(&path, &backup).unwrap();
+        fs::write(&backup, b"other").unwrap();
+
+        assert!(store.create_session().is_err());
+        assert_eq!(fs::read(&path).unwrap(), original);
+        assert_eq!(fs::read(&backup).unwrap(), b"other");
+        fs::write(&backup, &original).unwrap();
+        store.create_session().unwrap();
+        let data: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(data["version"], 6);
+        assert_eq!(data["checks"], json!([]));
+        assert_eq!(data["tasks"], old["tasks"]);
+        assert_eq!(data["policy"], old["policy"]);
+        assert_eq!(fs::read(&backup).unwrap(), original);
+        fs::remove_file(&path).unwrap();
+        assert!(store.create_session().is_err());
+        assert!(!path.exists());
+        fs::remove_dir_all(store.dir).unwrap();
+    }
+
+    #[test]
+    fn check_created_while_confirming_prevents_duplicate_group() {
+        let store = temporary_store();
+        let caps = [Capability::Space];
+        let before = store.planning_snapshot().unwrap();
+        store.insert_check(&caps, None).unwrap();
+        let path = store.dir.join(STATE);
+        let saved = fs::read(&path).unwrap();
+        assert!(store.insert_check(&caps, Some(&before)).is_err());
+        assert_eq!(saved, fs::read(path).unwrap());
+        fs::remove_dir_all(store.dir).unwrap();
+    }
+
+    #[test]
+    fn check_references_must_be_ordered_unique_and_pinned_to_read_only_tasks() {
+        use Capability::{Generations, Space};
+        let store = temporary_store();
+        let path = store.dir.join(STATE);
+        store.insert_check(&[Generations, Space], None).unwrap();
+        store.insert_check(&[Space], None).unwrap();
+        assert_eq!(store.planning_snapshot().unwrap().checks.len(), 2);
+        let valid: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        let mut reversed = valid["checks"][0]["steps"].clone();
+        reversed.as_array_mut().unwrap().reverse();
+        for (field, invalid) in [
+            ("/version", json!(5)),
+            ("/checks", Value::Null),
+            ("/checks/0/id", json!(2)),
+            ("/checks/0/steps", json!([])),
+            ("/checks/0/steps", reversed),
+            ("/checks/1/steps/0/task", json!(2)),
+            ("/checks/0/steps/0/task", json!(0)),
+            ("/checks/0/steps/0/task", json!(u64::MAX)),
+            ("/checks/0/steps/0/version", json!("2")),
+            ("/checks/0/steps/0/capability", json!("unknown")),
+            ("/checks/0/steps/0/capability", json!("nix.store-space")),
+            ("/tasks/0/authority", Value::Null),
+            ("/policy", Value::Null),
+        ] {
+            let mut bad = valid.clone();
+            if invalid.is_null() {
+                let (object, key) = field.rsplit_once('/').unwrap();
+                bad.pointer_mut(object)
+                    .unwrap()
+                    .as_object_mut()
+                    .unwrap()
+                    .remove(key)
+                    .unwrap();
+            } else {
+                *bad.pointer_mut(field).unwrap() = invalid;
+            }
+            let bytes = serde_json::to_vec(&bad).unwrap();
+            fs::write(&path, &bytes).unwrap();
+            assert!(store.create_session().is_err(), "{field}");
+            assert_eq!(fs::read(&path).unwrap(), bytes);
+        }
+        let mut write = valid;
+        write["checks"][1]["steps"][0]["capability"] = json!("nix.build-probe");
+        write["tasks"][2]["scope"] = json!("nix:probe");
+        fs::write(&path, serde_json::to_vec(&write).unwrap()).unwrap();
+        assert!(store.list().is_err());
+        fs::remove_dir_all(store.dir).unwrap();
+    }
+
+    #[test]
+    fn invalid_check_publishes_no_tasks_or_backups() {
+        use Capability::{BuildProbe, Space};
+        let store = temporary_store();
+        let path = store.dir.join(STATE);
+        let backup = store.dir.join("tasks.v5.json.bak");
+        let original = install_legacy(&store, V5_DIAGNOSTIC);
+        for invalid in [&[][..], &[Space, Space], &[Space, BuildProbe]] {
+            assert!(store.insert_check(invalid, None).is_err());
+            assert_eq!(fs::read(&path).unwrap(), original);
+            assert!(!backup.exists());
+        }
+        fs::remove_dir_all(store.dir).unwrap();
+    }
+
+    #[test]
+    fn first_check_preserves_legacy_tasks_without_guessing_groups() {
+        use Capability::{Generations, Space};
+        for (version, sample) in [
+            (1, include_str!("../../tests/fixtures/tasks-v1.json")),
+            (2, include_str!("../../tests/fixtures/tasks-v2.json")),
+            (3, include_str!("../../tests/fixtures/tasks-v3.json")),
+            (4, include_str!("../../tests/fixtures/tasks-v4.json")),
+            (5, V5_DIAGNOSTIC),
+        ] {
+            let store = temporary_store();
+            let original = install_legacy(&store, sample);
+            let before = store.planning_snapshot().unwrap();
+            assert!(before.checks.is_empty());
+            let (id, tasks) = store.insert_check(&[Space, Generations], None).unwrap();
+            assert_eq!(id, 1);
+            assert_eq!(tasks.len(), 2);
+            assert!(
+                tasks
+                    .iter()
+                    .all(|t| t.context == TaskContext::default() && t.authority.approval.is_none())
+            );
+            let snapshot = store.planning_snapshot().unwrap();
+            assert_eq!(snapshot.checks.len(), 1);
+            assert_eq!(snapshot.checks[0].steps, [(2, Space), (3, Generations)]);
+            assert_eq!(before.tasks, snapshot.tasks[..1]);
+            assert_eq!(tasks, snapshot.tasks[1..]);
+            let backup = store.dir.join(format!("tasks.v{version}.json.bak"));
+            assert_eq!(fs::read(backup).unwrap(), original);
+            fs::remove_dir_all(store.dir).unwrap();
+        }
     }
 }
