@@ -6,6 +6,7 @@ use super::execution::instance_id;
 use crate::{
     domain::activation::{Activation, BootReading, Phase, Request, Target},
     nixos::activation::{self as host, Changes, Selection},
+    nixos::boot::{ImageReport, verify_images},
     storage::activation::Journal,
 };
 use anyhow::{Context, Result, ensure};
@@ -276,11 +277,29 @@ fn update_loader(
     latest(journal)?.boot_receipt(instance, exit, running, target)
 }
 
-pub(crate) fn boot_status() -> Result<(String, BootReading)> {
+pub(crate) struct BootStatus {
+    pub running: String,
+    pub reading: BootReading,
+    pub images: Option<Result<ImageReport>>,
+}
+
+pub(crate) fn boot_status(compare_images: bool) -> Result<BootStatus> {
     let _locked = Journal::open()?;
     let running = host::running()?;
     let reading = host::boot_reading(&running)?;
-    Ok((running, reading))
+    let images = compare_images.then(|| {
+        let report = verify_images(&reading)?;
+        ensure!(
+            host::running()? == running && host::boot_reading(&running)? == reading,
+            "running system or boot configuration changed during image comparison"
+        );
+        Ok(report)
+    });
+    Ok(BootStatus {
+        running,
+        reading,
+        images,
+    })
 }
 
 pub(crate) fn reconcile(instance: &str) -> Result<Activation> {

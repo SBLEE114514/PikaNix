@@ -1,5 +1,6 @@
 //! An editable local proposal, independent of task storage and gateway RPC.
 //! Never copy free text, credentials, approvals or execution history into it.
+mod change;
 pub(super) mod check;
 mod diff;
 mod history;
@@ -386,7 +387,12 @@ pub fn command() -> Command {
                 .arg(super::positive("task").required(false).num_args(1..=MAX_TASKS))
                 .arg(super::positive("check").required(false).long("check").value_name("GROUP"))
                 .arg(Arg::new("last").long("last").action(clap::ArgAction::SetTrue))
-                .group(ArgGroup::new("source").args(["task", "check", "last"]).required(true)),
+                .arg(super::positive("change").required(false).long("change").value_name("BASELINE")
+                    .help("Review the baseline and all linked checks from saved evidence"))
+                .arg(Arg::new("from-store").long("from-store").action(clap::ArgAction::SetTrue)
+                    .requires("change").conflicts_with_all(["task", "check", "last"])
+                    .help("Also compare declarations in the observed local NixOS outputs"))
+                .group(ArgGroup::new("source").args(["task", "check", "last", "change"]).required(true)),
         )
         .subcommand(
             Command::new("create")
@@ -474,6 +480,9 @@ pub fn run(args: &ArgMatches) -> Result<()> {
         return export(&mut out, m, false);
     }
     if op == "report" {
+        if let Some(&id) = m.get_one::<u64>("change") {
+            return change::report(&mut out, id, m.get_flag("from-store"));
+        }
         if !m.contains_id("task") {
             return history::report(&mut out, m.get_one::<u64>("check").copied());
         }

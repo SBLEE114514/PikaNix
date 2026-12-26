@@ -6,6 +6,31 @@ const INSTANCE: &str = "0123456789abcdef0123456789abcdef";
 const CANDIDATE: &str = "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-nixos-system-trial";
 
 #[test]
+fn boot_image_comparison_is_an_explicit_status_check_with_no_caller_supplied_files() {
+    let s = State::new();
+    assert!(
+        s.ok(&["activation", "boot-status", "--help"])
+            .contains("--verify-images")
+    );
+    for args in [
+        &["boot-status", "--verify-images", CANDIDATE][..],
+        &["boot-status", "--verify-images", "--kernel", "/file"],
+        &[
+            "boot",
+            INSTANCE,
+            "--candidate",
+            CANDIDATE,
+            "--verify-images",
+        ],
+        &["review", INSTANCE, "--verify-images"],
+    ] {
+        let output = s.cli(&["activation"]).args(args).output().unwrap();
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+    }
+    assert!(!s.file().exists());
+}
+
+#[test]
 fn inspection_flags_cannot_accidentally_save_or_approve_a_host_request() {
     let s = State::new();
     for op in [
@@ -92,6 +117,7 @@ fn no_user_authority_or_implicit_elevation_for_host_activation() {
             "0",
         ],
         &["show"],
+        &["boot-status", "--verify-images"],
         &[
             "prepare-rollback",
             INSTANCE,

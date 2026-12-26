@@ -133,6 +133,7 @@ fn a_service_can_stop_without_appearing_in_either_failed_list() {
     for report in [
         result,
         s.ok(&["plan", "diff", "1", "2"]),
+        s.ok(&["plan", "report", "--change", "1"]),
         s.ok(&["action", "compare", "3", "6"]),
     ] {
         for evidence in [

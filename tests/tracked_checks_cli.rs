@@ -1,3 +1,5 @@
+#[path = "tracked_checks_cli/change.rs"]
+mod change;
 mod common;
 #[path = "tracked_checks_cli/critical.rs"]
 mod critical;

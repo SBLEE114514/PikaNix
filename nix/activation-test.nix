@@ -159,6 +159,11 @@
         assert boot_targets() == targets
         machine.fail("test -e /etc/pikanix-trial")
         restored = checks("verify --recovery 1")
+        history = machine.succeed(as_alice("pikanix plan report --change 1"))
+        assert "Check #2 Live   Boot 1" in history and "Check #3 Recovery check   Boot 1" in history, history
+        assert "Running vs previous: different" in history and "Running vs baseline: match" in history, history
+        code, incomplete = machine.execute(as_alice("pikanix plan report --change 1 --from-store 2>&1"))
+        assert code == 1 and "Check #3 Recovery check" in incomplete and "System declarations unknown" in incomplete, incomplete
         assert "Running vs baseline: match" in restored, restored
         assert "Running: different" in restored, restored
 

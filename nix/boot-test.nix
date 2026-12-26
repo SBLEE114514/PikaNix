@@ -112,6 +112,36 @@
         trial = json.loads(machine.succeed(f"cat {pin}"))["output"]
         assert trial != base
         machine.succeed(f"{cli} build --owner 1000")
+
+    verify_images = f"{cli} boot-status --verify-images"
+
+    with subtest("an opt-in read checks the configured images even when a same-size edit leaves the entry unchanged"):
+        machine.fail(as_alice(verify_images))
+        valid = machine.succeed(verify_images)
+        for label in ("Kernel image", "Initrd image", "Kernel options"):
+            assert f"{label}: match" in valid, valid
+        assert "Signatures and actual loaded bytes unverified" in valid, valid
+        for field, label, other_label in (("linux", "Kernel image", "Initrd image"), ("initrd", "Initrd image", "Kernel image")):
+            entry_path = f"/boot/loader/entries/{original}"
+            suffix = machine.succeed(f"awk '$1 == \"{field}\" {{print $2}}' {entry_path}").strip()
+            assert re.fullmatch(r"/EFI/nixos/[a-zA-Z0-9._+-]+\.efi", suffix)
+            path = "/boot" + suffix
+            checksum = machine.succeed(f"sha256sum {path}")
+            first_byte = machine.succeed(f"od -An -N1 -tu1 {path}").strip()
+            replacement = "X" if first_byte != "88" else "Y"
+            machine.succeed(f"dd if={path} of=/run/pika-test-byte bs=1 count=1 status=none")
+            try:
+                machine.succeed(f"printf {replacement} | dd of={path} conv=notrunc bs=1 count=1 status=none")
+                assert status(base, base, base) == original
+                code, bad = machine.execute(verify_images + " 2>&1")
+                assert code == 1 and f"{label}: different" in bad and f"{other_label}: match" in bad, bad
+                assert "init=" not in bad and "Kernel options: match" in bad, bad
+            finally:
+                machine.succeed(f"dd if=/run/pika-test-byte of={path} conv=notrunc bs=1 count=1 status=none")
+            assert machine.succeed(f"sha256sum {path}") == checksum
+        assert machine.succeed(verify_images) == valid
+        machine.succeed(f"test ! -e {directory}/journal.json")
+
     with subtest("the guest publishes data-only declarations alongside the exact system output"):
         snapshot = "pikanix-declarations.json"
         for system, rev in [(base, "1" * 40), (trial, "2" * 40)]:
@@ -208,7 +238,27 @@
         assert f"Selected entry: {original}" in result, result
         assert read(f"{directory}/previous-{change}") == base
         selected = status(base, base, trial)
+        assert f"Configured boot system: {trial}" in machine.succeed(verify_images)
         assert selected != original
+        # The firmware still reports the original boot. Only change the
+        # configured default to an otherwise valid entry with extra options.
+        entries = "/boot/loader/entries"
+        loader = "/boot/loader/loader.conf"
+        machine.succeed(f"sed '/^options /s/$/ pika-test=changed/' {entries}/{selected} >/run/pika-alternate")
+        digest = machine.succeed("sha256sum /run/pika-alternate").split()[0]
+        assert re.fullmatch(r"[0-9a-f]{64}", digest)
+        alternate = f"nixos-{digest}.conf"
+        assert alternate not in (original, selected)
+        machine.succeed(f"cp {loader} /run/pika-loader && test ! -e {entries}/{alternate} && cp /run/pika-alternate {entries}/{alternate}")
+        try:
+            machine.succeed(f"sed -i 's/^default .*$/default {alternate}/' {loader}")
+            assert status(base, base, trial) == alternate
+            code, changed = machine.execute(verify_images + " 2>&1")
+            assert code == 1 and "Kernel options: different" in changed and "pika-test" not in changed, changed
+            assert f"Selected entry: {original}" in changed and "Kernel image: match" in changed, changed
+        finally:
+            machine.succeed(f"cp /run/pika-loader {loader} && unlink {entries}/{alternate}")
+        assert status(base, base, trial) == selected
         machine.fail("test -f /etc/pikanix-trial")
         machine.fail(run)
         machine.fail(f"{cli} prepare-rollback {change} --action restore")
@@ -249,6 +299,11 @@
         assert "Cause unverified" in related, related
         plain = machine.succeed(as_alice("pikanix plan diff 1 2"))
         assert change_state in plain and "System declarations" not in plain, plain
+        report = machine.succeed(as_alice("pikanix plan report --change 1 --from-store"))
+        assert "Check #1 Baseline   Boot 1   3/3 verified" in report, report
+        assert "Check #2 After reboot   Boot 2   3/3 verified" in report, report
+        assert change_state in report and "Revision: different. Lock digest: match." in report, report
+        assert "pikanix-monitor.service: changed unit, wantedBy" in report, report
         assert machine.succeed(as_alice("sha256sum .local/state/pikanix/tasks.json")) == saved
 
     with subtest("restoring the former profile needs its own approval and a separate boot"):
@@ -269,6 +324,7 @@
         assert "Phase: Succeeded" in machine.succeed(undo)
         machine.fail(undo)
         restored = status(trial, trial, base)
+        assert f"Configured boot system: {base}" in machine.succeed(verify_images)
         assert restored != selected
         machine.reboot()
         ready()
@@ -283,6 +339,23 @@
         assert "Revision: match. Lock digest: match." in restored_source, restored_source
         assert "Running: different" in restored_source, restored_source
         assert machine.succeed(as_alice("pikanix plan diff 1 2 --from-store")) == related
+
+    with subtest("a saved change links the original observations, trial and restoration without live checks"):
+        saved = machine.succeed(as_alice("sha256sum .local/state/pikanix/tasks.json"))
+        plain_report = machine.succeed(as_alice("pikanix plan report --change 1"))
+        assert "Check #3 After reboot   Boot 3   3/3 verified" in plain_report, plain_report
+        assert "Check #2 After reboot   Boot 2   3/3 verified" in plain_report, plain_report
+        assert "Running vs previous: different" in plain_report and "Running vs baseline: match" in plain_report, plain_report
+        assert "pikanix-monitor.service: inactive -> running" in plain_report, plain_report
+        assert "Local declarations" not in plain_report and "application health: unverified" in plain_report, plain_report
+        saved_change = machine.succeed(as_alice("pikanix plan report --change 1 --from-store"))
+        assert saved_change.startswith(plain_report), saved_change
+        original_pair, prior_pair = saved_change.split("Local declarations: check #2 -> check #3")
+        assert "Local declarations: check #1 -> check #3" in original_pair, saved_change
+        assert "Revision: match. Lock digest: match." in original_pair, saved_change
+        assert "Revision: different. Lock digest: match." in prior_pair, saved_change
+        assert "pikanix-monitor.service: changed unit, wantedBy" in prior_pair, saved_change
+        assert machine.succeed(as_alice("sha256sum .local/state/pikanix/tasks.json")) == saved
 
     with subtest("an interrupted loader receipt leaves a durable dispatch and cannot replay"):
         lost = instance(machine.succeed(prepare(8)))

@@ -1,8 +1,10 @@
 //! Strict evidence for an administrator's boot change. The best-effort
 //! generation report remains available on machines outside this subset.
+mod images;
 use super::generations::{efi_string, entry_system, read_boot_file, unique};
 use crate::domain::evidence::{system_output, validate_boot};
 use anyhow::{Context, Result, ensure};
+pub(crate) use images::{Comparison, ImageReport};
 use rustix::{
     fs::{CWD, Dir, Mode, OFlags, ResolveFlags, openat2},
     process::{geteuid, getuid},
@@ -44,23 +46,39 @@ pub(super) fn inspect(install: Option<Install<'_>>) -> Result<BootFiles> {
         getuid().is_root() && geteuid().is_root(),
         "boot inspection requires root"
     );
-    let open = |path: &str| -> Result<File> {
-        let dir = File::from(openat2(
-            CWD,
-            path,
-            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
-            Mode::empty(),
-            ResolveFlags::NO_SYMLINKS,
-        )?);
-        let m = dir.metadata()?;
-        ensure!(
-            m.uid() == 0 && m.mode() & 0o022 == 0,
-            "unsafe boot directory"
-        );
-        Ok(dir)
-    };
-    let boot = open("/boot")?;
-    let vars = open(VARS)?;
+    let boot = open_directory("/boot")?;
+    let vars = open_directory(VARS)?;
+    inspect_mounts(boot, vars, install)
+}
+
+fn open_directory(path: &str) -> Result<File> {
+    let dir = File::from(openat2(
+        CWD,
+        path,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+        ResolveFlags::NO_SYMLINKS,
+    )?);
+    let m = dir.metadata()?;
+    ensure!(
+        m.uid() == 0 && m.mode() & 0o022 == 0,
+        "unsafe boot directory"
+    );
+    Ok(dir)
+}
+
+pub(crate) fn verify_images(
+    reading: &crate::domain::activation::BootReading,
+) -> Result<ImageReport> {
+    ensure!(
+        getuid().is_root() && geteuid().is_root(),
+        "boot inspection requires root"
+    );
+    let boot = open_directory("/boot")?;
+    images::compare(Path::new("/"), &boot, &reading.plan.entry, &reading.system)
+}
+
+fn inspect_mounts(boot: File, vars: File, install: Option<Install<'_>>) -> Result<BootFiles> {
     let mut table = String::new();
     File::open("/proc/self/mountinfo")?
         .take(1048577)
@@ -262,6 +280,39 @@ fn settings<'a>(bytes: &'a [u8], allowed: &[&str]) -> Result<&'a str> {
     Ok(text)
 }
 
+fn entry_text<'a>(name: &str, bytes: &'a [u8]) -> Result<&'a str> {
+    ensure!(
+        name == format!("nixos-{:x}.conf", Sha256::digest(bytes)),
+        "boot entry hash mismatch"
+    );
+    settings(
+        bytes,
+        &[
+            "title",
+            "version",
+            "linux",
+            "initrd",
+            "options",
+            "machine-id",
+            "sort-key",
+        ],
+    )
+}
+
+fn image_name<'a>(text: &'a str, field: &'a str) -> Result<&'a str> {
+    let file = unique(text, field)
+        .and_then(|s| s.strip_prefix("/EFI/nixos/"))
+        .context("unsupported boot image path")?;
+    ensure!(
+        file.ends_with(".efi")
+            && file
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._+-".contains(&b)),
+        "unsafe boot image path"
+    );
+    Ok(file)
+}
+
 fn inspect_files(
     root: &Path,
     boot: &File,
@@ -304,33 +355,9 @@ fn inspect_files(
     include(&loader);
     for name in names {
         let bytes = read_boot_file(dir.fd()?, Path::new(&name), 16384)?;
-        ensure!(
-            name == format!("nixos-{:x}.conf", Sha256::digest(&bytes)),
-            "boot entry hash mismatch"
-        );
-        let text = settings(
-            &bytes,
-            &[
-                "title",
-                "version",
-                "linux",
-                "initrd",
-                "options",
-                "machine-id",
-                "sort-key",
-            ],
-        )?;
+        let text = entry_text(&name, &bytes)?;
         for field in ["linux", "initrd"] {
-            let file = unique(text, field)
-                .and_then(|s| s.strip_prefix("/EFI/nixos/"))
-                .context("unsupported boot image path")?;
-            ensure!(
-                file.ends_with(".efi")
-                    && file
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b"._+-".contains(&b)),
-                "unsafe boot image path"
-            );
+            let file = image_name(text, field)?;
             // Check presence only. The fingerprint describes loader choices,
             // not the authenticity or contents of the kernel and initrd.
             let image = File::from(openat2(
@@ -371,11 +398,12 @@ mod tests {
         time::SystemTime,
     };
 
-    const SYSTEM: &str = "/nix/store/0123456789abcdfghijklmnpqrsvwxyz-nixos-system-machine";
+    pub(super) const SYSTEM: &str =
+        "/nix/store/0123456789abcdfghijklmnpqrsvwxyz-nixos-system-machine";
     const UUID: &str = "12345678-1234-1234-1234-123456789abc";
     const MOUNTS: &str = "11 1 8:1 / /boot rw,nosuid - vfat /dev/vda1 rw\n12 2 0:7 / /sys/firmware/efi/efivars rw - efivarfs efivarfs rw\n";
 
-    fn fixture(run: impl FnOnce(&Path)) {
+    pub(super) fn fixture(run: impl FnOnce(&Path)) {
         let id = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
             .unwrap()
@@ -408,6 +436,122 @@ mod tests {
 
     fn scan(root: &Path) -> Result<BootFiles> {
         inspect_files(root, &File::open(root)?, UUID, None)
+    }
+
+    pub(super) fn image_spec(root: &Path, change: impl FnOnce(&mut serde_json::Value)) {
+        let mut spec = serde_json::json!({
+            "org.nixos.bootspec.v1": {
+                "toplevel": SYSTEM, "init": format!("{SYSTEM}/init"),
+                "kernel": format!("{SYSTEM}/bzImage"),
+                "initrd": format!("{SYSTEM}/initrd"),
+                "kernelParams": ["secret=private"]
+            }
+        });
+        change(&mut spec);
+        let dir = root.join(&SYSTEM[1..]);
+        for file in ["initrd", "bzImage", "boot.json"] {
+            let path = dir.join(file);
+            let bytes = if file == "boot.json" {
+                serde_json::to_vec(&spec).unwrap()
+            } else {
+                b"fixture".to_vec()
+            };
+            fs::write(&path, bytes).unwrap();
+            fs::set_permissions(path, fs::Permissions::from_mode(0o444)).unwrap();
+        }
+    }
+
+    #[test]
+    fn image_comparison_keeps_independent_mismatches_and_does_not_disclose_options() {
+        use super::images::{Comparison, compare};
+        fixture(|root| {
+            let name = entry(root, "");
+            let esp = File::open(root).unwrap();
+            let inspect = |name: &str| compare(root, &esp, name, SYSTEM).unwrap();
+            image_spec(root, |_| {});
+            assert!(inspect(&name).matches());
+            let extra = entry(root, " quiet");
+            let report = inspect(&extra);
+            assert_eq!(report.options, Comparison::Different);
+            assert!(!format!("{report:?}").contains("private"));
+            let kernel = root.join("EFI/nixos/kernel.efi");
+            fs::write(&kernel, b"fixTure").unwrap();
+            let report = inspect(&name);
+            assert!(!report.matches());
+            assert_eq!(report.kernel, Comparison::Different);
+            assert_eq!(report.initrd, Comparison::Match);
+            fs::write(root.join("EFI/nixos/initrd.efi"), b"fixture-extra").unwrap();
+            assert_eq!(inspect(&name).initrd, Comparison::Different);
+            fs::remove_file(&kernel).unwrap();
+            symlink(root.join(&SYSTEM[1..]).join("bzImage"), &kernel).unwrap();
+            assert_eq!(inspect(&name).kernel, Comparison::Unknown);
+            fs::write(
+                root.join("loader/entries").join(&name),
+                "not the reviewed entry",
+            )
+            .unwrap();
+            assert!(compare(root, &esp, &name, SYSTEM).is_err());
+        });
+    }
+
+    #[test]
+    fn image_comparison_checks_the_final_partial_block_and_rejects_unbounded_files() {
+        use super::images::{Comparison, compare};
+        fixture(|root| {
+            let name = entry(root, "");
+            let esp = File::open(root).unwrap();
+            image_spec(root, |_| {});
+            let source = root.join(&SYSTEM[1..]).join("bzImage");
+            let kernel = root.join("EFI/nixos/kernel.efi");
+            let mut data = vec![42; 65537];
+            fs::set_permissions(&source, fs::Permissions::from_mode(0o644)).unwrap();
+            fs::write(&source, &data).unwrap();
+            fs::write(&kernel, &data).unwrap();
+            let inspect = || compare(root, &esp, &name, SYSTEM).unwrap();
+            assert_eq!(inspect().kernel, Comparison::Unknown);
+            fs::set_permissions(&source, fs::Permissions::from_mode(0o444)).unwrap();
+            assert!(inspect().matches());
+            data[65536] = 43;
+            fs::write(&kernel, &data).unwrap();
+            assert_eq!(inspect().kernel, Comparison::Different);
+            File::create(&kernel)
+                .unwrap()
+                .set_len(512 * 1024 * 1024 + 1)
+                .unwrap();
+            assert_eq!(inspect().kernel, Comparison::Unknown);
+        });
+    }
+
+    #[test]
+    fn image_comparison_rejects_untrusted_sources_and_skips_personalised_initrds() {
+        use super::images::{Comparison, compare};
+        for path in [
+            "/dev/zero",
+            "/nix/store/../../file",
+            &format!("{SYSTEM}/../bad"),
+            &format!("{SYSTEM}/alias"),
+        ] {
+            fixture(|root| {
+                let name = entry(root, "");
+                image_spec(root, |spec| {
+                    let main = &mut spec["org.nixos.bootspec.v1"];
+                    main["kernel"] = path.into();
+                    main["initrdSecrets"] = "/do-not-run".into();
+                });
+                symlink("bzImage", root.join(&SYSTEM[1..]).join("alias")).unwrap();
+                let report = compare(root, &File::open(root).unwrap(), &name, SYSTEM).unwrap();
+                assert_eq!(report.kernel, Comparison::Unknown, "{path}");
+                assert_eq!(report.initrd, Comparison::Personalized);
+                assert!(!report.matches());
+            })
+        }
+        fixture(|root| {
+            let name = entry(root, "");
+            image_spec(root, |spec| {
+                spec["org.nixos.bootspec.v1"]["toplevel"] = "/other".into()
+            });
+            assert!(compare(root, &File::open(root).unwrap(), &name, SYSTEM).is_err());
+        });
     }
 
     #[test]

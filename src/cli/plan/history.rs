@@ -140,7 +140,11 @@ pub(in crate::cli) fn overview(
             };
             writeln!(
                 out,
-                "  Review tracked change with pikanix plan verify {baseline}"
+                "  Saved change: pikanix plan report --change {baseline}"
+            )?;
+            writeln!(
+                out,
+                "  Review verification on this boot with pikanix plan verify {baseline}"
             )?;
         } else if !saved.pending.is_empty() {
             writeln!(

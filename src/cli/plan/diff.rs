@@ -63,20 +63,7 @@ pub(super) fn run(
             )?)
         }
         Some(Declarations::Store) => {
-            let path = |group: &CheckGroup| {
-                group
-                    .observed(&snapshot.tasks, Capability::Generations)
-                    .map(|(system, _)| Path::new(system))
-                    .context("need verified system generations from both checks")
-            };
-            let paths = [path(first)?, path(second)?];
-            let pair = [Installed::read(paths[0])?, Installed::read(paths[1])?];
-            let related = related_services(
-                &snapshot.tasks,
-                groups,
-                pair.each_ref().map(|s| &s.config),
-                false,
-            )?;
+            let (pair, related) = store_declarations(&snapshot.tasks, groups)?;
             installed = Some(pair);
             Some(related)
         }
@@ -143,40 +130,76 @@ pub(super) fn run(
         }
     }
     if let Some(related) = related {
-        let label = if installed.is_some() {
-            "System declarations"
-        } else {
-            "Unverified declarations"
-        };
-        writeln!(out, "\n{label} for newly failed services")?;
-        if let Some(changes) = related.failed {
-            if changes.is_empty() {
-                writeln!(out, "  No newly failed services to compare.")?;
-            }
-            for change in changes {
-                writeln!(out, "  {change}")?;
-            }
-        } else {
-            writeln!(out, "  Unknown (need two complete failed service lists).")?;
+        show_related(out, related, installed.as_ref())?;
+    }
+    Ok(())
+}
+
+fn store_declarations(
+    tasks: &[Task],
+    groups: [&CheckGroup; 2],
+) -> Result<([Installed; 2], RelatedServices)> {
+    let [first, second] = groups;
+    let path = |group: &CheckGroup| {
+        group
+            .observed(tasks, Capability::Generations)
+            .map(|(system, _)| Path::new(system))
+            .context("need verified system generations from both checks")
+    };
+    let paths = [path(first)?, path(second)?];
+    let pair = [Installed::read(paths[0])?, Installed::read(paths[1])?];
+    let related = related_services(tasks, groups, pair.each_ref().map(|s| &s.config), false)?;
+    Ok((pair, related))
+}
+
+pub(super) fn compare_store(
+    out: &mut impl Write,
+    tasks: &[Task],
+    groups: [&CheckGroup; 2],
+) -> Result<()> {
+    let (pair, related) = store_declarations(tasks, groups)?;
+    preview::sources(out, &pair)?;
+    show_related(out, related, Some(&pair))
+}
+
+fn show_related(
+    out: &mut impl Write,
+    related: RelatedServices,
+    installed: Option<&[Installed; 2]>,
+) -> Result<()> {
+    let label = if installed.is_some() {
+        "System declarations"
+    } else {
+        "Unverified declarations"
+    };
+    writeln!(out, "\n{label} for newly failed services")?;
+    if let Some(changes) = related.failed {
+        if changes.is_empty() {
+            writeln!(out, "  No newly failed services to compare.")?;
         }
-        if !related.critical.is_empty() {
-            writeln!(out, "{label} for changed critical services")?;
-            for change in related.critical {
-                writeln!(out, "  {change}")?;
-            }
+        for change in changes {
+            writeln!(out, "  {change}")?;
         }
-        if let Some([a, b]) = installed {
-            writeln!(
-                out,
-                "Cause unverified. Inspect the full changes with pikanix plan preview --from-store '{}' '{}' --all",
-                a.config.system, b.config.system
-            )?;
-        } else {
-            writeln!(
-                out,
-                "Cause unverified. Inspect the full changes with pikanix plan preview --config BEFORE.json AFTER.json --all"
-            )?;
+    } else {
+        writeln!(out, "  Unknown (need two complete failed service lists).")?;
+    }
+    if !related.critical.is_empty() {
+        writeln!(out, "{label} for changed critical services")?;
+        for change in related.critical {
+            writeln!(out, "  {change}")?;
         }
+    }
+    if let Some([a, b]) = installed {
+        writeln!(
+            out,
+            "Cause unverified. Inspect the full changes with pikanix plan preview --from-store '{}' '{}' --all",
+            a.config.system, b.config.system
+        )?;
+    } else {
+        writeln!(
+            out,
+            "Cause unverified. Inspect the full changes with pikanix plan preview --config BEFORE.json AFTER.json --all"
+        )?;
     }
     Ok(())
 }
@@ -318,12 +341,7 @@ pub(super) fn verification(
     }
     writeln!(out, "Service changes since baseline #{before}")?;
     compare_services(out, tasks, first, second)?;
-    if let Some(previous) = snapshot
-        .checks
-        .iter()
-        .rev()
-        .find(|g| g.id < after && g.tracking.as_ref().is_some_and(|t| t.phase.follows(before)))
-    {
+    if let Some(previous) = previous(snapshot, before, after) {
         writeln!(out, "Service changes since check #{}", previous.id)?;
         compare_services(out, tasks, previous, second)?;
         writeln!(
@@ -337,6 +355,18 @@ pub(super) fn verification(
         "Baseline comparison: pikanix plan diff {before} {after}"
     )?;
     Ok(())
+}
+
+pub(super) fn previous(
+    snapshot: &PlanningSnapshot,
+    before: u64,
+    after: u64,
+) -> Option<&CheckGroup> {
+    snapshot
+        .checks
+        .iter()
+        .rev()
+        .find(|g| g.id < after && g.tracking.as_ref().is_some_and(|t| t.phase.follows(before)))
 }
 
 fn compare_services(
@@ -415,7 +445,7 @@ fn compare_check(
     Ok(())
 }
 
-fn path_match(expected: Option<&str>, observed: Option<&str>) -> &'static str {
+pub(super) fn path_match(expected: Option<&str>, observed: Option<&str>) -> &'static str {
     match (expected, observed) {
         (Some(x), Some(y)) if system_path(x).is_ok() && system_path(y).is_ok() => {
             if x == y {
@@ -435,33 +465,45 @@ fn compare_candidate(
     root: &str,
 ) -> Result<()> {
     write!(out, "Check #{after} against candidate: ")?;
-    let Some((
-        baseline,
-        Some(Facts::Generations {
-            booted,
-            profile,
-            candidate,
-            ..
-        }),
-    )) = task.and_then(|t| observation(t, Capability::Generations))
-    else {
+    let Some(paths) = candidate_paths(task, root) else {
         return Ok(writeln!(out, "Unknown (need verified system generations)")?);
     };
     writeln!(out, "saved paths only")?;
-    for (label, path) in [
-        ("Booted", booted.as_deref()),
-        ("Running", Some(baseline)),
-        ("System profile", profile.as_deref()),
-        ("Boot entry", candidate.as_ref().map(|(_, p)| p.as_str())),
-    ] {
-        let result = path_match(Some(root), path);
+    for (label, result) in ["Booted", "Running", "System profile", "Boot entry"]
+        .into_iter()
+        .zip(paths)
+    {
         writeln!(out, "  {label}: {result}")?;
     }
     writeln!(out, "  Next boot: unknown")?;
     Ok(())
 }
 
-fn mixed_systems(group: &CheckGroup, tasks: &[Task], cap: Capability) -> bool {
+pub(super) fn candidate_paths(task: Option<&Task>, root: &str) -> Option<[&'static str; 4]> {
+    let (
+        running,
+        Some(Facts::Generations {
+            booted,
+            profile,
+            candidate,
+            ..
+        }),
+    ) = observation(task?, Capability::Generations)?
+    else {
+        return None;
+    };
+    Some(
+        [
+            booted.as_deref(),
+            Some(running),
+            profile.as_deref(),
+            candidate.as_ref().map(|(_, path)| path.as_str()),
+        ]
+        .map(|path| path_match(Some(root), path)),
+    )
+}
+
+pub(super) fn mixed_systems(group: &CheckGroup, tasks: &[Task], cap: Capability) -> bool {
     let running = |cap| {
         let (path, _) = observation(group.task(tasks, cap)?, cap)?;
         Some(path)

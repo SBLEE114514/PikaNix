@@ -61,7 +61,9 @@ pub(super) fn command() -> Command {
         .subcommand(approve("rollback", "Approve a separately prepared runtime rollback. Does not restore application data"))
         .subcommand(approve("boot", "Approve ONCE and change the system profile and boot default. No reboot"))
         .subcommand(approve("boot-rollback", "Approve restoring the previous profile and boot default. No reboot"))
-        .subcommand(Command::new("boot-status").about("Read the booted system, running system, profile, selected entry and configured default"))
+        .subcommand(Command::new("boot-status").about("Read the booted system, running system, profile, selected entry and configured default")
+            .arg(Arg::new("verify-images").long("verify-images").action(ArgAction::SetTrue)
+                .help("Compare the configured default kernel, initrd and options with the declared local Store files")))
         .subcommand(Command::new("acknowledge")
             .about("Release a previously inspected unresolved change. Missing exits require a different boot")
             .arg(instance()).arg(field("running"))
@@ -254,9 +256,34 @@ pub(super) fn run(args: &ArgMatches) -> Result<()> {
     };
     match op {
         "boot-status" => {
-            let (running, observed) = activation::boot_status()?;
-            writeln!(out, "Running system: {running}")?;
-            reading(&mut out, &observed)?;
+            let status = activation::boot_status(m.get_flag("verify-images"))?;
+            writeln!(out, "Running system: {}", status.running)?;
+            reading(&mut out, &status.reading)?;
+            if let Some(report) = status.images {
+                use crate::nixos::boot::Comparison;
+                writeln!(
+                    out,
+                    "Configured default vs local Store now. Signatures and actual loaded bytes unverified."
+                )?;
+                let report = report.context("boot image comparison unavailable")?;
+                for (label, check) in [
+                    ("Kernel image", report.kernel),
+                    ("Initrd image", report.initrd),
+                    ("Kernel options", report.options),
+                ] {
+                    let result = match check {
+                        Comparison::Match => "match",
+                        Comparison::Different => "different",
+                        Comparison::Unknown => "unknown (unsupported, changed or unreadable file)",
+                        Comparison::Personalized => "unknown (initrd uses a local secret appender)",
+                    };
+                    writeln!(out, "{label}: {result}")?;
+                }
+                ensure!(
+                    report.matches(),
+                    "configured boot images and options not fully verified, inspect before reboot"
+                );
+            }
         }
         "build" => {
             let path = activation::build(owner())?;

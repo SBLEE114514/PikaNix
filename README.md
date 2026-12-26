@@ -123,6 +123,8 @@ To resume after a reboot, save a baseline with `pikanix plan track candidate.jso
 A service can stop without appearing on the failed list. With [critical services configured](./docs/diagnostics.md#检查指定的关键服务), use `pikanix plan track --critical candidate.json` to include them in every verification. `running -> inactive` describes what systemd observed. Application health still needs a separate check.
 
 > [!WARNING]
+To review one change across runtime tests, reboots and recovery checks, run `pikanix plan report --change 1`. Replace `1` with the baseline check number. Add `--from-store` to relate the recorded observations to declarations still available locally. This runs no new checks.
+
 > Administrator actions default to off. Add `--preview` to any `activation prepare` or rollback preparation command to see the impact before saving a request. [Runtime activation](./docs/activation.md) changes the running system immediately. [Changing the boot default](./docs/boot.md) writes the system profile and EFI partition on supported systemd-boot machines. It never requests a reboot. Both can run privileged scripts. Each change and rollback requires separate approval.
 
 ### Try a tool
