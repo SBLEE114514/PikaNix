@@ -118,6 +118,97 @@ fn verified_groups(s: &State) -> Value {
 }
 
 #[test]
+fn group_findings_show_typed_observations_before_details_without_live_queries() {
+    let s = State::new();
+    let mut data = verified_groups(&s);
+    let failed = &mut data["tasks"][3]["progress"]["actions"][0];
+    failed["execution"]["facts"]["v1"]["failed-services"]["total"] = 3.into();
+    let bytes = save(&s, &data);
+    let report = s.ok(&["plan", "report", "--last"]);
+    let status = s.ok(&["status"]);
+    let (top, details) = report.split_once("Saved system checks").unwrap();
+    for part in [
+        "Saved findings for check #2",
+        "Failed system services: 3 at first observation (2 unlisted)",
+        "Booted matches running, profile matches running, candidate unknown",
+        "Next boot unverified",
+    ] {
+        assert!(
+            top.contains(part) && status.contains(part),
+            "{report}\n{status}"
+        );
+    }
+    for private in [
+        "bravo.service",
+        "/nix/store/",
+        "untrusted wording",
+        "Space available",
+    ] {
+        assert!(
+            !top.contains(private) && !status.contains(private),
+            "{report}\n{status}"
+        );
+    }
+    assert!(details.contains("bravo.service") && details.contains("action show 4 inspect"));
+    assert_eq!(bytes, fs::read(s.file()).unwrap());
+}
+
+#[test]
+fn group_findings_do_not_round_up_low_capacity_or_claim_cleanup_savings() {
+    let s = State::new();
+    let mut data = verified_groups(&s);
+    let space = &mut data["tasks"][4];
+    space["scope"] = "nix:store-space".into();
+    let action = &mut space["progress"]["actions"][0];
+    action["capability"] = "nix.store-space".into();
+    action["execution"]["resource"] = "nix:store-space".into();
+    let facts = json!({"space":{
+        "root":{"total":"101","available":"10"},
+        "store":{"total":"100","available":"10"},
+        "allocated":"500"
+    }});
+    action["execution"]["facts"]["v1"] = facts;
+    data["checks"][1]["steps"][1]["capability"] = "nix.store-space".into();
+    let bytes = save(&s, &data);
+    let text = s.ok(&["status"]);
+    assert!(
+        text.contains("Space available: / below 10%, /nix/store at least 10%"),
+        "{text}"
+    );
+    assert!(
+        !text.contains("500") && !text.contains("Booted ") && !text.contains("reclaim"),
+        "{text}"
+    );
+    assert_eq!(bytes, fs::read(s.file()).unwrap());
+}
+
+#[test]
+fn saved_findings_distinguish_mixed_systems_and_incomplete_targets() {
+    let s = State::new();
+    let mut data = verified_groups(&s);
+    let later = "/nix/store/0123456789abcdfghijklmnpqrsvwxyz-nixos-system-later";
+    let progress = &mut data["tasks"][4]["progress"];
+    let action = &mut progress["actions"][0];
+    action["baseline"] = later.into();
+    let generation = &mut action["execution"]["facts"]["v1"]["generations"];
+    generation["profile"] = Value::Null;
+    generation["generation"] = Value::Null;
+    let reference = format!("pikanix:report:v1:5/inspect | {later}");
+    action["attempts"][0]["verification"]["evidence"] = reference.clone().into();
+    progress["artifacts"][0]["reference"] = reference.into();
+    let bytes = save(&s, &data);
+    let status = s.ok(&["status"]);
+    for part in [
+        "Different running systems across observations",
+        "Booted differs from running, profile unknown, candidate unknown",
+        "Failed system services: 1",
+    ] {
+        assert!(status.contains(part), "{status}");
+    }
+    assert_eq!(bytes, fs::read(s.file()).unwrap());
+}
+
+#[test]
 fn last_pair_uses_creation_order_even_when_the_latest_check_is_incomplete() {
     let s = State::new();
     s.fails(&["plan", "diff", "--last"]);

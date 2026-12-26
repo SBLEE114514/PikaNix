@@ -1,8 +1,91 @@
 //! Human-readable views of validated observations. The summary and the full
 //! report both use the original fields, including unavailable observations.
+use crate::domain::capability::Capability;
 use crate::domain::evidence::{
     BootSource, Capacity, CriticalState, Facts, ServiceResult, ServiceState, Snapshot,
 };
+
+// Compact, local view of a single selected check. Keep unit names, paths
+// and free text in the expanded report. Never infer a result from a caption.
+pub(super) fn finding(cap: Capability, observed: Option<(&str, Option<&Facts>)>) -> String {
+    let Some((running, Some(facts))) = observed else {
+        let label = match cap {
+            Capability::Generations => "Boot targets",
+            Capability::FailedServices => "Failed system services",
+            Capability::Space => "Space available",
+            Capability::CriticalServices => "Critical system services",
+            Capability::CurrentSystem if observed.is_some() => {
+                return "Running system path verified.".into();
+            }
+            Capability::CurrentSystem => "Running system path",
+            _ => cap.name(),
+        };
+        let why = if observed.is_some() {
+            " (legacy text only)"
+        } else {
+            ""
+        };
+        return format!("{label}: unknown{why}");
+    };
+    match facts {
+        Facts::Generations {
+            booted,
+            profile,
+            candidate,
+            ..
+        } => {
+            let relation =
+                |path: Option<&String>| path.map_or("unknown", |p| relative_to(running, p));
+            let target = candidate.as_ref().map_or_else(
+                || "candidate unknown".into(),
+                |(source, path)| {
+                    format!("{} candidate {}", source_name(source), relation(Some(path)))
+                },
+            );
+            format!(
+                "Booted {}, profile {}, {target}. Next boot unverified.",
+                relation(booted.as_ref()),
+                relation(profile.as_ref())
+            )
+        }
+        Facts::FailedServices { total, units } => {
+            let mut summary = format!("Failed system services: {total} at first observation");
+            if *total > units.len() {
+                summary.push_str(&format!(" ({} unlisted)", total - units.len()));
+            }
+            summary
+        }
+        Facts::CriticalServices { units } => {
+            let mut counts = std::collections::BTreeMap::new();
+            for (_, state) in units {
+                *counts.entry(state_name(*state)).or_insert(0) += 1;
+            }
+            let states = counts
+                .into_iter()
+                .map(|(s, n)| format!("{n} {s}"))
+                .collect::<Vec<_>>();
+            format!(
+                "Critical system services: {}. Application health unverified.",
+                states.join(", ")
+            )
+        }
+        Facts::Space { root, store, .. } => {
+            let available = |value: &Option<Capacity>| match value {
+                Some(c) if c.low() => "below 10%",
+                Some(_) => "at least 10%",
+                None => "unknown",
+            };
+            format!(
+                "Space available: / {}, /nix/store {}",
+                available(root),
+                available(store)
+            )
+        }
+        Facts::Observed { .. } | Facts::Restart { .. } | Facts::Trial { .. } => {
+            format!("{}: unknown", cap.name())
+        }
+    }
+}
 
 pub(super) fn detail(baseline: &str, facts: &Facts) -> String {
     format!("running={baseline} | {}", body(baseline, facts))
@@ -155,13 +238,16 @@ fn body(baseline: &str, facts: &Facts) -> String {
     }
 }
 
-fn comparison(baseline: &str, path: &str) -> String {
-    let relation = if path == baseline {
+fn relative_to(baseline: &str, path: &str) -> &'static str {
+    if path == baseline {
         "matches running"
     } else {
         "differs from running"
-    };
-    format!("{path} ({relation})")
+    }
+}
+
+fn comparison(baseline: &str, path: &str) -> String {
+    format!("{path} ({})", relative_to(baseline, path))
 }
 
 pub(super) fn source_name(source: &BootSource) -> &'static str {

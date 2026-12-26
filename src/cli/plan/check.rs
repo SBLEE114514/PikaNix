@@ -65,7 +65,10 @@ pub(super) fn run(out: &mut impl Write, args: &ArgMatches) -> Result<()> {
         out,
         "Check #{id} saved. View: pikanix plan report --check {id}   Continue: pikanix plan resume {id}"
     )?;
-    execute(out, &store, identity, tasks.iter().zip(caps))
+    let rows: Vec<_> = tasks.iter().zip(caps).collect();
+    let result = execute(out, &store, identity, rows.iter().copied());
+    super::history::show_result(out, &store, identity, id, &rows)?;
+    result
 }
 
 pub(super) fn require_terminal() -> Result<()> {

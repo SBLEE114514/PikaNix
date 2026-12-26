@@ -102,8 +102,63 @@ impl<'a> Check<'a> {
 
     fn report(&self, out: &mut impl Write) -> Result<()> {
         self.summary(out)?;
+        self.findings(out)?;
         check::show_saved(out, &self.rows)
     }
+
+    fn findings(&self, out: &mut impl Write) -> Result<()> {
+        writeln!(
+            out,
+            "Saved findings for check #{} (observations may be from different times)",
+            self.id
+        )?;
+        let mut running = None;
+        let mut mixed = false;
+        for &(task, cap) in &self.rows {
+            let observed = plan::tracking::observation(task, cap);
+            if let Some((system, _)) = observed {
+                mixed |= running
+                    .replace(system)
+                    .is_some_and(|previous| previous != system);
+            }
+            writeln!(out, "  {}", crate::cli::report::finding(cap, observed))?;
+        }
+        if mixed {
+            writeln!(
+                out,
+                "  Different running systems across observations. Inspect individual baselines."
+            )?;
+        }
+        Ok(())
+    }
+}
+
+// On interruption a reply can be missing even though a receipt is saved.
+// Read the exact ordinary group again, including steps from earlier runs.
+pub(super) fn show_result(
+    out: &mut impl Write,
+    store: &Store,
+    identity: (u64, u64),
+    id: u64,
+    rows: &[(&Task, Capability)],
+) -> Result<()> {
+    let snapshot = store
+        .existing_snapshot()?
+        .context("saved check unavailable")?;
+    let check = select(&snapshot, Some(id), false)?;
+    ensure!(
+        snapshot.identity == identity
+            && check.tracking.is_none()
+            && check
+                .rows
+                .iter()
+                .map(|(t, c)| (t.id, c))
+                .eq(rows.iter().map(|(t, c)| (t.id, c))),
+        "check history changed; inspect pikanix plan history"
+    );
+    check.findings(out)?;
+    writeln!(out, "Details: pikanix plan report --check {id}")?;
+    Ok(())
 }
 
 // Report at most the latest check and one older interruption. The hint
@@ -129,6 +184,9 @@ pub(in crate::cli) fn overview(
             continue;
         }
         saved.progress(out)?;
+        if index == 0 {
+            saved.findings(out)?;
+        }
         writeln!(out, "  View with pikanix plan report --check {}", saved.id)?;
         if let Some(t) = saved.tracking {
             if older && saved.unfinished() {
@@ -301,7 +359,11 @@ fn resume_saved(
         return Ok(());
     }
     writeln!(out, "Resuming check #{}", saved.id)?;
-    check::execute(out, store, snapshot.identity, saved.pending.into_iter())?;
+    let result = check::execute(out, store, snapshot.identity, saved.pending.into_iter());
+    if saved.tracking.is_none() {
+        show_result(out, store, snapshot.identity, saved.id, &saved.rows)?;
+    }
+    result?;
     ensure!(
         saved.blocked == 0,
         "some checks remain blocked; inspect pikanix plan history"

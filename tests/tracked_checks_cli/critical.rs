@@ -125,6 +125,15 @@ fn a_service_can_stop_without_appearing_in_either_failed_list() {
         json!([["api.service", "inactive"], ["new.service", "missing"]]),
     );
     let bytes = save(&s, &data);
+    let status = s.ok(&["status"]);
+    for part in [
+        "Failed system services: 0",
+        "Critical system services: 1 inactive, 1 missing",
+        "Application health unverified",
+    ] {
+        assert!(status.contains(part), "{status}");
+    }
+    assert!(!status.contains("api.service") && !status.contains("new.service"));
     let result = terminal(&s, &["plan", "verify", "1"], "");
     assert!(
         result.contains("No failed services in either list."),

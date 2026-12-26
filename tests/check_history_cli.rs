@@ -264,6 +264,30 @@ fn resume_requires_explicit_terminal_confirmation_and_keeps_the_original_tasks()
 }
 
 #[test]
+fn check_and_status_keep_skipped_steps_visible_without_diagnosing_other_resources() {
+    let s = State::new();
+    let _socket = local_socket(&s);
+    let transcript = terminal(&s, &["plan", "check", "nix.store-space@1"], "");
+    let bytes = fs::read(s.file()).unwrap();
+    for text in [
+        transcript,
+        s.ok(&["status"]),
+        s.ok(&["plan", "report", "--last"]),
+    ] {
+        assert!(
+            text.contains("Saved findings for check #1")
+                && text.contains("Space available: unknown"),
+            "{text}"
+        );
+        assert!(
+            !text.contains("Failed system services:") && !text.contains("Booted "),
+            "{text}"
+        );
+    }
+    assert_eq!(bytes, fs::read(s.file()).unwrap());
+}
+
+#[test]
 fn verified_evidence_is_reused_when_resuming_a_partially_finished_check() {
     let s = State::new();
     let _socket = local_socket(&s);
@@ -300,5 +324,16 @@ fn verified_evidence_is_reused_when_resuming_a_partially_finished_check() {
         work.contains("Task 2") && !work.contains("Task 1"),
         "{work}"
     );
+    for text in [work, &s.ok(&["status"])] {
+        assert!(
+            text.contains("Boot targets: unknown (legacy text only)")
+                && text.contains("Space available: unknown"),
+            "{text}"
+        );
+        assert!(
+            !text.contains("generation 42") && !text.contains("differs from running"),
+            "{text}"
+        );
+    }
     assert_eq!(bytes, fs::read(s.file()).unwrap());
 }

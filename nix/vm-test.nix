@@ -432,6 +432,8 @@
         try:
             partial = check_health("yes no", incomplete=True)
             assert "approval skipped" in partial and "pikanix-broken.service: exit-code" in partial, partial
+            assert "Saved findings for check #1" in partial and "Boot targets: unknown" in partial, partial
+            assert "Failed system services: 1 at first observation" in partial, partial
             assert "1/2 verified   1 pending" in alice("plan history")
             (first,) = re.findall(r"action show (\d+) services", partial)
             original = alice(f"action show {first} services")
@@ -443,9 +445,12 @@
         resumed = check_health("yes yes", reuse=True)
         pending = resumed.split("Resuming check #1", 1)[1]
         assert pending.count("Result: ") == 1 and "nixos.system-generations@1" in pending, resumed
+        for view in (pending, alice("status")):
+            assert "Failed system services: 1 at first observation" in view and "Next boot unverified" in view, view
         assert alice(f"action show {first} services") == original
         assert "2/2 verified" in alice("plan history")
         fresh = check_health("yes yes")
+        assert "Failed system services: 0 at first observation" in fresh, fresh
         (second,) = re.findall(r"action show (\d+) services", fresh)
         assert second != first
 

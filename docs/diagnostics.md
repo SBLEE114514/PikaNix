@@ -6,6 +6,23 @@
 
 尚未启用执行器时，可以用 `pikanix capability list` 查看能力，或用 `pikanix capability show nix.store-space` 核对效果。自然语言建议需要用户显式选择[本地推理后端](./local-plans.md)，关闭推理时直接选择能力。
 
+### 怎样读检查结果
+
+普通检查和接续结束时，`Saved findings` 汇总同组已保存的结果。也可以用 `pikanix status` 回看最近一组，或运行 `pikanix plan report --check GROUP` 展开指定组的每项结果和证据。下面是一组示例。
+
+```text
+Saved findings for check #1 (observations may be from different times)
+  Booted matches running, profile differs from running, candidate unknown. Next boot unverified.
+  Failed system services: 3 at first observation (2 unlisted)
+  Space available: / below 10%, /nix/store at least 10%
+```
+
+- 这次启动的系统与查询时的运行系统相同，系统配置档不同。启动候选未知，不能据此确定下次启动结果。
+- 初次查询发现 3 个失败的系统服务，只有 1 个保存了名称。展开报告可核对当时取得的详情。服务可能已改变状态。
+- 根文件系统可用空间不足 10%。阈值按每个文件系统单独判断，不能把两个容量相加，也不能据此推断能回收多少。
+
+只汇总所选范围。关键服务按 systemd 状态计数，应用健康需要单独证据。缺失的查询或只有旧文字的诊断会标为未知，旧记录仍能展开。组内结果可能来自不同时间，若已核验的运行路径不同会单独提醒。接续后仍保留先前核验的结果。需要刷新时重新运行 `pikanix plan check`。
+
 ### 先看能做什么
 
 运行 `pikanix status` 回看最近一组检查，找出尚未完成的任务，并核对执行器套接字。首次查看不会创建状态目录。已有记录会按正常规则校验，遇到损坏、缺失且留有备份或目录繁忙时停止。历史进度只说明当时记录了什么。上一次启动漏掉的观测无法补采，跨重启时用原基线组号 `pikanix plan verify GROUP` 进行新的核验。

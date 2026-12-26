@@ -106,6 +106,8 @@ pikanix plan check
 
 The CLI checks **system generations**, **failed system services** and **disk space** in order. When prompted, type `yes` to approve one task or press Enter to skip it. A standing rule may already allow a check. Skipped or blocked checks show `Unknown` and the other checks continue. For disk space alone, run `pikanix plan check nix.store-space@1`.
 
+Read **Saved findings** for the selected checks. The lines compare boot targets with the running system, count failed services and flag filesystems with less than 10% available. A verified check can still report a problem. `pikanix status` shows the latest saved findings without rerunning the checks.
+
 > [!NOTE]
 > By default, `plan check` saves a new group of tasks, approvals and results locally. Add `--reuse` to look for an unfinished group with the same steps in the same order. The checks leave services, boot settings and files in the Nix Store unchanged.
 
