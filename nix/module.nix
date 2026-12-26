@@ -22,6 +22,13 @@ let
     ++ cfg.restartUsers
   );
   building = cfg.builders != [ ];
+  activating = cfg.activationOwners != [ ];
+  activationPolicy = builtins.toJSON {
+    schema = 1;
+    version = "1";
+    owners = cfg.activationOwners;
+    ttl = cfg.ttlSeconds;
+  };
   probe = pkgs.callPackage ./probe.nix { };
   rule = users: {
     inherit users;
@@ -54,7 +61,9 @@ let
       spaceReaders = rule cfg.spaceReaders;
     }
     // lib.optionalAttrs (cfg.restartUsers != [ ] && cfg.restartUnit != null) {
-      restartUserService = rule cfg.restartUsers // { unit = cfg.restartUnit; };
+      restartUserService = rule cfg.restartUsers // {
+        unit = cfg.restartUnit;
+      };
     }
   );
   policy = pkgs.writeText "pikanix-policy.json" policyJSON;
@@ -70,6 +79,11 @@ in
     };
     readers = uidList "Local user IDs allowed to inspect the running NixOS system.";
     builders = uidList "Local user IDs allowed to realise only the fixed PikaNix probe.";
+    activationOwners = uidList ''
+      Task owners for whom a local administrator may build and test a separately
+      pinned NixOS candidate. Owners gain no privilege or automatic activation.
+      Leave empty to disable host activation.
+    '';
     generationReaders = uidList "Local user IDs allowed to compare NixOS system generations.";
     serviceReaders = uidList "Local user IDs allowed to inspect failed system services.";
     spaceReaders = uidList "Local user IDs allowed to inspect filesystem and Nix Store usage.";
@@ -90,7 +104,7 @@ in
     assertions = [
       {
         assertion =
-          !building
+          !(building || activating)
           || (
             config.nix.enable
             && config.nix.settings.sandbox == true
@@ -98,7 +112,11 @@ in
             && !config.nix.distributedBuilds
             && (config.nix.settings.builders or null) == null
           );
-        message = "services.pikanix.builders requires local sandboxed Nix builds without fallback.";
+        message = "services.pikanix builders and activation require local sandboxed Nix builds without fallback.";
+      }
+      {
+        assertion = builtins.stringLength activationPolicy <= 65536;
+        message = "services.pikanix activation policy is too large.";
       }
       {
         assertion =
@@ -108,7 +126,8 @@ in
             cfg.restartUsers != [ ]
             && cfg.restartUnit != "pikanix-executor.service"
             && builtins.stringLength cfg.restartUnit <= 255
-            && builtins.match "[A-Za-z0-9_][A-Za-z0-9_.:-]*(@[A-Za-z0-9_.:-]+)?[.]service" cfg.restartUnit != null;
+            &&
+              builtins.match "[A-Za-z0-9_][A-Za-z0-9_.:-]*(@[A-Za-z0-9_.:-]+)?[.]service" cfg.restartUnit != null;
         message = "services.pikanix.restartUsers and restartUnit must be set together. Choose one valid user service other than pikanix-executor.service.";
       }
       {
@@ -118,6 +137,10 @@ in
     ];
     environment.systemPackages = [ cfg.package ];
     environment.etc."pikanix/policy.json".source = policy;
+    environment.etc."pikanix/activation.json" = lib.mkIf activating {
+      source = pkgs.writeText "pikanix-activation.json" activationPolicy;
+    };
+    systemd.tmpfiles.rules = lib.optional activating "d /var/lib/pikanix-activation 0700 root root -";
 
     systemd.user.services.pikanix-executor = lib.mkIf (users != [ ]) {
       description = "PikaNix local capability executor";

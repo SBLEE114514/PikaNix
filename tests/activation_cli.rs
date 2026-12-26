@@ -1,0 +1,83 @@
+mod common;
+
+use common::State;
+
+const INSTANCE: &str = "0123456789abcdef0123456789abcdef";
+const CANDIDATE: &str = "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-nixos-system-trial";
+
+#[test]
+fn no_user_authority_or_implicit_elevation_for_host_activation() {
+    let s = State::new();
+    let help = s.ok(&["activation", "--help"]);
+    for command in ["build", "prepare", "show", "revoke", "test", "reconcile"] {
+        assert!(help.contains(command), "{help}");
+    }
+    assert!(!s.ok(&["capability", "list"]).contains("activation"));
+    assert!(
+        !s.ok(&["proposal", "catalog", "--include-diagnostics"])
+            .contains("activation")
+    );
+    if rustix::process::getuid().is_root() {
+        return; // Privileged paths are exercised only in the NixOS test guest.
+    }
+    // Even a real, owner-writable local task does not authorize a host request.
+    s.ok(common::CREATE);
+    let before = std::fs::read(s.file()).unwrap();
+    let uid = rustix::process::getuid().as_raw().to_string();
+    for args in [
+        &["build", "--owner", &uid][..],
+        &[
+            "prepare",
+            "--owner",
+            &uid,
+            "--task",
+            "1",
+            "--action",
+            "trial",
+            "--handoff",
+            "0",
+        ],
+        &["show"],
+        &["test", INSTANCE, "--candidate", CANDIDATE],
+        &["revoke", INSTANCE],
+        &["reconcile", INSTANCE],
+    ] {
+        let out = s.cli(&["activation"]).args(args).output().unwrap();
+        assert!(!out.status.success() && out.stdout.is_empty(), "{out:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("root"),
+            "{out:?}"
+        );
+    }
+    assert_eq!(std::fs::read(s.file()).unwrap(), before);
+}
+
+#[test]
+fn do_not_accept_expressions_arbitrary_commands_or_implicit_activation() {
+    let s = State::new();
+    for args in [
+        &[
+            "activation",
+            "build",
+            "--owner",
+            "1000",
+            "--expr",
+            "private",
+        ][..],
+        &["activation", "prepare", "--owner", "1000", "--task", "1"],
+        &["activation", "test", INSTANCE],
+        &[
+            "activation",
+            "test",
+            INSTANCE,
+            "--candidate",
+            CANDIDATE,
+            "--shell",
+            "sh",
+        ],
+        &["activation", "run", INSTANCE],
+    ] {
+        s.fails(args);
+    }
+    assert!(!s.file().exists());
+}

@@ -156,7 +156,7 @@ fn review(
     cap: Capability,
 ) -> Result<Task> {
     let baseline = NixOS.baseline(&system_rule(&NixOS, t.owner, cap)?)?;
-    let decision = store.guarded(identity, t.id, |current, rules| {
+    let decision = store.guarded_at(identity, t.id, Some(&baseline), |current, rules| {
         ensure!(current == t, "task changed");
         Ok(decide(rules, t, cap))
     })?;

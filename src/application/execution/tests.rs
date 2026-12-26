@@ -192,7 +192,19 @@ impl Host for TestHost<'_> {
             Ok(())
         })?;
         use crate::domain::evidence::{Facts, ServiceState, Snapshot};
-        Ok(if rule.capability == Capability::Restart {
+        Ok(if rule.capability == Capability::Generations {
+            Report::Facts(Facts::Generations {
+                booted: None,
+                profile: None,
+                generation: None,
+                candidate: None,
+            })
+        } else if rule.capability == Capability::FailedServices {
+            Report::Facts(Facts::FailedServices {
+                total: 0,
+                units: Vec::new(),
+            })
+        } else if rule.capability == Capability::Restart {
             Report::Facts(Facts::Observed {
                 unit: "demo.service".into(),
                 current: Snapshot {
@@ -784,6 +796,73 @@ fn a_queued_resume_cannot_repeat_a_check_finished_under_another_action_id() {
     assert!(f.run_at(revision, &host).is_err());
     assert_eq!(host.calls.get(), 1);
     assert_eq!(f.store.list().unwrap()[1].actions.len(), 1);
+}
+
+#[test]
+fn tracked_reads_stay_on_one_running_system_even_with_standing_approval() {
+    use crate::application::plan::tracking::{Phase, STEPS, Tracking};
+    const OLD: &str = "/nix/store/11111111111111111111111111111111-nixos-system-old";
+    const NEW: &str = "/nix/store/22222222222222222222222222222222-nixos-system-new";
+    // A low-level takeover may run either task first. A lost result must
+    // still pin the original system until the operation is reconciled.
+    for (first, lost) in [(0, false), (1, false), (0, true)] {
+        let mut f = Fixture::fresh(false);
+        let host = TestHost::new(&f);
+        host.baseline.set(OLD);
+        host.lost.set(lost);
+        let snapshot = f.store.planning_snapshot().unwrap();
+        let (_, tasks) = f
+            .store
+            .insert_tracked(
+                &snapshot,
+                Tracking {
+                    boot: crate::nixos::boot_id().unwrap(),
+                    phase: Phase::Before(NEW.into()),
+                },
+            )
+            .unwrap();
+        let revision = |store: &Store, index: usize| {
+            store.list().unwrap()[tasks[index].id as usize - 1]
+                .authority
+                .revision
+        };
+        f.call.task = tasks[first].id;
+        f.call.capability = STEPS[first];
+        f.approve(f.call.task, 0, f.call.capability, &host).unwrap();
+        let result = f.run_at(revision(&f.store, first), &host);
+        assert_eq!(result.is_err(), lost);
+        assert_eq!(host.calls.get(), 1);
+        let second = 1 - first;
+        f.call.task = tasks[second].id;
+        f.call.capability = STEPS[second];
+        host.lost.set(false);
+        host.baseline.set(NEW);
+        let before = f.store.list().unwrap();
+        let review: Result<()> =
+            f.store
+                .guarded_at(snapshot.identity, f.call.task, Some(NEW), |_, _| {
+                    panic!("a stale system must not reach interactive review")
+                });
+        assert!(
+            review
+                .unwrap_err()
+                .to_string()
+                .contains("different running system")
+        );
+        assert!(f.approve(f.call.task, 0, f.call.capability, &host).is_err());
+        assert_eq!(f.store.list().unwrap(), before);
+        f.store
+            .set_rule(f.call.capability, None, Some(Decision::Allow))
+            .unwrap();
+        let original = f.store.list().unwrap();
+        let current = revision(&f.store, second);
+        assert!(f.run_at(current, &host).is_err());
+        assert_eq!(host.calls.get(), 1);
+        assert_eq!(f.store.list().unwrap(), original);
+        host.baseline.set(OLD);
+        assert_eq!(f.run_at(current, &host).unwrap(), "Verified");
+        assert_eq!(host.calls.get(), 2);
+    }
 }
 
 #[test]

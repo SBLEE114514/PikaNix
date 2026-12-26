@@ -1,15 +1,88 @@
-//! A check stores only ordered references. Tasks retain their own authority,
-//! handoff, progress and evidence.
+//! Groups link tasks. Optional tracking pins a comparison target and boot,
+//! but never supplies authority, progress or evidence.
 use super::{Loaded, PlanningSnapshot, Store, Task};
-use crate::{application::plan, domain::capability::Capability};
+use crate::{
+    application::plan::{
+        self,
+        tracking::{self, Phase, Tracking},
+    },
+    domain::{
+        capability::Capability,
+        evidence::{Facts, system_output},
+    },
+    nixos::boot_id,
+};
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
-use std::os::unix::fs::MetadataExt;
+use std::{collections::HashMap, os::unix::fs::MetadataExt};
 
 #[derive(PartialEq, Eq)]
 pub(crate) struct CheckGroup {
     pub id: u64,
     pub steps: Vec<(u64, Capability)>,
+    pub tracking: Option<Tracking>,
+}
+
+impl CheckGroup {
+    // A boot can contain several runtime activations. Pin the group to
+    // the first managed intent, including one whose receipt is missing.
+    // An approval alone is revocable and does not establish a baseline.
+    pub(super) fn check_system(&self, tasks: &[Task], proposed: Option<&str>) -> Result<()> {
+        let mut systems = self.steps.iter().filter_map(|&(id, cap)| {
+            let task = &tasks[id as usize - 1];
+            plan::check_action(task, cap).map(|action| action.intent.baseline.as_str())
+        });
+        if let Some(first) = systems.next() {
+            ensure!(
+                systems.all(|path| path == first) && proposed.is_none_or(|path| path == first),
+                "check #{} belongs to a different running system; inspect pikanix plan report --check {}",
+                self.id,
+                self.id
+            );
+        }
+        Ok(())
+    }
+
+    pub(crate) fn task<'a>(&self, tasks: &'a [Task], cap: Capability) -> Option<&'a Task> {
+        let &(id, _) = self.steps.iter().find(|s| s.1 == cap)?;
+        tasks.get(id as usize - 1)
+    }
+
+    pub(crate) fn observed<'a>(
+        &self,
+        tasks: &'a [Task],
+        cap: Capability,
+    ) -> Option<(&'a str, &'a Facts)> {
+        let (running, facts) = tracking::observation(self.task(tasks, cap)?, cap)?;
+        Some((running, facts?))
+    }
+
+    pub(crate) fn complete(&self, tasks: &[Task]) -> bool {
+        tracking::STEPS
+            .iter()
+            .all(|&cap| self.observed(tasks, cap).is_some())
+    }
+
+    // Do not backfill an outstanding query with evidence from the
+    // following phase on the same boot.
+    pub(crate) fn require_complete(&self, tasks: &[Task]) -> Result<()> {
+        let stage = if self
+            .tracking
+            .as_ref()
+            .is_some_and(|t| matches!(t.phase, Phase::Before(_)))
+        {
+            "baseline"
+        } else {
+            "verification"
+        };
+        ensure!(
+            self.complete(tasks),
+            "incomplete {stage} #{}; inspect pikanix plan report --check {}",
+            self.id,
+            self.id
+        );
+        Ok(())
+    }
 }
 
 impl Store {
@@ -18,6 +91,23 @@ impl Store {
         caps: &[Capability],
         reviewed: Option<&PlanningSnapshot>,
     ) -> Result<(u64, Vec<Task>)> {
+        self.new_group(caps, reviewed, None)
+    }
+
+    pub(crate) fn insert_tracked(
+        &self,
+        reviewed: &PlanningSnapshot,
+        tracked: Tracking,
+    ) -> Result<(u64, Vec<Task>)> {
+        self.new_group(&tracking::STEPS, Some(reviewed), Some(tracked))
+    }
+
+    fn new_group(
+        &self,
+        caps: &[Capability],
+        reviewed: Option<&PlanningSnapshot>,
+        tracking: Option<Tracking>,
+    ) -> Result<(u64, Vec<Task>)> {
         let dir = self.lock()?;
         let mut state = self.load(&dir)?;
         // A second terminal may have created a matching group while the
@@ -25,9 +115,20 @@ impl Store {
         if let Some(snapshot) = reviewed {
             let meta = dir.metadata()?;
             ensure!(
-                snapshot.identity == (meta.dev(), meta.ino()) && snapshot.checks == state.checks,
+                snapshot.identity == (meta.dev(), meta.ino())
+                    && snapshot.checks == state.checks
+                    && snapshot
+                        .checks
+                        .iter()
+                        .filter(|g| g.steps.iter().map(|s| s.1).eq(caps.iter().copied()))
+                        .flat_map(|g| &g.steps)
+                        .all(|&(id, _)| snapshot.tasks[id as usize - 1]
+                            == state.tasks[id as usize - 1]),
                 "check history changed during confirmation; review plan history and retry"
             );
+        }
+        if let Some(tracked) = &tracking {
+            tracked.check_boot(&boot_id()?)?;
         }
         let id = state.checks.len() as u64 + 1;
         let start = state.tasks.len();
@@ -36,7 +137,11 @@ impl Store {
             let task = state.append_task(self.owner, plan::request(cap), Default::default())?;
             steps.push((task, cap));
         }
-        state.push_check(CheckGroup { id, steps })?;
+        state.push_check(CheckGroup {
+            id,
+            steps,
+            tracking,
+        })?;
         self.save(&dir, &state)?;
         Ok((id, state.tasks.split_off(start)))
     }
@@ -47,6 +152,25 @@ impl Store {
 pub(super) struct CheckRecord {
     id: u64,
     steps: Vec<StepRecord>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tracking: Option<TrackingRecord>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TrackingRecord {
+    boot: String,
+    #[serde(with = "PhaseRecord")]
+    phase: Phase,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "Phase", rename_all = "lowercase")]
+enum PhaseRecord {
+    Before(String),
+    Live(u64),
+    After(u64),
+    Recovery(u64),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -61,6 +185,10 @@ impl From<&CheckGroup> for CheckRecord {
     fn from(group: &CheckGroup) -> Self {
         Self {
             id: group.id,
+            tracking: group.tracking.as_ref().map(|t| TrackingRecord {
+                boot: t.boot.clone(),
+                phase: t.phase.clone(),
+            }),
             steps: group
                 .steps
                 .iter()
@@ -85,11 +213,65 @@ impl CheckRecord {
             );
             steps.push((step.task, cap));
         }
-        Ok(CheckGroup { id: self.id, steps })
+        Ok(CheckGroup {
+            id: self.id,
+            steps,
+            tracking: self.tracking.map(|t| Tracking {
+                boot: t.boot,
+                phase: t.phase,
+            }),
+        })
     }
 }
 
 impl Loaded {
+    // Validate links against the same snapshot on both read and write.
+    // A later boot can add a new group, never backfill an earlier one.
+    pub(super) fn validate_tracking(&self) -> Result<()> {
+        // A verification permits at most one subsequent recovery check
+        // for the same baseline and boot. Other groups never supply it.
+        let mut seen = HashMap::new();
+        for group in &self.checks {
+            let Some(t) = &group.tracking else { continue };
+            tracking::validate_boot(&t.boot)?;
+            ensure!(
+                group.steps.iter().map(|s| s.1).eq(tracking::STEPS),
+                "unexpected tracked check steps"
+            );
+            match &t.phase {
+                Phase::Before(path) => system_output(path)?,
+                Phase::Live(id) | Phase::After(id) => {
+                    ensure!(*id > 0 && *id < group.id, "invalid baseline check ID");
+                    let baseline = &self.checks[*id as usize - 1];
+                    let live = matches!(t.phase, Phase::Live(_));
+                    ensure!(
+                        baseline.tracking.as_ref().is_some_and(|base| matches!(
+                            base.phase,
+                            Phase::Before(_)
+                        ) && (t.boot == base.boot)
+                            == live),
+                        "verification boot does not match its baseline and phase"
+                    );
+                    if live {
+                        baseline.require_complete(&self.tasks)?;
+                    }
+                    ensure!(
+                        seen.insert((*id, &t.boot), Some(group)).is_none(),
+                        "duplicate verification for this boot"
+                    );
+                }
+                Phase::Recovery(id) => {
+                    let Some(previous) = seen.get_mut(&(*id, &t.boot)).and_then(Option::take)
+                    else {
+                        anyhow::bail!("recovery check requires a unique verification on this boot");
+                    };
+                    previous.require_complete(&self.tasks)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn push_check(&mut self, group: CheckGroup) -> Result<()> {
         ensure!(
             group.id == self.checks.len() as u64 + 1,

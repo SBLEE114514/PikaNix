@@ -1,6 +1,6 @@
 //! Offline input from `nix path-info --recursive --json`. These exports
 //! describe a proposed change, never a locally verified system or a grant.
-use crate::domain::evidence::{store_name, system_path};
+use crate::domain::evidence::{store_name, system_output};
 use anyhow::{Context, Result, ensure};
 use serde::{
     Deserialize, Deserializer,
@@ -100,7 +100,7 @@ impl Closure {
         }
         ensure!(roots.len() == 1, "expected one system root");
         let root = roots.pop_first().unwrap();
-        system_path(root)?;
+        system_output(root)?;
         let mut pending = vec![root];
         let mut seen = BTreeSet::new();
         while let Some(path) = pending.pop() {

@@ -1,4 +1,5 @@
 mod action;
+mod activation;
 mod agent;
 mod artifact;
 mod capability;
@@ -73,6 +74,7 @@ pub fn run() -> anyhow::Result<()> {
                 ),
         )
         .subcommand(agent::command())
+        .subcommand(activation::command())
         .subcommand(session::command())
         .subcommand(capability::command())
         .subcommand(plan::command())
@@ -83,6 +85,9 @@ pub fn run() -> anyhow::Result<()> {
         .subcommand(action::command())
         .subcommand(artifact::command())
         .get_matches();
+    if let Some(args) = args.subcommand_matches("activation") {
+        return activation::run(args);
+    }
     if let Some(args) = args.subcommand_matches("agent") {
         return agent::run(args);
     }

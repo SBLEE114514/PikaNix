@@ -187,10 +187,35 @@ pub(crate) fn store_name(path: &str) -> Result<&str> {
     Ok(name)
 }
 
+pub(crate) fn validate_boot(id: &str) -> Result<()> {
+    ensure!(
+        id.len() == 36
+            && id != "00000000-0000-0000-0000-000000000000"
+            && id.bytes().enumerate().all(|(i, c)| match i {
+                8 | 13 | 18 | 23 => c == b'-',
+                _ => c.is_ascii_digit() || (b'a'..=b'f').contains(&c),
+            }),
+        "invalid boot ID"
+    );
+    Ok(())
+}
+
 pub(crate) fn system_path(path: &str) -> Result<()> {
     ensure!(
         store_name(path)?.starts_with("nixos-system-"),
         "expected running NixOS system"
+    );
+    Ok(())
+}
+
+// New exports and tracking records name a built system, never its recipe.
+// Keep system_path's historical evidence checks backwards compatible.
+pub(crate) fn system_output(path: &str) -> Result<()> {
+    ensure!(
+        store_name(path)?
+            .strip_prefix("nixos-system-")
+            .is_some_and(|name| !name.is_empty() && !name.ends_with(".drv")),
+        "expected a NixOS system output"
     );
     Ok(())
 }

@@ -1,4 +1,5 @@
 pub mod action;
+pub(crate) mod activation;
 pub mod agent;
 pub mod artifact;
 pub mod capability;

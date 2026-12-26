@@ -1,5 +1,6 @@
 //! A proposal names resources. Only the current task history determines
 //! whether there is new work, a job to inspect, or a result to review.
+pub(crate) mod tracking;
 use crate::domain::{
     action::Action,
     capability::Capability,

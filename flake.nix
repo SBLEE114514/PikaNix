@@ -10,15 +10,19 @@
       pkgs = nixpkgs.legacyPackages.${system};
       package = pkgs.callPackage ./nix/package.nix { };
       module = import ./nix/module.nix;
+      candidate = import ./nix/activation-candidate.nix { inherit pkgs; };
       preview = import ./nix/preview.nix { inherit (nixpkgs) lib; };
     in
     {
       nixosModules.default = module;
-      lib.preview = preview;
+      lib = { inherit preview candidate; };
       packages.${system} = {
         default = package;
         pikanix = package;
         # Opt in explicitly. Ordinary flake checks must not boot a guest.
+        activation-test = pkgs.testers.runNixOSTest (
+          import ./nix/activation-test.nix { inherit module candidate; }
+        );
         vm-test = pkgs.testers.runNixOSTest (import ./nix/vm-test.nix { inherit module; });
       };
       checks.${system} = import ./nix/checks.nix {

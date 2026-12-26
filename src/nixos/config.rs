@@ -1,15 +1,16 @@
 //! Only the explicit, data-only projection from nix/preview.nix is accepted.
 //! This input is never passed to Nix, systemd or a privileged operation.
 use super::closure::read_export;
-use crate::domain::evidence::{store_name, system_path};
+use crate::domain::evidence::{store_name, system_output};
 use anyhow::{Context, Result, ensure};
 use serde::{
     Deserialize, Deserializer,
-    de::{Error, MapAccess, Visitor},
+    de::{Error, MapAccess, Visitor, value::MapAccessDeserializer},
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,
+    marker::PhantomData,
     path::Path,
 };
 
@@ -22,7 +23,24 @@ pub(crate) struct Config {
     pub packages: BTreeSet<String>,
     #[serde(deserialize_with = "services")]
     pub services: BTreeMap<String, Service>,
+    #[serde(deserialize_with = "object")]
     pub boot: Boot,
+}
+
+// Derived structs also accept positional sequences. The Nix projection
+// requires named fields at every level, including nested boot and unit data.
+fn object<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<T, D::Error> {
+    struct Fields<T>(PhantomData<T>);
+    impl<'de, T: Deserialize<'de>> Visitor<'de> for Fields<T> {
+        type Value = T;
+        fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+            f.write_str("a configuration object")
+        }
+        fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<T, A::Error> {
+            T::deserialize(MapAccessDeserializer::new(map))
+        }
+    }
+    d.deserialize_map(Fields(PhantomData))
 }
 
 #[derive(Deserialize, PartialEq, Eq)]
@@ -56,6 +74,8 @@ fn unique<'de, D: Deserializer<'de>>(d: D) -> Result<BTreeSet<String>, D::Error>
 }
 
 fn services<'de, D: Deserializer<'de>>(d: D) -> Result<BTreeMap<String, Service>, D::Error> {
+    #[derive(Deserialize)]
+    struct Unit(#[serde(deserialize_with = "object")] Service);
     struct Units;
     impl<'de> Visitor<'de> for Units {
         type Value = BTreeMap<String, Service>;
@@ -64,7 +84,7 @@ fn services<'de, D: Deserializer<'de>>(d: D) -> Result<BTreeMap<String, Service>
         }
         fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
             let mut entries = BTreeMap::new();
-            while let Some((name, unit)) = map.next_entry()? {
+            while let Some((name, Unit(unit))) = map.next_entry()? {
                 if entries.len() >= 65536 || entries.insert(name, unit).is_some() {
                     return Err(A::Error::custom("invalid service list"));
                 }
@@ -102,15 +122,17 @@ fn unit_name(name: &str) -> bool {
 
 impl Config {
     pub fn read(path: &Path) -> Result<Self> {
+        #[derive(Deserialize)]
+        struct Export(#[serde(deserialize_with = "object")] Config);
         let bytes = read_export(path)?;
-        let config: Self = serde_json::from_slice(&bytes)
+        let Export(config) = serde_json::from_slice(&bytes)
             .ok()
             .context("invalid configuration export")?;
         ensure!(
             config.schema == 1,
             "unsupported configuration export version"
         );
-        system_path(&config.system)?;
+        system_output(&config.system)?;
         ensure!(
             matches!(
                 config.boot.loader.as_str(),

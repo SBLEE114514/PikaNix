@@ -1,5 +1,5 @@
 //! Local comparison only. No evaluation, Nix invocation or task mutation.
-use crate::nixos::closure::Closure;
+use crate::nixos::{closure::Closure, config::Config};
 use anyhow::{Context, Result};
 use std::{io::Write, path::Path};
 
@@ -40,13 +40,44 @@ pub(super) fn run(out: &mut impl Write, before: &Path, after: &Path, all: bool) 
     Ok(())
 }
 
+pub(super) fn declarations(before: &Path, after: &Path) -> Result<[Config; 2]> {
+    let a = Config::read(before).context("cannot read baseline declarations")?;
+    let b = Config::read(after).context("cannot read candidate declarations")?;
+    anyhow::ensure!(
+        a.system != b.system || a == b,
+        "inconsistent declarations for one system path"
+    );
+    Ok([a, b])
+}
+
+// Limit diagnosis to the requested unit. Other names, target lists and
+// Store paths are available separately through the full preview.
+pub(super) fn service_change([a, b]: &[Config; 2], name: &str) -> String {
+    match (a.services.get(name), b.services.get(name)) {
+        (None, Some(_)) => "added".into(),
+        (Some(_), None) => "removed".into(),
+        (None, None) => "absent from both exports".into(),
+        (Some(x), Some(y)) if x == y => "unchanged".into(),
+        (Some(x), Some(y)) => {
+            let fields: Vec<_> = [
+                (x.unit != y.unit, "unit"),
+                (x.wanted_by != y.wanted_by, "wantedBy"),
+                (x.required_by != y.required_by, "requiredBy"),
+            ]
+            .into_iter()
+            .filter_map(|(changed, field)| changed.then_some(field))
+            .collect();
+            format!("changed {}", fields.join(", "))
+        }
+    }
+}
+
 pub(super) fn configuration(
     out: &mut impl Write,
     before: &Path,
     after: &Path,
     all: bool,
 ) -> Result<()> {
-    use crate::nixos::config::Config;
     let targets = |names: &std::collections::BTreeSet<String>| {
         if names.is_empty() {
             "none".to_owned()
@@ -58,12 +89,7 @@ pub(super) fn configuration(
                 .join(", ")
         }
     };
-    let a = Config::read(before).context("cannot read baseline declarations")?;
-    let b = Config::read(after).context("cannot read candidate declarations")?;
-    anyhow::ensure!(
-        a.system != b.system || a == b,
-        "inconsistent declarations for one system path"
-    );
+    let [a, b] = declarations(before, after)?;
     writeln!(
         out,
         "Unverified NixOS declarations (no evaluation, build or activation)"

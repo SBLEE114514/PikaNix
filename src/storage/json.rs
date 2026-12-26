@@ -35,6 +35,8 @@ const MANAGED_VERSION: u32 = 3;
 const CONTEXT_VERSION: u32 = 4;
 const POLICY_VERSION: u32 = 5;
 const CHECK_VERSION: u32 = 6;
+const TRACK_VERSION: u32 = 7;
+const V6_BACKUP: &str = "tasks.v6.json.bak";
 const V5_BACKUP: &str = "tasks.v5.json.bak";
 const V4_BACKUP: &str = "tasks.v4.json.bak";
 const V3_BACKUP: &str = "tasks.v3.json.bak";
@@ -173,7 +175,7 @@ impl Record {
         task.executor = self.executor;
         match (version, self.progress) {
             (1, None) => {}
-            (OWNER_VERSION..=CHECK_VERSION, Some(progress)) => {
+            (OWNER_VERSION..=TRACK_VERSION, Some(progress)) => {
                 progress.restore(&mut task, &self.status)?
             }
             _ => anyhow::bail!("progress does not match storage version"),
@@ -220,10 +222,36 @@ impl crate::application::execution::ExecutionStore for Store {
         id: u64,
         edit: impl FnOnce(&mut Task, &[Preference]) -> Result<R>,
     ) -> Result<R> {
+        self.guarded_at(identity, id, None, edit)
+    }
+}
+
+impl Store {
+    // An interactive review may supply the path about to be shown.
+    // Approval and reservation still recheck what they actually record.
+    pub(crate) fn guarded_at<R>(
+        &self,
+        identity: (u64, u64),
+        id: u64,
+        proposed: Option<&str>,
+        edit: impl FnOnce(&mut Task, &[Preference]) -> Result<R>,
+    ) -> Result<R> {
         let dir = self.lock()?;
         let meta = dir.metadata()?;
         ensure!((meta.dev(), meta.ino()) == identity, "different task store");
         let mut state = self.load(&dir)?;
+        let group = state
+            .checks
+            .iter()
+            .find(|g| g.steps.iter().any(|s| s.0 == id));
+        if let Some(g) = group
+            && let Some(tracking) = &g.tracking
+        {
+            // This check precedes the callback: dispatch itself may occur
+            // there without any mutation of the in-memory task.
+            tracking.check_boot(&crate::nixos::boot_id()?)?;
+            g.check_system(&state.tasks, proposed)?;
+        }
         let task = state
             .tasks
             .iter_mut()
@@ -236,14 +264,21 @@ impl crate::application::execution::ExecutionStore for Store {
             // Check this under the reservation lock, before dispatch.
             if !original.actions.is_empty() && task.actions.len() > original.actions.len() {
                 ensure!(
-                    !state
-                        .checks
-                        .iter()
-                        .any(|g| g.steps.iter().any(|s| s.0 == id)),
+                    group.is_none(),
                     "a saved check cannot dispatch a second operation"
                 );
             }
             task.validate_history()?;
+            if let Some(g) = group.filter(|g| g.tracking.is_some()) {
+                let changed = task.authority.approval != original.authority.approval;
+                let approved = state.tasks[id as usize - 1]
+                    .authority
+                    .approval
+                    .as_ref()
+                    .filter(|_| changed)
+                    .map(|approval| approval.baseline.as_str());
+                g.check_system(&state.tasks, approved)?;
+            }
             self.save(&dir, &state)?;
         }
         Ok(result)
@@ -379,7 +414,8 @@ impl Store {
                     && self.read_private(dir, V2_BACKUP)?.is_none()
                     && self.read_private(dir, V3_BACKUP)?.is_none()
                     && self.read_private(dir, V4_BACKUP)?.is_none()
-                    && self.read_private(dir, V5_BACKUP)?.is_none(),
+                    && self.read_private(dir, V5_BACKUP)?.is_none()
+                    && self.read_private(dir, V6_BACKUP)?.is_none(),
                 "{STATE} missing but a backup exists; inspect snapshots before continuing"
             );
             return Ok(Loaded {
@@ -393,7 +429,7 @@ impl Store {
         };
         let data: Snapshot = serde_json::from_slice(&original).context("invalid tasks.json")?;
         ensure!(
-            (1..=CHECK_VERSION).contains(&data.version),
+            (1..=TRACK_VERSION).contains(&data.version),
             "unsupported task storage version {}",
             data.version
         );
@@ -446,13 +482,24 @@ impl Store {
         for record in data.checks.unwrap_or_default() {
             state.push_check(record.decode()?)?;
         }
+        ensure!(
+            state.version >= TRACK_VERSION || state.checks.iter().all(|g| g.tracking.is_none()),
+            "tracking does not match storage version"
+        );
+        state.validate_tracking()?;
         Ok(state)
     }
 
     fn save(&self, dir: &File, state: &Loaded) -> Result<()> {
         // A matching source-version backup means migration was interrupted.
         // Finish it on the next edit, even if that edit needs no new fields.
-        let version = if state.version == CHECK_VERSION
+        state.validate_tracking()?;
+        let version = if state.version == TRACK_VERSION
+            || state.checks.iter().any(|g| g.tracking.is_some())
+            || (state.version == CHECK_VERSION && self.read_private(dir, V6_BACKUP)?.is_some())
+        {
+            TRACK_VERSION
+        } else if state.version == CHECK_VERSION
             || !state.checks.is_empty()
             || (state.version == POLICY_VERSION && self.read_private(dir, V5_BACKUP)?.is_some())
         {
@@ -491,6 +538,7 @@ impl Store {
                 MANAGED_VERSION => V3_BACKUP,
                 CONTEXT_VERSION => V4_BACKUP,
                 POLICY_VERSION => V5_BACKUP,
+                CHECK_VERSION => V6_BACKUP,
                 _ => anyhow::bail!("unsupported upgrade"),
             };
             if self.read_private(dir, backup)?.is_none() {
@@ -744,6 +792,59 @@ mod tests {
         fs::remove_file(&path).unwrap();
         assert!(store.create_session().is_err());
         assert!(!path.exists());
+        fs::remove_dir_all(store.dir).unwrap();
+    }
+
+    #[test]
+    fn v6_backup_recovers_without_fabricating_new_checks() {
+        let store = temporary_store();
+        store
+            .insert_check(&[Capability::Generations], None)
+            .unwrap();
+        let path = store.dir.join(STATE);
+        let backup = store.dir.join("tasks.v6.json.bak");
+        let original = fs::read(&path).unwrap();
+        fs::copy(&path, &backup).unwrap();
+        fs::write(&backup, b"other state").unwrap();
+        assert!(store.create_session().is_err());
+        assert_eq!(fs::read(&path).unwrap(), original);
+        fs::write(&backup, &original).unwrap();
+        store.create_session().unwrap();
+        let before: Value = serde_json::from_slice(&original).unwrap();
+        let after: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(before["version"], 6);
+        assert_eq!(after["version"], 7);
+        assert_eq!(before["tasks"], after["tasks"]);
+        assert_eq!(before["checks"], after["checks"]);
+        assert_eq!(fs::read(&backup).unwrap(), original);
+        fs::remove_file(path).unwrap();
+        assert!(store.create_session().is_err());
+        fs::remove_dir_all(store.dir).unwrap();
+    }
+
+    #[test]
+    fn historical_boot_is_readable_but_cannot_be_filled_by_another_executor() {
+        use crate::application::execution::ExecutionStore;
+        let store = temporary_store();
+        let caps = [Capability::Generations, Capability::FailedServices];
+        store.insert_check(&caps, None).unwrap();
+        let path = store.dir.join(STATE);
+        let mut saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        saved["version"] = json!(7);
+        saved["checks"][0]["tracking"] = json!({
+            "boot":"aaaaaaaa-bbbb-4444-9999-123456789abc",
+            "phase":{"before":"/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-nixos-system-other"}
+        });
+        let bytes = serde_json::to_vec(&saved).unwrap();
+        fs::write(&path, &bytes).unwrap();
+        let snapshot = store.planning_snapshot().unwrap();
+        for id in [1, 2] {
+            let result: Result<()> = store.guarded(snapshot.identity, id, |_, _| {
+                panic!("must reject stale executor before dispatch")
+            });
+            assert!(result.unwrap_err().to_string().contains("different boot"));
+        }
+        assert_eq!(fs::read(&path).unwrap(), bytes);
         fs::remove_dir_all(store.dir).unwrap();
     }
 

@@ -14,6 +14,13 @@ use std::{
 
 const PROFILES: &str = "nix/var/nix/profiles";
 
+pub(crate) fn boot_id() -> Result<String> {
+    let text = fs::read_to_string("/proc/sys/kernel/random/boot_id")?;
+    let id = text.strip_suffix('\n').unwrap_or(&text);
+    crate::domain::evidence::validate_boot(id)?;
+    Ok(id.to_owned())
+}
+
 pub(super) fn inspect(current: &str) -> Result<Facts> {
     inspect_at(Path::new("/"), current)
 }

@@ -28,6 +28,11 @@ let
     builders = [ 1000 ];
   };
   active = evaluate settings { };
+  activation = {
+    enable = true;
+    activationOwners = [ 1000 ];
+  };
+  activated = evaluate activation { };
   unsafeBuild = evaluate settings { nix.settings.sandbox = false; };
   diagnostics = evaluate {
     enable = true;
@@ -65,6 +70,15 @@ in
     touch "$out"
   '';
   module =
+    assert !(off.environment.etc ? "pikanix/activation.json");
+    assert !(empty.environment.etc ? "pikanix/activation.json");
+    assert !(active.environment.etc ? "pikanix/activation.json");
+    assert !(rejects activated);
+    assert !(activated.systemd.user.services ? pikanix-executor);
+    assert activated.nix.settings.trusted-users == off.nix.settings.trusted-users;
+    assert builtins.elem "d /var/lib/pikanix-activation 0700 root root -"
+      activated.systemd.tmpfiles.rules;
+    assert rejects (evaluate activation { nix.settings.sandbox-fallback = pkgs.lib.mkForce true; });
     assert !(off.environment.etc ? "pikanix/policy.json");
     assert !(off.systemd.user.services ? pikanix-executor);
     assert !(empty.systemd.user.services ? pikanix-executor);
@@ -74,16 +88,21 @@ in
     assert !(rejects active);
     assert rejects unsafeBuild;
     assert !(rejects diagnostics);
-    assert diagnostics.systemd.user.services.pikanix-executor.unitConfig.ConditionUser == [
-      "|1101"
-      "|1102"
-      "|1103"
-      "|1104"
-    ];
+    assert
+      diagnostics.systemd.user.services.pikanix-executor.unitConfig.ConditionUser == [
+        "|1101"
+        "|1102"
+        "|1103"
+        "|1104"
+      ];
     assert rejects (restart null);
     assert rejects (restart "pikanix-executor.service");
     assert rejects (restart "--all.service");
     pkgs.runCommand "pikanix-module-check" { } ''
+      grep -Fx '{"owners":[1000],"schema":1,"ttl":60,"version":"1"}' ${
+        activated.environment.etc."pikanix/activation.json".source
+      }
+      cmp ${policy empty} ${policy activated}
       grep -F '"buildProbe":null' ${policy empty}
       grep -F '"currentSystem":{"users":[],"version":"1"}' ${policy empty}
       grep -F '"currentSystem":{"users":[1000],"version":"1"}' ${policy active}

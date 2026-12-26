@@ -1,5 +1,6 @@
 mod domain;
 mod application {
+    pub(crate) mod activation;
     pub(crate) mod compare;
     pub(crate) mod execution;
     pub(crate) mod plan;
@@ -7,6 +8,7 @@ mod application {
     pub(crate) mod workflow;
 }
 mod storage {
+    pub(crate) mod activation;
     mod context;
     mod evidence;
     pub mod json;

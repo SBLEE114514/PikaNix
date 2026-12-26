@@ -1,8 +1,11 @@
 //! NixOS-only adapter. No argument, file name or expression from an RPC is
-//! passed to Nix. The only derivation is pinned by the installed module.
+//! passed to Nix. The probe and the administrator-only activation path have
+//! separate pins, policies and execution authorities.
+pub(crate) mod activation;
 pub(crate) mod closure;
 pub(crate) mod config;
 mod generations;
+pub(crate) use generations::boot_id;
 pub(crate) mod inference;
 mod policy;
 mod repair;
@@ -71,6 +74,25 @@ fn collect(mut child: Child, deadline: Instant) -> Result<String> {
     Ok(value)
 }
 
+fn close_descriptors(command: &mut Command) {
+    // SAFETY: the forked child runs only the close_range syscall. Marking
+    // inherited descriptors CLOEXEC preserves Rust's spawn-error pipe until exec.
+    unsafe {
+        command.pre_exec(|| {
+            if libc::syscall(
+                libc::SYS_close_range,
+                3u32,
+                u32::MAX,
+                libc::CLOSE_RANGE_CLOEXEC,
+            ) == -1
+            {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+}
+
 fn client(system: &str, op: &[&str], path: &str, deadline: Instant) -> Result<Child> {
     ensure!(Instant::now() < deadline, "execution deadline exceeded");
     // Do not resolve /run/current-system again between checking the generation
@@ -88,22 +110,7 @@ fn client(system: &str, op: &[&str], path: &str, deadline: Instant) -> Result<Ch
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    // SAFETY: the forked child runs only the close_range syscall. Marking
-    // inherited descriptors CLOEXEC preserves Rust's spawn-error pipe until exec.
-    unsafe {
-        command.pre_exec(|| {
-            if libc::syscall(
-                libc::SYS_close_range,
-                3u32,
-                u32::MAX,
-                libc::CLOSE_RANGE_CLOEXEC,
-            ) == -1
-            {
-                return Err(std::io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
+    close_descriptors(&mut command);
     Ok(command.spawn()?)
 }
 

@@ -112,6 +112,11 @@ pikanix plan check
 - **变更前** · 用 `pikanix plan preview current.json candidate.json` 比较[两份 Nix 闭包清单](./docs/diagnostics.md#变更前预览和变更后对比)，查看新增和移除的 Store 路径。
 - **变更后** · 重新运行 `pikanix plan check`，用 `pikanix plan diff --last` 对比最近两组检查。加 `--candidate candidate.json` 可核对实际启动和运行的系统是否与候选一致。
 
+需要跨重启接续时，先用 `pikanix plan track candidate.json` 保存基线，重启后运行 `pikanix plan verify`。试用期间可用 `plan verify --live`，恢复后用 `plan verify --recovery`。[跟踪指南](./docs/tracked-checks.md)说明了怎样区分运行系统、实际启动和服务状态。
+
+> [!WARNING]
+> [管理员临时激活](./docs/activation.md)默认关闭。`activation test` 会立刻切换运行系统、执行特权脚本，可能修改应用数据。回退需要重新批准。用户检查和计划确认都不会触发激活。
+
 ### 可用操作
 
 [NixOS 模块](./nix/module.nix)默认关闭。管理员按操作分别配置允许使用的本地用户 ID。启用 Nix Flakes 后，在仓库根目录运行 `nix run .# -- capability list` 就能查看能力列表，无需启动执行器。
@@ -164,7 +169,7 @@ pikanix plan check
 
 任务保存在 `$XDG_STATE_HOME/pikanix/tasks.json`。环境变量未设置或使用相对路径时，默认目录为 `~/.local/state/pikanix/`。工作流保存在同目录下的 `workflows.json`。请另行保存计划文件，不要将凭据写入命令参数或证据。
 
-受管操作至少需要任务格式 v3，创建会话或指定 Agent 至少需要 v4，保存规则或批准需要 v5，新建检查组需要 v6。升级时会逐字节备份原文件。请同步升级 CLI、模块和执行器，保持执行协议 v2 一致。降级前保留完整状态目录与计划，按[迁移指南](./docs/task-progress.md#升级备份和回退)在副本中核对备份，避免重放历史操作。
+受管操作至少需要任务格式 v3，创建会话或指定 Agent 至少需要 v4，保存规则或批准需要 v5，新建检查组需要 v6，首次跟踪变更需要 v7。管理员激活日志独立使用格式 1。升级时会逐字节备份原文件。请同步升级 CLI、模块和执行器，保持执行协议 v2 一致。降级前保留完整状态目录与计划，按[迁移指南](./docs/task-progress.md#升级备份和回退)在副本中核对备份，避免重放历史操作。
 
 </details>
 
@@ -189,7 +194,7 @@ flowchart TD
 
 ## 路线图
 
-**已有能力** · P6 支持系统检查和单独授权的用户服务重启。P7 增加检查历史与中断接续。P8、P9 已支持复用只读检查和离线对比，尚不能升级或回退系统。
+**已有能力** · P6 支持系统检查和单独授权的用户服务重启。P7 增加检查历史与中断接续。P8、P9 支持复用只读检查和离线对比。P10、P11 已支持管理员临时切换、独立回退与跨重启核验。持久更改启动目标仍在规划中。
 
 **目标场景** · [一次跨重启的 NixOS 更新](./Agent-native-NixOS-v0.8.md#一次跨重启的系统更新)
 
@@ -212,6 +217,7 @@ flowchart TD
 | 阅读入口 | 主要内容 |
 | --- | --- |
 | [系统诊断与修复](./docs/diagnostics.md) · [受管执行与恢复](./docs/managed-execution.md) | 模块配置、用户权限、检查报告、重启恢复和虚拟机验收 |
+| [临时激活与回退](./docs/activation.md) · [跟踪变更](./docs/tracked-checks.md) | 管理员审批、用户复查、区分实际效果和回执 |
 | [任务进度与恢复](./docs/task-progress.md) · [本地计划](./docs/local-plans.md) | 回执、数据迁移、任务移交、计划编辑和本地推理 |
 | [个人工作流](./docs/workflows.md) · [外部提案](./docs/external-proposals.md) | 固定依赖版本、比较修订和离线审阅 JSON |
 | [架构草案 v0.8](./Agent-native-NixOS-v0.8.md) · [P5 体验审核](./docs/p5-review.md) | 设计原则、验收场景和 P6 的改进背景 |
@@ -226,7 +232,7 @@ cargo check --workspace --locked
 cargo test --workspace --locked
 ```
 
-用 `nix flake check` 检查软件包、CLI、模块和构建探针。[NixOS 虚拟机测试](./nix/vm-test.nix)另行验证用户间隔离和重启恢复。构建机具备 `kvm` 与 `nixos-test` 特性时，可运行 `nix build .#vm-test --no-link -L`。
+用 `nix flake check` 检查软件包、CLI、模块和构建探针。[NixOS 虚拟机测试](./nix/vm-test.nix)另行验证用户间隔离和重启恢复。构建机具备 `kvm` 与 `nixos-test` 特性时，可运行 `nix build .#vm-test --no-link -L`。用 `nix build .#activation-test --no-link -L` 单独测试来宾内的临时切换与回退。
 
 ## 许可证
 

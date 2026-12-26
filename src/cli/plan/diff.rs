@@ -1,19 +1,20 @@
 //! Compare saved observations in the requested order. The tasks in one
 //! group may have finished at different times.
+use super::preview;
 use crate::{
     application::{
         compare::{Difference, Presence, difference},
         plan,
+        plan::tracking::{Phase, observation},
     },
-    cli::report::source_name,
+    cli::report::{service_result, source_name},
     domain::{
-        action::Step,
         capability::Capability,
         evidence::{Facts, system_path},
         task::Task,
     },
     nixos::closure::Closure,
-    storage::json::{CheckGroup, Store},
+    storage::json::{CheckGroup, PlanningSnapshot, Store},
 };
 use anyhow::{Context, Result, ensure};
 use std::{fmt::Display, io::Write, path::Path};
@@ -22,6 +23,7 @@ pub(super) fn run(
     out: &mut impl Write,
     pair: Option<(u64, u64)>,
     candidate: Option<&Path>,
+    declarations: Option<(&Path, &Path)>,
 ) -> Result<()> {
     let snapshot = Store::local()?.planning_snapshot()?;
     let (before, after) = match (pair, snapshot.checks.as_slice()) {
@@ -38,41 +40,51 @@ pub(super) fn run(
             .with_context(|| format!("unknown check #{id}; inspect pikanix plan history"))
     };
     let (first, second) = (group(before)?, group(after)?);
-    let expected = candidate.map(Closure::read).transpose()?.map(|c| c.root);
+    let related = declarations
+        .map(|(left, right)| related_services(&snapshot.tasks, [first, second], left, right))
+        .transpose()?;
+    let supplied = candidate.map(Closure::read).transpose()?.map(|c| c.root);
+    let expected = match (&first.tracking, &second.tracking) {
+        (Some(a), Some(b)) if b.phase.follows(before) => {
+            let Phase::Before(root) = &a.phase else {
+                anyhow::bail!("invalid tracked baseline");
+            };
+            ensure!(
+                supplied.as_ref().is_none_or(|other| other == root),
+                "candidate differs from the tracked export"
+            );
+            Some(root)
+        }
+        _ => supplied.as_ref(),
+    };
     writeln!(
         out,
         "Check #{before} -> Check #{after} (saved observations, no live queries)"
     )?;
+    if let (Some(a), Some(b)) = (&first.tracking, &second.tracking) {
+        writeln!(
+            out,
+            "{}",
+            if a.boot == b.boot {
+                "Same boot"
+            } else {
+                "Different boots"
+            }
+        )?;
+    }
     for cap in plan::OPTIONS {
-        let lookup = |group: &CheckGroup| {
-            let &(id, _) = group.steps.iter().find(|s| s.1 == cap)?;
-            snapshot.tasks.get(id as usize - 1)
-        };
-        let (old, new) = (lookup(first), lookup(second));
+        let [old, new] = [first, second].map(|g| g.task(&snapshot.tasks, cap));
         if cap == Capability::Generations
-            && let Some(root) = &expected
+            && let Some(root) = expected
         {
+            writeln!(out, "\nUnverified export root: {root}")?;
             compare_candidate(out, after, new, root)?;
         }
         if old.is_none() && new.is_none() {
             continue;
         }
         writeln!(out, "\n{}@{}", cap.name(), cap.version())?;
-        match (observation(old, cap), observation(new, cap)) {
-            (Some((left, Some(x))), Some((right, Some(y)))) => {
-                if cap == Capability::Generations {
-                    running(out, left, right)?;
-                }
-                compare(out, x, y)?;
-            }
-            (Some((left, None)), Some((right, None))) if cap == Capability::CurrentSystem => {
-                running(out, left, right)?;
-            }
-            _ => writeln!(
-                out,
-                "Unknown (need matching verified data from both checks)"
-            )?,
-        }
+        compare_check(out, &snapshot.tasks, first, second, cap)?;
         for (id, task) in [(before, old), (after, new)] {
             if let Some(t) = task {
                 write!(out, "Check #{id} evidence: pikanix ")?;
@@ -83,7 +95,198 @@ pub(super) fn run(
             }
         }
     }
+    if let Some(related) = related {
+        writeln!(out, "\nUnverified declarations for newly failed services")?;
+        if related.is_empty() {
+            writeln!(out, "  No newly failed services to compare.")?;
+        }
+        for change in related {
+            writeln!(out, "  {change}")?;
+        }
+        writeln!(
+            out,
+            "Cause unverified. Inspect the full changes with pikanix plan preview --config BEFORE.json AFTER.json"
+        )?;
+    }
     Ok(())
+}
+
+// An export is supplied by the user, not by the executor. Only associate
+// it with observations at that path. Never fill a missing fact from it.
+fn related_services(
+    tasks: &[Task],
+    groups: [&CheckGroup; 2],
+    before: &Path,
+    after: &Path,
+) -> Result<Vec<String>> {
+    let exports = preview::declarations(before, after)?;
+    let services = |index: usize| {
+        let group = groups[index];
+        let (generation, _) = group
+            .observed(tasks, Capability::Generations)
+            .context("need verified generations from both checks")?;
+        let (running, failures) = group
+            .observed(tasks, Capability::FailedServices)
+            .context("need verified service lists from both checks")?;
+        ensure!(
+            generation == running && running == exports[index].system,
+            "declarations must match both observed running paths in check #{}",
+            group.id
+        );
+        Ok::<_, anyhow::Error>(failures)
+    };
+    let Difference::Services {
+        omitted: [0, 0],
+        units,
+        ..
+    } = difference(services(0)?, services(1)?)?
+    else {
+        anyhow::bail!("need complete failed service lists to compare declarations");
+    };
+    Ok(units
+        .into_iter()
+        .filter(|(_, presence)| matches!(presence, Presence::New(_)))
+        .map(|(name, _)| format!("{name}: {}", preview::service_change(&exports, name)))
+        .collect())
+}
+
+// The interactive result keeps the evidence links and long path-to-path
+// comparisons in plan diff. Never infer a successor from adjacent task IDs.
+pub(super) fn verification(
+    out: &mut impl Write,
+    snapshot: &PlanningSnapshot,
+    first: &CheckGroup,
+    second: &CheckGroup,
+    root: &str,
+) -> Result<()> {
+    let (before, after) = (first.id, second.id);
+    let tasks = &snapshot.tasks;
+    let cap = Capability::Generations;
+    writeln!(
+        out,
+        "Check #{before} -> Check #{after} (saved observations)"
+    )?;
+    compare_candidate(out, after, second.task(tasks, cap), root)?;
+    let original = first.observed(tasks, cap);
+    let current = second.observed(tasks, cap);
+    writeln!(
+        out,
+        "Running vs baseline: {}",
+        path_match(original.map(|o| o.0), current.map(|o| o.0))
+    )?;
+    if let Some((
+        _,
+        Facts::Generations {
+            generation: Some(n),
+            ..
+        },
+    )) = original
+    {
+        writeln!(
+            out,
+            "Baseline profile generation: {n} (availability unverified)"
+        )?;
+    }
+    writeln!(out, "Configuration source and application data: unverified")?;
+    let services = Capability::FailedServices;
+    // A missing reference or a partial list prevents set comparison,
+    // but the executor's count for this observation still stands.
+    if let Some((_, Facts::FailedServices { total, units })) = second.observed(tasks, services) {
+        write!(out, "Check #{after} failed services: {total}")?;
+        let omitted = total - units.len();
+        if omitted != 0 {
+            let noun = if omitted == 1 { "name" } else { "names" };
+            write!(out, " ({omitted} {noun} omitted)")?;
+        }
+        if *total > 0
+            && let Some(task) = second.task(tasks, services)
+            && let Some(action) = plan::check_action(task, services)
+        {
+            write!(
+                out,
+                "   Evidence: pikanix action show {} {}",
+                task.id, action.intent.id
+            )?;
+        }
+        writeln!(out)?;
+    }
+    writeln!(out, "Service changes since baseline #{before}")?;
+    compare_check(out, tasks, first, second, services)?;
+    if let Some(previous) = snapshot
+        .checks
+        .iter()
+        .rev()
+        .find(|g| g.id < after && g.tracking.as_ref().is_some_and(|t| t.phase.follows(before)))
+    {
+        writeln!(out, "Service changes since check #{}", previous.id)?;
+        compare_check(out, tasks, previous, second, services)?;
+        writeln!(
+            out,
+            "Previous comparison: pikanix plan diff {} {after}",
+            previous.id
+        )?;
+    }
+    writeln!(
+        out,
+        "Baseline comparison: pikanix plan diff {before} {after}"
+    )?;
+    Ok(())
+}
+
+fn compare_check(
+    out: &mut impl Write,
+    tasks: &[Task],
+    first: &CheckGroup,
+    second: &CheckGroup,
+    cap: Capability,
+) -> Result<()> {
+    let [old, new] = [first, second].map(|g| g.task(tasks, cap));
+    let mut mixed = false;
+    if cap == Capability::FailedServices {
+        for group in [first, second] {
+            if mixed_systems(group, tasks) {
+                writeln!(
+                    out,
+                    "Unknown (Check #{} observed different running systems for generations and services)",
+                    group.id
+                )?;
+                mixed = true;
+            }
+        }
+    }
+    match (
+        old.and_then(|t| observation(t, cap)),
+        new.and_then(|t| observation(t, cap)),
+    ) {
+        _ if mixed => {}
+        (Some((left, Some(x))), Some((right, Some(y)))) => {
+            if cap == Capability::Generations {
+                running(out, left, right)?;
+            }
+            compare(out, x, y)?;
+        }
+        (Some((left, None)), Some((right, None))) if cap == Capability::CurrentSystem => {
+            running(out, left, right)?;
+        }
+        _ => writeln!(
+            out,
+            "Unknown (need matching verified data from both checks)"
+        )?,
+    }
+    Ok(())
+}
+
+fn path_match(expected: Option<&str>, observed: Option<&str>) -> &'static str {
+    match (expected, observed) {
+        (Some(x), Some(y)) if system_path(x).is_ok() && system_path(y).is_ok() => {
+            if x == y {
+                "match"
+            } else {
+                "different"
+            }
+        }
+        _ => "Unknown",
+    }
 }
 
 fn compare_candidate(
@@ -92,7 +295,6 @@ fn compare_candidate(
     task: Option<&Task>,
     root: &str,
 ) -> Result<()> {
-    writeln!(out, "\nUnverified export root: {root}")?;
     write!(out, "Check #{after} against candidate: ")?;
     let Some((
         baseline,
@@ -102,7 +304,7 @@ fn compare_candidate(
             candidate,
             ..
         }),
-    )) = observation(task, Capability::Generations)
+    )) = task.and_then(|t| observation(t, Capability::Generations))
     else {
         return Ok(writeln!(out, "Unknown (need verified system generations)")?);
     };
@@ -113,23 +315,22 @@ fn compare_candidate(
         ("System profile", profile.as_deref()),
         ("Boot entry", candidate.as_ref().map(|(_, p)| p.as_str())),
     ] {
-        let result = match path {
-            Some(p) if p == root => "match",
-            Some(p) if system_path(p).is_ok() => "different",
-            _ => "Unknown",
-        };
+        let result = path_match(Some(root), path);
         writeln!(out, "  {label}: {result}")?;
     }
     writeln!(out, "  Next boot: unknown")?;
     Ok(())
 }
 
-fn observation(task: Option<&Task>, cap: Capability) -> Option<(&str, Option<&Facts>)> {
-    let action = plan::check_action(task?, cap).filter(|a| a.latest() == Step::Verified)?;
-    Some((
-        action.intent.baseline.as_str(),
-        action.execution.as_ref()?.facts.as_ref(),
-    ))
+fn mixed_systems(group: &CheckGroup, tasks: &[Task]) -> bool {
+    let running = |cap| {
+        let (path, _) = observation(group.task(tasks, cap)?, cap)?;
+        Some(path)
+    };
+    matches!(
+        (running(Capability::Generations), running(Capability::FailedServices)),
+        (Some(a), Some(b)) if a != b
+    )
 }
 
 fn running(out: &mut impl Write, before: &str, after: &str) -> Result<()> {
@@ -170,6 +371,9 @@ fn compare(out: &mut impl Write, before: &Facts, after: &Facts) -> Result<()> {
             field(out, "Boot candidate", a, b)?;
             writeln!(out, "Next boot: unknown")?;
         }
+        Ok(Difference::Services { totals: [0, 0], .. }) => {
+            writeln!(out, "No failed services in either list.")?;
+        }
         Ok(Difference::Services {
             omitted: [0, 0],
             units,
@@ -177,13 +381,24 @@ fn compare(out: &mut impl Write, before: &Facts, after: &Facts) -> Result<()> {
         }) => {
             let mut added = Vec::new();
             let mut removed = Vec::new();
+            let mut both = Vec::new();
             for (name, presence) in units {
                 match presence {
-                    Presence::New(_) => added.push(name),
-                    Presence::Gone(_) => removed.push(name),
+                    Presence::New(result) => {
+                        added.push(format!("{name} ({})", service_result(&result)))
+                    }
+                    Presence::Gone(result) => {
+                        removed.push(format!("{name} ({})", service_result(&result)))
+                    }
+                    Presence::Both(x, y) => both.push(format!(
+                        "{name} ({} -> {})",
+                        service_result(&x),
+                        service_result(&y)
+                    )),
                     _ => {}
                 }
             }
+            let any = !(added.is_empty() && removed.is_empty() && both.is_empty());
             for (label, entries) in [
                 ("Newly failed", added),
                 ("No longer listed as failed", removed),
@@ -193,6 +408,15 @@ fn compare(out: &mut impl Write, before: &Facts, after: &Facts) -> Result<()> {
                     out,
                     "{label}: {}",
                     if names.is_empty() { "none" } else { &names }
+                )?;
+            }
+            if !both.is_empty() {
+                writeln!(out, "Listed in both: {}", both.join(", "))?;
+            }
+            if any {
+                writeln!(
+                    out,
+                    "Cause unverified. Details reflect follow-up queries. Leaving the list does not prove recovery."
                 )?;
             }
         }

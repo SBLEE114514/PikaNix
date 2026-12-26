@@ -3,6 +3,7 @@
 use super::check;
 use crate::{
     application::plan,
+    application::plan::tracking::{Phase, Tracking},
     domain::{
         action::Step,
         capability::Capability,
@@ -15,6 +16,7 @@ use std::io::Write;
 
 struct Check<'a> {
     id: u64,
+    tracking: Option<&'a Tracking>,
     rows: Vec<(&'a Task, Capability)>,
     pending: Vec<(&'a Task, Capability)>,
     verified: usize,
@@ -23,9 +25,10 @@ struct Check<'a> {
 }
 
 impl<'a> Check<'a> {
-    fn read(snapshot: &'a PlanningSnapshot, group: &CheckGroup) -> Result<Self> {
+    fn read(snapshot: &'a PlanningSnapshot, group: &'a CheckGroup) -> Result<Self> {
         let mut check = Self {
             id: group.id,
+            tracking: group.tracking.as_ref(),
             rows: Vec::new(),
             pending: Vec::new(),
             verified: 0,
@@ -69,6 +72,22 @@ impl<'a> Check<'a> {
             write!(out, "   {} closed without verification", self.closed)?;
         }
         writeln!(out)?;
+        if let Some(tracking) = self.tracking {
+            match &tracking.phase {
+                Phase::Before(root) => writeln!(out, "  Baseline for unverified candidate {root}")?,
+                Phase::Live(before) => writeln!(
+                    out,
+                    "  Same boot as baseline check #{before} (live verification)"
+                )?,
+                Phase::After(before) => {
+                    writeln!(out, "  Verification of baseline check #{before}")?
+                }
+                Phase::Recovery(before) => writeln!(
+                    out,
+                    "  Recovery check for baseline #{before} (observation only)"
+                )?,
+            }
+        }
         Ok(())
     }
 
@@ -138,6 +157,15 @@ pub(super) fn resume(out: &mut impl Write, id: Option<u64>) -> Result<()> {
     resume_saved(out, &store, &snapshot, saved)
 }
 
+pub(super) fn resume_group(
+    out: &mut impl Write,
+    store: &Store,
+    snapshot: &PlanningSnapshot,
+    group: &CheckGroup,
+) -> Result<()> {
+    resume_saved(out, store, snapshot, Check::read(snapshot, group)?)
+}
+
 // Only false means no match. A declined or blocked resume never falls back
 // to creating a replacement check.
 pub(super) fn resume_matching(
@@ -147,11 +175,14 @@ pub(super) fn resume_matching(
     caps: &[Capability],
 ) -> Result<bool> {
     for group in snapshot.checks.iter().rev() {
-        if group
-            .steps
-            .iter()
-            .map(|step| step.1)
-            .eq(caps.iter().copied())
+        // An ordinary suggestion must not select a baseline or a
+        // verification just because the two capabilities happen to match.
+        if group.tracking.is_none()
+            && group
+                .steps
+                .iter()
+                .map(|step| step.1)
+                .eq(caps.iter().copied())
         {
             let saved = Check::read(snapshot, group)?;
             if saved.unfinished() {
@@ -170,6 +201,14 @@ fn resume_saved(
     saved: Check<'_>,
 ) -> Result<()> {
     saved.report(out)?;
+    if let Some(t) = saved.tracking {
+        let baseline = match t.phase {
+            Phase::Before(_) => saved.id,
+            Phase::Live(id) | Phase::After(id) | Phase::Recovery(id) => id,
+        };
+        t.check_boot(&crate::nixos::boot_id()?)
+            .with_context(|| format!("continue with pikanix plan verify {baseline}"))?;
+    }
     if saved.pending.is_empty() {
         ensure!(
             saved.blocked == 0,

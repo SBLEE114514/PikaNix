@@ -1,0 +1,60 @@
+# 跟踪一次 NixOS 变更
+
+先保存基线，变更后运行 `pikanix plan verify`。中途退出也用这条命令接续。**这些命令只做检查**，不会激活、重启、回退或修复服务。
+
+## 变更前
+
+使用同一台主机、同一用户和私有状态目录。先按[诊断指南](./diagnostics.md)启用系统代际和失败服务两项读取权限。以下示例在可信目录里运行，假设 `./result` 指向构建好的候选系统。
+
+```sh
+exports=$(mktemp -d) &&
+  nix path-info --recursive --json /run/current-system > "$exports/current.json" &&
+  nix path-info --recursive --json ./result > "$exports/candidate.json" &&
+  pikanix plan preview "$exports/current.json" "$exports/candidate.json"
+```
+
+核对预览后，在交互终端运行 `pikanix plan track "$exports/candidate.json"`。也可以用 `pikanix plan track --config "$exports/new-config.json"` 跟踪[声明预览](./diagnostics.md#在构建前查看配置声明)的系统路径。两种办法选一种即可。
+
+确认建组只会在本地保存候选根路径、启动标识和任务。两次读取分别按当前策略授权，结果保留在各自的操作记录里。等两项核验完成后，再单独决定是否变更系统。候选文件未经认证，不提供激活权限。接续时无需保留原文件。
+
+## 变更后
+
+| 当前情况 | 运行 | 将看到什么 |
+| --- | --- | --- |
+| 重启后登录 | `pikanix plan verify` | 确认采集本次启动的状态，与原基线比较 |
+| 临时切换运行系统，尚未重启 | `pikanix plan verify --live` | 在完整基线之外，单独核验同一次启动里的运行状态 |
+| 本次核验后另行恢复，仍未重启 | `pikanix plan verify --recovery` | 再采集一次，与原基线和上次核验比较 |
+| 中断或再次查看 | `pikanix plan verify` | 只补当前阶段的缺项，完成后复用保存的证据 |
+
+默认选择最近一次 `track`。多次变更时用 `pikanix plan history` 找到基线组，例如 `pikanix plan verify 1`。重启前若还没有开始临时切换核验，普通 `verify` 只接续原基线。每条基线在同一次启动中最多建立一组变更核验和一组恢复复查。
+
+检查组绑定本次启动和第一项受管操作的运行路径。若中途重启或运行路径发生变化，缺项保持未知，旧记录不会被补写成新系统的状态。需要独立的新观测时使用 `pikanix plan check`。
+
+若核验中途紧急回退，原组可能无法补齐。先运行 `pikanix plan check nixos.system-generations@1 systemd.failed-services@1` 单独采集恢复后的状态，再用 `pikanix plan diff 1 4` 比较原基线和新组。请换成实际组号。
+
+## 怎样判断结果
+
+- `Running: match` 和 `Booted: different` 表示运行系统符合候选路径，本次启动使用的系统不同。系统配置档、引导项候选和下次实际启动分别判断。
+- `Newly failed: demo.service (exit-code)` 表示服务新出现在失败列表里，括号内是后续查询结果。基线缺失、列表不完整或同组观测来自不同运行系统时，差异标为未知，已核实的失败总数仍会显示。服务移出列表不能证明它已恢复正常。
+- `Running vs baseline: match` 仅说明运行路径与最初记录一致。旧配置档代际可能已被清理。配置源、应用数据和激活回执需分别核对。
+
+可离线运行 `pikanix plan diff 1 2` 展开指定两组的证据，再用输出中的 `action show` 查看详情。核验不读取或重放管理员操作，也不能补发丢失的回执。
+
+### 定位新增失败服务
+
+保留了变更前后的两份声明导出时，可按实际组号和文件路径运行下面的离线对比。
+
+```sh
+pikanix plan diff 1 2 --config base-config.json new-config.json
+```
+
+只有两份声明分别匹配对应组采集的运行路径，并且两组失败列表都完整时，才会关联新增失败服务与服务单元、`wantedBy`、`requiredBy` 的变化。导出文件来自用户，关联只提供排查线索。未导出的服务不能据此判断是否安装。
+
+<details>
+<summary>记录升级与降级</summary>
+
+首次跟踪会把任务文件升级到 v7。普通未跟踪检查仍可使用 v6。已有记录按原版本逐字节备份，例如从 v6 升级会产生 `tasks.v6.json.bak`。备份与原文件不一致时停止写入。读取历史不会迁移或重跑任务。
+
+先同步升级 CLI 和执行器。旧版本无法读取 v7 时，请保留新版目录，按[备份和回退指南](./task-progress.md#升级备份和回退)在独立副本中核对升级前的状态。不要用旧副本覆盖新增记录。
+
+</details>

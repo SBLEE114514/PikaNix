@@ -117,7 +117,7 @@ pub(crate) trait Host {
     ) -> Result<Report>;
 }
 
-fn instance_id() -> Result<String> {
+pub(super) fn instance_id() -> Result<String> {
     use rustix::rand::{GetRandomFlags, getrandom};
     let mut buf = [0u8; 16];
     ensure!(

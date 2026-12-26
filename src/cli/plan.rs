@@ -4,6 +4,7 @@ mod check;
 mod diff;
 mod history;
 mod preview;
+mod verify;
 use crate::{
     application::{
         execution::{Call, Host, Mode, authorize, boot_ms, system_rule},
@@ -313,6 +314,24 @@ pub fn command() -> Command {
         )
         .subcommand(Command::new("history").about("List saved system checks, newest first"))
         .subcommand(
+            Command::new("track")
+                .about("Record a read-only baseline before a NixOS change, without activating it")
+                .arg(Arg::new("config").long("config").action(clap::ArgAction::SetTrue)
+                    .help("Use a flake lib.preview configuration export instead of a closure"))
+                .arg(Arg::new("candidate").required(true).value_name("CANDIDATE.json")
+                    .value_parser(clap::value_parser!(PathBuf))),
+        )
+        .subcommand(
+            Command::new("verify")
+                .about("Continue a tracked check or verify it on a later boot (default: latest baseline)")
+                .arg(Arg::new("live").long("live").action(clap::ArgAction::SetTrue)
+                    .help("Check a runtime change on the same boot after a completed baseline"))
+                .arg(Arg::new("recovery").long("recovery").action(clap::ArgAction::SetTrue)
+                    .conflicts_with("live")
+                    .help("Check again after a separate recovery on this boot. Never rolls back the system"))
+                .arg(super::positive("before").required(false).value_name("BASELINE")),
+        )
+        .subcommand(
             Command::new("preview")
                 .about("Compare local Nix closure or configuration exports without activation")
                 .arg(Arg::new("config").long("config").action(clap::ArgAction::SetTrue).help("Compare evaluated declarations from the flake lib.preview function"))
@@ -329,6 +348,10 @@ pub fn command() -> Command {
                 .arg(Arg::new("last").long("last").action(clap::ArgAction::SetTrue)
                     .conflicts_with_all(["before", "after"])
                     .help("Compare the two most recently created checks, including incomplete ones"))
+                .arg(Arg::new("config").long("config").num_args(2)
+                    .value_names(["BEFORE.json", "AFTER.json"]).value_parser(clap::value_parser!(PathBuf))
+                    .conflicts_with("candidate")
+                    .help("Relate newly failed services to exports of the two observed running systems"))
                 .arg(Arg::new("candidate").long("candidate")
                     .value_name("CANDIDATE.json").value_parser(clap::value_parser!(PathBuf))
                     .help("Compare the second group's generation evidence with a Nix closure export")),
@@ -384,6 +407,16 @@ pub fn run(args: &ArgMatches) -> Result<()> {
     if op == "history" {
         return history::list(&mut out);
     }
+    if op == "track" {
+        return verify::track(
+            &mut out,
+            m.get_one::<PathBuf>("candidate").unwrap(),
+            m.get_flag("config"),
+        );
+    }
+    if op == "verify" {
+        return verify::resume(&mut out, m);
+    }
     if op == "preview" {
         let render = if m.get_flag("config") {
             preview::configuration
@@ -404,6 +437,12 @@ pub fn run(args: &ArgMatches) -> Result<()> {
                 .copied()
                 .zip(m.get_one::<u64>("after").copied()),
             m.get_one::<PathBuf>("candidate").map(PathBuf::as_path),
+            m.get_many::<PathBuf>("config").map(|mut files| {
+                (
+                    files.next().unwrap().as_path(),
+                    files.next().unwrap().as_path(),
+                )
+            }),
         );
     }
     if op == "resume" {
