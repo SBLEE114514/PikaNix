@@ -147,7 +147,27 @@ pub(super) fn run(out: &mut impl Write, args: &ArgMatches) -> Result<()> {
             writeln!(out)?;
         }
     }
+    let declarations = snapshot
+        .as_ref()
+        .map(|s| s.declaration_history())
+        .transpose()?
+        .unwrap_or_default();
     for tool in [Tool::Jq, Tool::Ripgrep] {
+        if let Some(saved) = declarations
+            .iter()
+            .rev()
+            .find(|d| d.pending() && d.declaration.source.tool == tool)
+        {
+            writeln!(
+                out,
+                "{} declaration task {} has an unknown write receipt. Do not replay. See pikanix env show {} for the directory, then run pikanix env reconcile {} there.",
+                tool.name(),
+                saved.task.id,
+                saved.declaration.source.task,
+                saved.task.id
+            )?;
+            continue;
+        }
         let cap = Capability::Trial(tool);
         let active = snapshot.as_ref().and_then(|s| {
             s.tasks
@@ -163,14 +183,26 @@ pub(super) fn run(out: &mut impl Write, args: &ArgMatches) -> Result<()> {
                 tool.name(),
                 task.status()
             )?;
-            if task.status() == Status::Created
-                && task.context.agent.is_none()
-                && manual(cap) != Decision::Deny
-            {
-                writeln!(
-                    out,
-                    "With access, pikanix env resume {id} can run immediately if allowed."
-                )?;
+            if task.status() == Status::Created && task.context.agent.is_none() {
+                if manual(cap) == Decision::Deny
+                    || access.as_ref().is_some_and(|caps| !caps.contains(&cap))
+                {
+                    writeln!(
+                        out,
+                        "Inspect with pikanix task show {id}. Check services.pikanix.{} and manual preferences with pikanix status --all.",
+                        option(cap)
+                    )?;
+                } else if !socket {
+                    writeln!(
+                        out,
+                        "Inspect with pikanix task show {id} until the executor is available."
+                    )?;
+                } else {
+                    writeln!(
+                        out,
+                        "With access, pikanix env resume {id} can run immediately if allowed."
+                    )?;
+                }
             } else if task.status() == Status::ReadyForAcceptance
                 && VerifiedTrial::history(task).is_ok()
             {

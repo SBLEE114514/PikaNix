@@ -1,6 +1,6 @@
 //! A declaration is a new, owner-authored file. The original managed
 //! trial is immutable evidence and never supplies authority for the write.
-use super::{Loaded, Store};
+use super::{Loaded, PlanningSnapshot, Store};
 use crate::{
     application::{
         environment::{Declaration, Scope, VerifiedTrial},
@@ -289,6 +289,37 @@ impl Review {
     }
 }
 
+// The declaration action and its trial link were checked together at load.
+// Closing or pausing either task does not change the original receipt.
+pub(crate) struct SavedDeclaration<'a> {
+    pub task: &'a Task,
+    pub declaration: Declaration,
+}
+
+impl SavedDeclaration<'_> {
+    pub fn recorded(&self) -> bool {
+        self.task.actions[0].latest() == Step::Verified
+    }
+
+    pub fn pending(&self) -> bool {
+        self.task.closure.is_none() && !self.recorded()
+    }
+}
+
+impl PlanningSnapshot {
+    pub(crate) fn declaration_history(&self) -> Result<Vec<SavedDeclaration<'_>>> {
+        self.declarations
+            .iter()
+            .map(|r| {
+                Ok(SavedDeclaration {
+                    task: &self.tasks[usize::try_from(r.task - 1)?],
+                    declaration: r.decode()?,
+                })
+            })
+            .collect()
+    }
+}
+
 pub(crate) struct Inspection {
     pub declaration: Declaration,
     pub directory: String,
@@ -298,14 +329,19 @@ pub(crate) struct Inspection {
 
 impl Store {
     pub(crate) fn task_details(&self, id: u64) -> Result<(Task, Option<Declaration>)> {
-        let state = self.load(&self.lock()?)?;
+        let state = self.existing_snapshot()?.context("no saved tasks")?;
         let d = state
             .declarations
             .iter()
             .find(|r| r.task == id)
             .map(Record::decode)
             .transpose()?;
-        Ok((state.by_id(id)?.clone(), d))
+        let task = state
+            .tasks
+            .into_iter()
+            .find(|task| task.id == id)
+            .with_context(|| format!("unknown task {id}"))?;
+        Ok((task, d))
     }
 
     pub(crate) fn review_declaration(

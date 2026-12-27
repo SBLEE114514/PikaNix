@@ -2,9 +2,13 @@
 //! command, read shell start-up files or evaluate a project to do this.
 use crate::application::environment::{Declaration, Scope};
 use anyhow::{Context, Result, ensure};
-use rustix::fs::{Access, AtFlags, CWD, accessat};
+use rustix::{
+    fs::{Access, AtFlags, CWD, accessat},
+    io::Errno,
+};
 use std::{
     env, fs,
+    io::ErrorKind,
     path::{Path, PathBuf},
 };
 
@@ -13,6 +17,7 @@ pub(crate) enum Executable {
     Matches(PathBuf),
     Different(PathBuf),
     Unverified(PathBuf),
+    SearchFailed(PathBuf),
     Unavailable,
 }
 
@@ -23,8 +28,25 @@ fn verify_first(
 ) -> Executable {
     for dir in dirs {
         let path = dir.join(binary);
-        if !path.is_file() || accessat(CWD, &path, Access::EXEC_OK, AtFlags::EACCESS).is_err() {
-            continue;
+        // Absent entries and non-executable files do not shadow the next
+        // directory. A link loop or an I/O error leaves precedence unknown.
+        match fs::metadata(&path) {
+            Ok(meta) if !meta.is_file() => continue,
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    ErrorKind::NotFound | ErrorKind::NotADirectory | ErrorKind::PermissionDenied
+                ) =>
+            {
+                continue;
+            }
+            Err(_) => return Executable::SearchFailed(path),
+            Ok(_) => {}
+        }
+        match accessat(CWD, &path, Access::EXEC_OK, AtFlags::EACCESS) {
+            Ok(()) => {}
+            Err(Errno::ACCESS) => continue,
+            Err(_) => return Executable::SearchFailed(path),
         }
         // Preserve the observed path even if GC removed the original output.
         // The first executable decides, including when comparison fails.
@@ -88,6 +110,17 @@ mod tests {
         symlink(&original, &linked).unwrap();
         let check = || verify_first([root.clone(), bin.clone()], "jq", &original);
         assert_eq!(check(), Executable::Matches(linked.clone()));
+        symlink("jq", &shadow).unwrap();
+        assert_eq!(check(), Executable::SearchFailed(shadow.clone()));
+        fs::remove_file(&shadow).unwrap();
+        symlink("missing", &shadow).unwrap();
+        assert_eq!(check(), Executable::Matches(linked.clone()));
+        fs::remove_file(&shadow).unwrap();
+        // A non-directory on PATH is an ordinary miss.
+        assert_eq!(
+            verify_first([original.clone(), bin.clone()], "jq", &original),
+            Executable::Matches(linked.clone())
+        );
         fs::copy(&original, &shadow).unwrap();
         assert_eq!(check(), Executable::Different(shadow.clone()));
         fs::set_permissions(&shadow, fs::Permissions::from_mode(0o644)).unwrap();

@@ -31,6 +31,46 @@ fn status_preserves_unfinished_trial_identity_without_offering_a_duplicate_or_ru
     );
 }
 
+#[test]
+fn a_blocked_trial_offers_inspection_instead_of_dispatch() {
+    let s = State::new();
+    let mut create = CREATE.to_vec();
+    create[5] = "nix:try-jq";
+    s.ok(&create);
+    let offline = s.ok(&["status"]);
+    assert!(
+        offline.contains("pikanix task show 1") && !offline.contains("env resume 1"),
+        "{offline}"
+    );
+    let _socket = local_socket(&s);
+    s.ok(&[
+        "policy",
+        "set",
+        "nix.try-jq",
+        "--version",
+        "1",
+        "--decision",
+        "deny",
+    ]);
+    let before = fs::read(s.file()).unwrap();
+    let denied = s.ok(&["status"]);
+    assert!(
+        denied.contains("task show 1") && denied.contains("tryJqUsers"),
+        "{denied}"
+    );
+    assert!(!denied.contains("env resume 1") && !denied.contains("env try jq"));
+    assert_eq!(fs::read(s.file()).unwrap(), before);
+}
+
+#[test]
+fn missing_environment_history_never_initializes_a_store() {
+    let s = State::new();
+    for command in ["show", "verify", "reconcile"] {
+        s.fails(&["env", command, "1"]);
+        assert!(!s.file().parent().unwrap().exists(), "{command}");
+    }
+}
+
 // Keep the fixture independent of the host's system, package set and executor.
 fn declaration(s: &State) {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -112,10 +152,24 @@ fn verification_reports_the_file_the_missing_receipt_and_the_executable_separate
         );
     }
     let history = s.ok(&["env", "show", "1"]);
+    for detail in [
+        "Recorded trial",
+        "Declaration task 2 (project)",
+        "Original write receipt: unknown",
+        "Do not replay",
+        "pikanix env reconcile 2",
+        NAME,
+    ] {
+        assert!(history.contains(detail), "{history}");
+    }
+    assert!(!history.contains("env try jq") && !history.contains("env keep 1"));
+    assert!(!history.contains("env verify 2") && !history.contains("File matches:"));
+    let status = s.ok(&["status"]);
     assert!(
-        history.contains("Recorded trial") && history.contains("pikanix env try jq"),
-        "{history}"
+        status.contains("env show 1") && status.contains("env reconcile 2"),
+        "{status}"
     );
+    assert!(!status.contains(&s.0.display().to_string()) && !status.contains("env try jq"));
     let no_path = s
         .cli(&["env", "verify", "2"])
         .current_dir(&s.0)
@@ -129,6 +183,119 @@ fn verification_reports_the_file_the_missing_receipt_and_the_executable_separate
         "{report}"
     );
     assert_eq!(before, fs::read(s.file()).unwrap());
+}
+
+#[test]
+fn every_linked_scope_remains_visible_after_the_trial_closes_and_permissions_change() {
+    let s = State::new();
+    declaration(&s);
+    let mut snapshot = data(&s);
+    // A later successful declaration must not hide the earlier interrupted write.
+    let mut task = snapshot["tasks"][1].clone();
+    let mut record = snapshot["declarations"][0].clone();
+    record["task"] = 3.into();
+    record["scope"] = "user".into();
+    task["id"] = 3.into();
+    task["scope"] = "declaration:user:jq".into();
+    task["status"] = "ReadyForAcceptance".into();
+    let action = &mut task["progress"]["actions"][0];
+    action["baseline"] = action["baseline"]
+        .as_str()
+        .unwrap()
+        .replace(".project.", ".user.")
+        .into();
+    let receipt = json!({"source":"local-owner","outcome":"succeeded","evidence":"fixture"});
+    action["attempts"][0]["receipt"] = receipt.clone();
+    action["attempts"][0]["verification"] = receipt;
+    snapshot["tasks"].as_array_mut().unwrap().push(task);
+    snapshot["declarations"]
+        .as_array_mut()
+        .unwrap()
+        .push(record);
+    fs::write(s.file(), serde_json::to_vec(&snapshot).unwrap()).unwrap();
+
+    s.ok(&[
+        "task",
+        "complete",
+        "1",
+        "--through",
+        "inspect",
+        "--evidence",
+        "sample accepted",
+    ]);
+    s.ok(&[
+        "policy",
+        "set",
+        "nix.try-jq",
+        "--version",
+        "1",
+        "--decision",
+        "deny",
+    ]);
+    let mut unrelated = CREATE.to_vec();
+    unrelated[5] = "declaration:project:jq";
+    s.ok(&unrelated);
+    fs::remove_file(s.0.join(NAME)).unwrap();
+    let before = fs::read(s.file()).unwrap();
+    let history = s.ok(&["env", "show", "1"]);
+    for detail in [
+        "Declaration task 2 (project)",
+        "env reconcile 2",
+        "Declaration task 3 (user)",
+        "Original write receipt: recorded",
+        "env verify 3",
+        "pikanix.user.jq.json",
+    ] {
+        assert!(history.contains(detail), "{history}");
+    }
+    assert!(!history.contains("Declaration task 4") && !history.contains("File matches:"));
+    assert!(!history.contains("env try jq") && !history.contains("env keep 1"));
+    let status = s.ok(&["status"]);
+    assert!(
+        status.contains("env show 1") && status.contains("env reconcile 2"),
+        "{status}"
+    );
+    assert!(!status.contains("env try jq"));
+    assert_eq!(fs::read(s.file()).unwrap(), before);
+
+    // Cancelling a declaration stops reminders without rewriting the receipt.
+    s.ok(&["task", "cancel", "2"]);
+    assert!(!s.ok(&["status"]).contains("env reconcile 2"));
+    let history = s.ok(&["env", "show", "1"]);
+    assert!(
+        history.contains("Cancelled") && history.contains("Original write receipt: unknown"),
+        "{history}"
+    );
+}
+
+#[test]
+fn an_unresolvable_search_entry_prevents_claiming_a_later_executable() {
+    let s = State::new();
+    declaration(&s);
+    let dir = s.0.join("broken\npath");
+    fs::create_dir(&dir).unwrap();
+    std::os::unix::fs::symlink("jq", dir.join("jq")).unwrap();
+    let bytes = fs::read(s.file()).unwrap();
+    let output = s
+        .cli(&["env", "verify", "2"])
+        .current_dir(&s.0)
+        .env(
+            "PATH",
+            std::env::join_paths([dir.as_path(), std::path::Path::new("/bin")]).unwrap(),
+        )
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        text.contains("First executable: unverified") && text.contains("broken\\npath/jq"),
+        "{text}"
+    );
+    assert!(
+        text.contains("Original write receipt: unknown") && !text.contains("Matches jq"),
+        "{text}"
+    );
+    assert_eq!(bytes, fs::read(s.file()).unwrap());
 }
 
 #[test]

@@ -95,6 +95,9 @@
         machine.succeed(f"test ! -e {state}")
         approve("try jq", "bob", reject=True)
         approve("try ripgrep", "bob", reject=True)
+        blocked = machine.succeed(user("pikanix status", "bob"))
+        assert "pikanix task show 1" in blocked and "tryJqUsers" in blocked, blocked
+        assert "pikanix env resume 1" not in blocked, blocked
         approve("try jq")
         recorded = machine.succeed(user("pikanix status --ping"))
         assert "pikanix env show 1" in recorded and "pikanix env try jq" not in recorded, recorded
@@ -139,11 +142,27 @@
         machine.succeed(user("mkdir other && ln -s /bin/sh other/jq"))
         report = verify(2, f"$PWD/other:{jq}/bin:$PATH", 1)
         assert "Another jq takes precedence" in report and "/other/jq" in report, report
+        machine.succeed(user("mkdir loop && ln -s jq loop/jq"))
+        report = verify(2, f"$PWD/loop:{jq}/bin:$PATH", 1)
+        assert "First executable: unverified" in report and "/loop/jq" in report and "Matches jq" not in report, report
         assert machine.succeed(f"sha256sum {state}") == saved
         assert machine.succeed(stamp) == before
         check_file("project", "jq", jq)
         assert machine.succeed(user("pikanix task show 1")) == trial
         machine.fail(user("pikanix task show 3"))
+
+    with subtest("entering the suggested offline shell can verify the original project declaration"):
+        saved = machine.succeed(f"sha256sum {state}")
+        show = machine.succeed(user("pikanix env show 1"))
+        assert "Declaration task 2 (project)" in show and "pikanix env verify 2" in show, show
+        assert f"nix shell --offline '{jq}'" in show, show
+        machine.wait_for_unit("register-nix-paths.service")
+        shell = f"nix --extra-experimental-features 'nix-command flakes' shell --offline '{jq}'"
+        report = machine.succeed(user(f"{shell} --command pikanix env verify 2"))
+        assert f'First executable: "{jq}/bin/jq"' in report and "File matches:" in report, report
+        assert "Configuration source and installation history: unverified" in report, report
+        assert machine.succeed(f"sha256sum {state}") == saved
+        assert system_targets() == baseline
 
     with subtest("user and system declarations are distinct choices for ripgrep"):
         approve("try ripgrep")
@@ -160,6 +179,10 @@
         machine.succeed(user("pikanix env reconcile 5"))
         report = verify(5, f"{ripgrep}/bin:$PATH", 1)
         assert "Scope: system" in report and "Search: the running system's sw/bin" in report, report
+        history = machine.succeed(user("pikanix env show 3"))
+        for task, scope in [(4, "user"), (5, "system")]:
+            assert f"Declaration task {task} ({scope})" in history and f"pikanix env verify {task}" in history, history
+        assert history.count("Original write receipt: recorded") == 2, history
         assert system_targets() == baseline
 
     with subtest("a directory rename permits read-only review but a copy cannot substitute"):

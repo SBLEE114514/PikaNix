@@ -325,6 +325,7 @@ pub(crate) struct PlanningSnapshot {
     pub tasks: Vec<Task>,
     pub rules: Vec<Preference>,
     pub checks: Vec<CheckGroup>,
+    declarations: Vec<environment::Record>,
 }
 
 impl Store {
@@ -342,7 +343,7 @@ impl Store {
         };
         self.validate_directory(&dir)?;
         dir.try_lock_shared()
-            .context("local state busy or unavailable, retry status")?;
+            .context("local state busy or unavailable, retry the read")?;
         self.snapshot_at(&dir).map(Some)
     }
 
@@ -354,6 +355,7 @@ impl Store {
             tasks: state.tasks,
             rules: state.rules,
             checks: state.checks,
+            declarations: state.declarations,
         })
     }
 

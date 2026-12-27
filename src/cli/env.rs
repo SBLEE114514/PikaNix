@@ -7,6 +7,7 @@ use crate::{
     },
     domain::{
         capability::{Capability, Tool},
+        policy::{Decision, decide},
         task::{Status, Task, TaskContext},
     },
     nixos::{
@@ -14,7 +15,7 @@ use crate::{
         environment::{self, Executable},
     },
     storage::json::{
-        Store,
+        PlanningSnapshot, Store,
         environment::{FileState, contents},
     },
 };
@@ -35,7 +36,7 @@ pub(super) fn command() -> Command {
             .about("Continue an unstarted trial or review its recorded result")
             .arg(trial()))
         .subcommand(Command::new("show")
-            .about("Inspect a verified trial without starting a program")
+            .about("Review a verified trial and its saved declarations without running anything")
             .arg(trial()))
         .subcommand(Command::new("keep")
             .about("Preview one new declaration in this directory. Never activates it")
@@ -60,17 +61,21 @@ fn terminal() -> Result<()> {
     Ok(())
 }
 
-fn find(store: &Store, id: u64) -> Result<Task> {
-    store
-        .list()?
-        .into_iter()
+fn history(store: &Store) -> Result<PlanningSnapshot> {
+    store.existing_snapshot()?.context("no saved trials")
+}
+
+fn find(snapshot: &PlanningSnapshot, id: u64) -> Result<&Task> {
+    snapshot
+        .tasks
+        .iter()
         .find(|t| t.id == id)
         .with_context(|| format!("unknown task {id}"))
 }
 
-fn show(out: &mut impl Write, t: &Task) -> Result<()> {
+fn show(out: &mut impl Write, snapshot: &PlanningSnapshot, id: u64) -> Result<()> {
+    let t = find(snapshot, id)?;
     let trial = VerifiedTrial::history(t)?;
-    let id = trial.task;
     let action = t.action(&trial.action)?;
     let facts = action
         .execution
@@ -89,7 +94,38 @@ fn show(out: &mut impl Write, t: &Task) -> Result<()> {
         out,
         "Recorded trial. Current availability has not been checked."
     )?;
-    if matches!(t.status(), Status::ReadyForAcceptance | Status::Completed)
+    let mut pending = false;
+    for saved in snapshot
+        .declaration_history()?
+        .into_iter()
+        .filter(|entry| entry.declaration.source.task == id)
+    {
+        let d = &saved.declaration;
+        let task = saved.task.id;
+        writeln!(
+            out,
+            "Declaration task {task} ({})  {:?}\nRecorded location: {}/{}",
+            d.scope.name(),
+            saved.task.status(),
+            d.directory.escape_debug(),
+            d.name()
+        )?;
+        if saved.recorded() {
+            writeln!(
+                out,
+                "Original write receipt: recorded. After applying separately, run in the original directory: pikanix env verify {task}"
+            )?;
+        } else {
+            writeln!(
+                out,
+                "Original write receipt: unknown. Do not replay. In the original directory run pikanix env reconcile {task}"
+            )?;
+            pending |= saved.pending();
+        }
+    }
+    if !pending
+        && decide(&snapshot.rules, t, Capability::Trial(trial.tool)) != Decision::Deny
+        && matches!(t.status(), Status::ReadyForAcceptance | Status::Completed)
         && t.context.agent.is_none()
         && trial.handoff == t.handoff
     {
@@ -118,17 +154,17 @@ fn run_trial(
     args: &ArgMatches,
 ) -> Result<()> {
     terminal()?;
-    let identity = store.identity()?;
-    let (t, cap) = if let Some(id) = existing {
-        let t = find(store, id)?;
-        let cap = Capability::Trial(tool(&t)?);
+    let (identity, t, cap) = if let Some(id) = existing {
+        let snapshot = history(store)?;
+        let t = find(&snapshot, id)?;
+        let cap = Capability::Trial(tool(t)?);
         if t.status() != Status::Created {
-            return show(out, &t)
+            return show(out, &snapshot, id)
                 .with_context(|| format!("inspect task show {id} before resuming"));
         }
         ensure!(t.context.agent.is_none(), "owner-managed trial required");
         check::require_executor()?;
-        (t, cap)
+        (snapshot.identity, t.clone(), cap)
     } else {
         let cap = Capability::Trial(Tool::parse(&string(args, "tool"))?);
         check::require_executor()?;
@@ -136,8 +172,9 @@ fn run_trial(
             out,
             "Saving a local trial task. No package installation or configuration change."
         )?;
+        let identity = store.identity()?;
         let t = store.insert(plan::request(cap), TaskContext::default())?;
-        (t, cap)
+        (identity, t, cap)
     };
     writeln!(
         out,
@@ -155,7 +192,9 @@ fn run_trial(
     )?;
     check::run_reviewed(out, store, identity, &t, cap)
         .with_context(|| format!("inspect pikanix task show {} before continuing", t.id))?;
-    show(out, &find(store, t.id)?)
+    let snapshot = history(store)?;
+    ensure!(identity == snapshot.identity, "changed task store");
+    show(out, &snapshot, t.id)
 }
 
 fn choose_scope(
@@ -303,6 +342,13 @@ fn report_executable(out: &mut impl Write, d: &Declaration) -> Result<bool> {
             )?;
             false
         }
+        Ok(Executable::SearchFailed(path)) => {
+            writeln!(
+                out,
+                "First executable: unverified. Cannot check {path:?}. {hint}"
+            )?;
+            false
+        }
         Ok(Executable::Unavailable) => {
             writeln!(out, "First executable: unavailable. {hint}")?;
             false
@@ -387,7 +433,7 @@ pub(super) fn run(args: &ArgMatches) -> Result<()> {
     match name {
         "try" => run_trial(&mut out, &store, None, args),
         "resume" => run_trial(&mut out, &store, Some(number(args, "trial")), args),
-        "show" => show(&mut out, &find(&store, number(args, "trial"))?),
+        "show" => show(&mut out, &history(&store)?, number(args, "trial")),
         "keep" => keep(&mut out, &store, args),
         "verify" | "reconcile" => inspect(&mut out, &store, number(args, "task"), name == "verify"),
         _ => unreachable!(),

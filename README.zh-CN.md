@@ -131,6 +131,8 @@ pikanix plan check
 
 在声明目录的终端运行 `pikanix env keep 1`，把 `1` 换成试用任务号。可选择只试用 `temporary`、项目 `project`、个人 `user` 或全机 `system`。脚本预览要明确指定范围，例如 `--scope project`。加 `--apply` 并确认后，只会保存**一份新声明**。可信 Nix 配置可用 `lib.environment` 读取，安装与激活另行决定。应用后用新声明任务号运行 `pikanix env verify 2` 分别核对写入回执、声明文件和实际可用的程序。
 
+保存时如果终端断开，用 `pikanix env show 1` 找回该次试用关联的所有声明任务号和原目录。若回执未知，按提示进入相应目录，用声明任务号运行 `pikanix env reconcile 2`，只检查实际文件，不重试写入。
+
 ### 可用操作
 
 [NixOS 模块](./nix/module.nix)默认关闭。管理员按操作分别配置允许使用的本地用户 ID。启用 Nix Flakes 后，在仓库根目录运行 `nix run .# -- capability list` 就能查看能力列表，无需启动执行器。
