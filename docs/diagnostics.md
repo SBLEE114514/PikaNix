@@ -25,11 +25,17 @@ Saved findings for check #1 (observations may be from different times)
 
 ### 先看能做什么
 
+用 `pikanix plan check --preview` 查看默认检查会创建的任务、读取范围和当前许可。单独预览一项可用 `pikanix plan check --preview nix.store-space@1`。加 `--reuse` 时按相同的能力、版本和顺序查找最近的未完成普通检查组。找到后显示原任务进度，只为待执行的手工步骤列出当前许可。跟踪变更的检查组独立保存。
+
+预览无需交互终端，不创建目录或任务，不联系执行器。`NixOS` 表示系统许可，`Manual` 是手工操作的长期偏好。`unknown` 表示无法核实。实际运行前仍会重新选择和核对任务，逐项检查授权。预览不会锁定审批或执行资格。
+
 运行 `pikanix status` 回看最近一组检查，找出尚未完成的任务，并核对执行器套接字。首次查看不会创建状态目录。查看 `plan history`、任务、会话、工作流和规则列表也不会初始化状态。首次使用 `plan check --reuse` 或 `plan track`，在确认保存前退出不会留下目录。若确认期间另一个终端已创建状态目录，先重新查看历史，再决定是否继续。这些行为只针对 CLI 本身。启用执行器的用户服务后，systemd 可能已为它创建状态目录。读取已有记录会照常校验，遇到损坏或只剩备份的任务记录时停止。`status`、`plan history`、`plan check --reuse` 和 `plan track` 在初次读取时若遇到写锁会提示稍后重试，普通列表命令会等待写入结束。历史进度只说明当时记录了什么。上一次启动漏掉的观测无法补采，跨重启时用原基线组号 `pikanix plan verify GROUP` 进行新的核验。
 
 - `pikanix status --all` 按能力列出已注册版本、当前 NixOS 对本用户的许可、手工操作采用的长期规则和相应模块选项。表中 `ask`、`allow`、`deny` 只反映手工任务。要核对某项任务的归属、批准和基线，使用 `pikanix policy explain TASK NAME --version VERSION`。
 - `pikanix status --ping` 主动向同一用户的本机执行器发送一次固定探测，不传任务、规则或文件内容。执行器忙、版本不匹配或没有响应时返回非零。执行器停止后套接字可能仍在，默认命令仅检查文件类型和所有者。排查时可运行 `systemctl --user status pikanix-executor.service`。
 - 同一条命令可加 `--all --ping`。收到响应也要在派发时核对任务库、授权和系统基线。未安装模块时仍可查看本地记录，系统权限显示未知。
+
+普通检查中如果有未开始的步骤被系统许可或手工规则明确拒绝，`status` 会给出第一项的 `policy explain` 命令。仍有可以审阅的步骤时可继续原组。若剩余步骤全部被拒，且没有待核实或暂停的操作，会保留原组查看入口，按当前许可另列可审阅的范围。查看提示不会新建或替换任务，原来的 `pending` 数量保持不变。
 
 当没有待接续的检查时，提示按当前权限选择 `plan check --reuse` 的具体范围。只允许查看当前系统路径时会单列该检查。关键服务、重启和构建不会自动加入。试用工具会显示单独的入口，已有开放任务时优先提示原编号。执行 `env try` 将保存新任务，`env resume` 沿用原任务。两者在已获许可时都可能直接运行示例。
 
@@ -140,7 +146,7 @@ before=$(readlink -e /run/current-system) &&
 
 只读每个系统目录下的 `pikanix-declarations.json`，上限 32 MiB。系统目录和文件都必须由 root 持有、无写权限。只接受符合 `nixos-system-*` 命名要求的完整 Store 路径，拒绝链接和 `.drv` 文件。普通派生也可以采用这种名称。`preview` 和 `track` 不会证明发布者身份或系统能否启动。需要信任本机 Store 和提供该产物的配置。命令没有重新构建、校验签名或检查当前仓库。若任一产物已被回收、没有发布清单或清单损坏，命令停止，仍可单独查看历史观测或使用已有导出。
 
-确认预览后可以在交互终端执行 `pikanix plan track --from-store "$after"`。只保留候选路径和原有的跟踪信息，不复制清单、不固定 GC 根。重启后先 `pikanix plan verify`，再用 `pikanix plan diff 1 2 --from-store`，将组号换成实际编号。详见[跟踪核验](./tracked-checks.md)。
+确认预览后可以在交互终端执行 `pikanix plan track --from-store "$after"`。只保留候选路径和原有的跟踪信息，不复制清单、不固定 GC 根。基线中的代际检查通过后，也可以用 `pikanix plan preview --change 1 --from-store` 重新比较原来的运行系统和候选。重启后先 `pikanix plan verify`，再用 `pikanix plan diff 1 2 --from-store`，将组号换成实际编号。详见[跟踪核验](./tracked-checks.md)。
 
 ### 构建后查看闭包
 

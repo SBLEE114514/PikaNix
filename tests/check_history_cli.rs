@@ -67,6 +67,92 @@ fn status_reports_the_latest_group_and_an_older_unfinished_group_without_replayi
 }
 
 #[test]
+fn status_explains_denied_pending_steps_without_hiding_a_remaining_choice() {
+    let s = State::new();
+    let _socket = local_socket(&s);
+    terminal(
+        &s,
+        &[
+            "plan",
+            "check",
+            "nix.store-space@1",
+            "systemd.failed-services@1",
+        ],
+        "",
+    );
+    let deny = |cap: &str| {
+        s.ok(&["policy", "set", cap, "--version", "1", "--decision", "deny"]);
+    };
+    deny("nix.store-space");
+    let partial = s.ok(&["status"]);
+    let explain = "pikanix policy explain 1 nix.store-space --version 1";
+    assert!(partial.contains(explain), "{partial}");
+    assert!(partial.contains("pikanix plan resume 1"), "{partial}");
+    deny("systemd.failed-services");
+    let before = fs::read(s.file()).unwrap();
+    let blocked = s.ok(&["status"]);
+    assert!(
+        blocked.contains("pikanix plan report --check 1"),
+        "{blocked}"
+    );
+    assert!(
+        blocked.contains("2 pending") && blocked.contains(explain),
+        "{blocked}"
+    );
+    assert!(!blocked.contains("plan resume 1"), "{blocked}");
+    assert!(
+        !blocked.contains("plan check --reuse nix.store-space@1"),
+        "{blocked}"
+    );
+    assert_eq!(s.ok(&["status"]), blocked);
+    assert_eq!(fs::read(s.file()).unwrap(), before);
+    s.ok(&["policy", "remove", "nix.store-space", "--version", "1"]);
+    let restored = s.ok(&["status"]);
+    assert!(
+        restored.contains("plan resume 1") && !restored.contains(explain),
+        "{restored}"
+    );
+}
+
+#[test]
+fn a_denied_check_does_not_hide_an_earlier_interruption() {
+    let s = State::new();
+    let _socket = local_socket(&s);
+    terminal(&s, &["plan", "check", "nix.store-space@1"], "");
+    terminal(&s, &["plan", "check", "systemd.failed-services@1"], "");
+    s.ok(&[
+        "policy",
+        "set",
+        "systemd.failed-services",
+        "--version",
+        "1",
+        "--decision",
+        "deny",
+    ]);
+    let resumable = s.ok(&["status"]);
+    assert!(
+        resumable.contains("pikanix plan resume 1") && !resumable.contains("plan resume 2"),
+        "{resumable}"
+    );
+    s.ok(&["task", "revoke", "1", "--after", "0"]);
+    let before = fs::read(s.file()).unwrap();
+    let blocked = s.ok(&["status"]);
+    for fragment in [
+        "plan report --check 1",
+        "plan report --check 2",
+        "1 blocked",
+        "pending steps currently denied",
+    ] {
+        assert!(blocked.contains(fragment), "{fragment}: {blocked}");
+    }
+    assert!(
+        !blocked.contains("plan resume") && !blocked.contains("plan check --reuse"),
+        "{blocked}"
+    );
+    assert_eq!(before, fs::read(s.file()).unwrap());
+}
+
+#[test]
 fn status_rejects_corrupt_or_orphaned_state() {
     let s = State::new();
     s.ok(common::CREATE);
@@ -192,6 +278,86 @@ fn empty_history_does_not_infer_checks_from_unrelated_tasks() {
     s.fails(&["plan", "report", "--check", "1"]);
     assert!(s.ok(&["plan", "report", "2"]).contains("nix.store-space"));
     assert_eq!(before, fs::read(s.file()).unwrap());
+}
+
+#[test]
+fn preview_works_without_a_terminal_executor_or_state_and_rejects_write_operations() {
+    let s = State::new();
+    let read = s.ok(&["plan", "check", "--preview"]);
+    for expected in [
+        "Preview only",
+        "3 new owner tasks",
+        "nixos.system-generations@1",
+        "systemd.failed-services@1",
+        "nix.store-space@1",
+        "NixOS: ",
+        "Manual: ask",
+        "saved locally",
+    ] {
+        assert!(read.contains(expected), "{expected}: {read}");
+    }
+    assert!(!read.contains("critical-services") && !read.contains("restart-user-service"));
+    for pin in [
+        "nix.build-probe@1",
+        "systemd.restart-user-service@1",
+        "nix.try-jq@1",
+        "nixos.current-system@9",
+    ] {
+        s.fails(&["plan", "check", "--preview", pin]);
+    }
+    assert!(fs::read_dir(&s.0).unwrap().next().is_none());
+}
+
+#[test]
+fn preview_uses_the_same_ordered_resume_selection_and_never_contacts_the_executor() {
+    use std::os::unix::{fs::PermissionsExt, net::UnixListener};
+    let s = State::new();
+    fs::set_permissions(&s.0, fs::Permissions::from_mode(0o700)).unwrap();
+    let socket = UnixListener::bind(s.0.join("pikanix-executor.sock")).unwrap();
+    let space = "nix.store-space@1";
+    let failed = "systemd.failed-services@1";
+    terminal(&s, &["plan", "check", space, failed], "");
+    terminal(&s, &["plan", "check", failed, space], "");
+    s.ok(&["task", "revoke", "1", "--after", "0"]);
+    s.ok(&[
+        "policy",
+        "set",
+        "systemd.failed-services",
+        "--version",
+        "1",
+        "--decision",
+        "deny",
+    ]);
+    let before = fs::read(s.file()).unwrap();
+    let resume = s.ok(&["plan", "check", "--preview", "--reuse", space, failed]);
+    assert!(
+        resume.contains("Check #1   0/2 verified   1 pending   1 blocked"),
+        "{resume}"
+    );
+    assert!(
+        resume.contains("pikanix plan report --check 1") && resume.contains("Manual: deny"),
+        "{resume}"
+    );
+    assert!(
+        !resume.contains("new owner tasks") && !resume.contains("Check #2"),
+        "{resume}"
+    );
+    let fresh = s.ok(&["plan", "check", "--preview", space, failed]);
+    assert!(
+        fresh.contains("2 new owner tasks") && !fresh.contains("Check #1"),
+        "{fresh}"
+    );
+    let other = s.ok(&["plan", "check", "--preview", "--reuse", failed]);
+    assert!(
+        other.contains("1 new owner task") && other.contains("Manual: deny"),
+        "{other}"
+    );
+    assert_eq!(fs::read(s.file()).unwrap(), before);
+    socket.set_nonblocking(true).unwrap();
+    assert_eq!(
+        socket.accept().unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
 }
 
 #[test]

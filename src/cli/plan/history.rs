@@ -40,7 +40,7 @@ impl Progress {
     }
 }
 
-struct Check<'a> {
+pub(super) struct Check<'a> {
     id: u64,
     tracking: Option<&'a Tracking>,
     rows: Vec<(&'a Task, Capability)>,
@@ -238,9 +238,11 @@ pub(super) fn show_result(
 
 // Report at most the latest check and one older interruption. The hint
 // is a way back to the review, never a claim that dispatch is permitted.
+// Return true to defer proposing another check.
 pub(in crate::cli) fn overview(
     out: &mut impl Write,
     snapshot: Option<&PlanningSnapshot>,
+    denied: impl Fn(Capability) -> bool,
 ) -> Result<bool> {
     let Some(snapshot) = snapshot.filter(|s| !s.checks.is_empty()) else {
         writeln!(out, "No saved checks.")?;
@@ -256,6 +258,12 @@ pub(in crate::cli) fn overview(
             .tracking
             .is_some_and(|t| boot.as_ref().is_some_and(|now| now != &t.boot));
         if index > 0 && (older || !saved.unfinished()) {
+            continue;
+        }
+        let all_denied = saved.tracking.is_none()
+            && !saved.pending.is_empty()
+            && saved.pending.iter().all(|(_, cap)| denied(*cap));
+        if index > 0 && all_denied && saved.blocked == 0 {
             continue;
         }
         saved.progress(out)?;
@@ -280,6 +288,25 @@ pub(in crate::cli) fn overview(
                 "  Review verification on this boot with pikanix plan verify {baseline}"
             )?;
         } else if !saved.pending.is_empty() {
+            // Only owner-managed tasks are pending. Do not change their
+            // saved progress when the current policy has changed.
+            if let Some((task, cap)) = saved.pending.iter().find(|(_, cap)| denied(*cap)) {
+                writeln!(
+                    out,
+                    "  {} pending steps currently denied. Inspect with pikanix policy explain {} {} --version {}",
+                    if all_denied { "All" } else { "Some" },
+                    task.id,
+                    cap.name(),
+                    cap.version()
+                )?;
+                if all_denied {
+                    if saved.blocked > 0 {
+                        return Ok(true);
+                    }
+                    // Look past this group for an earlier interruption.
+                    continue;
+                }
+            }
             writeln!(
                 out,
                 "  Review pending steps with pikanix plan resume {}",
@@ -363,14 +390,12 @@ pub(super) fn resume_group(
     resume_saved(out, store, snapshot, Check::read(snapshot, group)?)
 }
 
-// Only false means no match. A declined or blocked resume never falls back
-// to creating a replacement check.
-pub(super) fn resume_matching(
-    out: &mut impl Write,
-    store: &Store,
-    snapshot: &PlanningSnapshot,
+// Preview and review must select the same tasks from the same snapshot.
+// A declined or blocked resume never falls back to a replacement check.
+pub(super) fn matching<'a>(
+    snapshot: &'a PlanningSnapshot,
     caps: &[Capability],
-) -> Result<bool> {
+) -> Result<Option<Check<'a>>> {
     for group in snapshot.checks.iter().rev() {
         // An ordinary suggestion must not select a baseline or a
         // verification just because the two capabilities happen to match.
@@ -383,15 +408,76 @@ pub(super) fn resume_matching(
         {
             let saved = Check::read(snapshot, group)?;
             if saved.unfinished() {
-                resume_saved(out, store, snapshot, saved)?;
-                return Ok(true);
+                return Ok(Some(saved));
             }
         }
     }
-    Ok(false)
+    Ok(None)
 }
 
-fn resume_saved(
+pub(super) fn preview_check(
+    out: &mut impl Write,
+    store: &Store,
+    caps: &[Capability],
+    reuse: bool,
+) -> Result<()> {
+    let snapshot = store.existing_snapshot()?;
+    let saved = match &snapshot {
+        Some(history) if reuse => matching(history, caps)?,
+        _ => None,
+    };
+    writeln!(
+        out,
+        "Preview only. No tasks created, permissions granted or checks run."
+    )?;
+    if let Some(check) = &saved {
+        check.progress(out)?;
+        writeln!(
+            out,
+            "Only pending owner steps can run. See pikanix plan report --check {}",
+            check.id
+        )?;
+    } else {
+        writeln!(
+            out,
+            "Running this check would create {} new owner task{}.",
+            caps.len(),
+            if caps.len() == 1 { "" } else { "s" }
+        )?;
+    }
+    writeln!(
+        out,
+        "Read-only. Results would be saved locally. Access and approval are checked again at execution."
+    )?;
+    let access = crate::nixos::permitted_capabilities().ok();
+    let rules = snapshot.as_ref().map_or(&[][..], |s| s.rules.as_slice());
+    for (index, &cap) in caps.iter().enumerate() {
+        writeln!(
+            out,
+            "{}@{}   {}\n  {}",
+            cap.name(),
+            cap.version(),
+            cap.resource(),
+            cap.description()
+        )?;
+        if let Some(check) = &saved {
+            let (task, _) = check.rows[index];
+            writeln!(out, "  Task {}   {}", task.id, check::status(task))?;
+            if !matches!(Progress::read(task, cap), Progress::Pending) {
+                continue;
+            }
+        }
+        writeln!(
+            out,
+            "  NixOS: {}   Manual: {}",
+            crate::cli::capability::permission(access.as_deref(), cap),
+            crate::domain::policy::preference_for(rules, None, cap).name()
+        )?;
+    }
+    Ok(())
+}
+
+pub(super) fn resume_saved(
     out: &mut impl Write,
     store: &Store,
     snapshot: &PlanningSnapshot,

@@ -33,15 +33,18 @@ From the repository root, use Rust 1.89+ and Cargo to inspect a system check. Th
 ```sh
 cargo build --locked
 ./target/debug/pikanix status
+./target/debug/pikanix plan check --preview
 ./target/debug/pikanix capability list
 ./target/debug/pikanix capability show nixos.system-generations
 ```
+
+`plan check --preview` shows the three default checks, what they read and which permissions apply. Add `--reuse` to see whether a matching unfinished check exists. Neither preview contacts the executor.
 
 `status` shows saved progress, system permissions for your account and the local executor socket. Use `status --all` to see individual permissions and manual preferences. Read `Scope`, `Effect` and `Authorization` in `capability show` to see what the generation check covers. **These commands leave your records unchanged and run no system checks.** You can also run `plan history`, `task list` and `policy list` on a fresh account without creating a state directory.
 
 | What you want to do | Where to start |
 | --- | --- |
-| Inspect what would run and which permissions it needs | [Preview a saved plan](#preview-a-saved-plan) |
+| Create an editable plan in a temporary directory | [Preview a saved plan](#preview-a-saved-plan) |
 | Check a configured machine now | [Run the interactive checks](#check-your-system) |
 | Return to an interrupted operation | [Find the original task](#plans-and-recovery) |
 
@@ -126,7 +129,9 @@ To resume after a reboot, save a baseline with `pikanix plan track candidate.jso
 
 A service can stop without appearing on the failed list. With [critical services configured](./docs/diagnostics.md#检查指定的关键服务), use `pikanix plan track --critical candidate.json` to include them in every verification. `running -> inactive` describes what systemd observed. Application health still needs a separate check.
 
-To review one change across runtime tests, reboots and recovery checks, run `pikanix plan report --change 1`. Replace `1` with the baseline check number. Add `--from-store` to relate the recorded observations to declarations still available locally. This runs no new checks.
+If both systems publish declarations, use `pikanix plan preview --change 1 --from-store` to compare the original observed system with the proposed candidate. Use your baseline check number in place of `1`.
+
+To review one change across runtime tests, reboots and recovery checks, run `pikanix plan report --change 1`. Add `--from-store` to relate the recorded observations to declarations still available locally. This runs no new checks.
 
 > [!WARNING]
 > Administrator actions default to off. Add `--preview` to any `activation prepare` or rollback preparation command to see the impact before saving a request. [Runtime activation](./docs/activation.md) changes the running system immediately. [Changing the boot default](./docs/boot.md) writes the system profile and EFI partition on supported systemd-boot machines. It never requests a reboot. Both can run privileged scripts. Each change and rollback requires separate approval. Administrators can run [`pikanix activation recovery`](./docs/activation.md#查找回退目标) to check the latest runtime and boot recovery options without saving a request.

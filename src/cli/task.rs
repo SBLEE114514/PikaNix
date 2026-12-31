@@ -249,7 +249,12 @@ pub fn run(args: &ArgMatches, tasks: Tasks<Store>) -> Result<()> {
                         let intent = &action.intent;
                         writeln!(
                             out,
-                            "Next: inspect without replay using capability reconcile {} {} {} --version {} --handoff {}",
+                            "Next: review current permission and any required approval with pikanix policy explain {} {} --version {}",
+                            t.id, intent.capability, intent.capability_version
+                        )?;
+                        writeln!(
+                            out,
+                            "If authorized, inspect without replay using pikanix capability reconcile {} {} {} --version {} --handoff {}",
                             t.id,
                             intent.id,
                             intent.capability,

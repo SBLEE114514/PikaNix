@@ -115,7 +115,7 @@ pikanix capability reconcile "$build_id" probe nix.build-probe --version 1 --han
 pikanix action show "$build_id" probe
 ```
 
-核对需要重新授权，过程中不会调用 `nix-store --realise`。如果基线已变、产物缺失或 Store 无法证明来源，保留待核实状态。失败后如仍有执行实例，先检查它，再决定是否继续交接。单独的文件、手工回执或旧授权均不能证明受管操作成功。
+核对需要重新授权，过程中不会调用 `nix-store --realise`。交接后 `task show` 会给出对应的 `policy explain` 命令。先看当前结论，只有提示需批准时才运行给出的批准命令。尚未核实的受管操作仍绑定原输入基线。基线变化时不能批准在新基线上核对旧操作，也不能沿用长期允许规则派发。若基线已变、产物缺失或 Store 无法证明来源，保留待核实状态。失败后如仍有执行实例，先检查它，再决定是否继续交接。单独的文件、手工回执或旧授权均不能证明受管操作成功。
 
 - `task revoke TASK --after N` 暂停任务并增加交接序号。`task resume TASK --after N` 需要暂停后的当前序号，恢复时序号再次增加，旧授权不会恢复。不能通过重发旧请求继续工作。
 - `task cancel TASK` 封存任务，保留已记录的结果和未决意图。撤销、超时与取消都会阻止后续派发和迟到的成功写入。已交给 Nix daemon 的作业可能继续，系统不会自动撤回它的效果。

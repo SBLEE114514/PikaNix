@@ -9,6 +9,14 @@ use anyhow::{Context, Result};
 use clap::{Arg, ArgMatches, Command};
 use std::io::{self, Write};
 
+pub(super) fn permission(access: Option<&[Capability]>, cap: Capability) -> &'static str {
+    match access {
+        None => "unknown",
+        Some(caps) if caps.contains(&cap) => "yes",
+        Some(_) => "no",
+    }
+}
+
 pub fn command() -> Command {
     let invoke = |op: &'static str, help: &'static str| {
         Command::new(op)

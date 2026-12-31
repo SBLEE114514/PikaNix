@@ -323,7 +323,9 @@ fn lost_critical_results_need_handoff_and_same_generation_reconciliation() {
     assert!(f.run(&host).is_err());
     host.baseline
         .set("/nix/store/22222222222222222222222222222222-nixos-system-next");
-    f.approve(1, 1, f.call.capability, &host).unwrap();
+    let pending = f.task();
+    assert!(f.approve(1, 1, f.call.capability, &host).is_err());
+    assert_eq!(f.task(), pending);
     assert!(f.run(&host).is_err());
     assert_eq!(host.checks.get(), 0);
     host.baseline.set(BASE);
@@ -373,6 +375,41 @@ fn committed_results_do_not_run_again_and_cannot_be_overwritten_by_owner_evidenc
 }
 
 #[test]
+fn a_later_lost_action_does_not_prevent_retrieving_a_verified_receipt() {
+    let mut f = Fixture::new();
+    let host = TestHost::new(&f);
+    assert_eq!(f.run(&host).unwrap(), "Verified");
+    f.call.action = "second".into();
+    host.lost.set(true);
+    assert!(f.run(&host).is_err());
+    f.store
+        .update(
+            1,
+            Change::Control {
+                operation: Control::Handoff(None),
+                after: 0,
+            },
+        )
+        .unwrap();
+    f.call.handoff = 1;
+    host.baseline.set("generation-B");
+    host.lost.set(false);
+    let before = f.task();
+    assert_eq!(before.actions.len(), 2);
+    f.call.mode = Mode::Reconcile;
+    assert!(f.run(&host).is_err());
+    f.call.mode = Mode::Run;
+    f.call.action = "inspect".into();
+    assert_eq!(f.run(&host).unwrap(), "Recorded");
+    assert_eq!(f.task(), before);
+    f.store
+        .set_rule(f.call.capability, None, Some(Decision::Deny))
+        .unwrap();
+    assert!(f.run(&host).is_err());
+    assert_eq!((host.calls.get(), host.checks.get()), (2, 0));
+}
+
+#[test]
 fn wrong_peer_scope_generation_version_policy_or_directory_blocks_even_the_first_start() {
     let mut f = Fixture::new();
     let host = TestHost::new(&f);
@@ -414,6 +451,49 @@ fn wrong_peer_scope_generation_version_policy_or_directory_blocks_even_the_first
     assert!(f.run(&host).is_err());
     assert_eq!(host.calls.get(), 0);
     assert_eq!(f.task(), original);
+}
+
+#[test]
+fn a_lost_read_cannot_be_approved_on_a_different_baseline_after_handoff() {
+    let mut f = Fixture::fresh(false);
+    let cap = f.call.capability;
+    let host = TestHost::new(&f);
+    f.approve(1, 0, cap, &host).unwrap();
+    host.lost.set(true);
+    assert!(f.run(&host).is_err());
+    f.store
+        .update(
+            1,
+            Change::Control {
+                operation: Control::Handoff(None),
+                after: 0,
+            },
+        )
+        .unwrap();
+    f.call.handoff = 1;
+    f.call.mode = Mode::Reconcile;
+    host.lost.set(false);
+    host.baseline.set("generation-B");
+    let before = fs::read(f.root.join("tasks.json")).unwrap();
+    let blocked = authorize(&f.task(), &[], cap, host.baseline.get()).unwrap_err();
+    assert!(
+        blocked.to_string().contains("baseline changed"),
+        "{blocked}"
+    );
+    assert!(f.approve(1, 1, cap, &host).is_err());
+    assert!(f.run(&host).is_err());
+    assert_eq!(fs::read(f.root.join("tasks.json")).unwrap(), before);
+    assert_eq!((host.calls.get(), host.checks.get()), (1, 0));
+
+    host.baseline.set("generation-A");
+    f.approve(1, 1, cap, &host).unwrap();
+    assert_eq!(f.run(&host).unwrap(), "Reconciled");
+    assert_eq!((host.calls.get(), host.checks.get()), (1, 1));
+
+    // A resolved read does not bind a later, distinct owner action.
+    host.baseline.set("generation-B");
+    f.approve(1, 1, cap, &host).unwrap();
+    assert!(f.task().authority.approved(cap, "generation-B"));
 }
 
 #[test]

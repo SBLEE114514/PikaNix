@@ -51,11 +51,12 @@ pub(super) fn run(out: &mut impl Write, args: &ArgMatches) -> Result<()> {
     let ping = args.get_flag("ping");
     let confirmed = ping && socket && gateway::ping().is_ok();
     let manual = |cap| preference_for(rules, None, cap);
-    let eligible = |cap: &Capability| {
-        access.as_ref().is_some_and(|caps| caps.contains(cap)) && manual(*cap) != Decision::Deny
+    let denied = |cap: Capability| {
+        access.as_ref().is_some_and(|caps| !caps.contains(&cap)) || manual(cap) == Decision::Deny
     };
+    let eligible = |cap: &Capability| access.is_some() && !denied(*cap);
 
-    let unfinished = super::plan::overview(out, snapshot.as_ref())?;
+    let defer_new_check = super::plan::overview(out, snapshot.as_ref(), denied)?;
     if let Some(caps) = &access {
         let ask = caps.iter().filter(|&&c| manual(c) == Decision::Ask).count();
         let allow = caps
@@ -106,11 +107,7 @@ pub(super) fn run(out: &mut impl Write, args: &ArgMatches) -> Result<()> {
         )?;
         for cap in REGISTRY {
             let pin = format!("{}@{}", cap.name(), cap.version());
-            let system = match &access {
-                None => "unknown",
-                Some(caps) if caps.contains(&cap) => "yes",
-                Some(_) => "no",
-            };
+            let system = super::capability::permission(access.as_deref(), cap);
             writeln!(
                 out,
                 "{pin:<33} {system:<8} {:<8} {}",
@@ -129,7 +126,7 @@ pub(super) fn run(out: &mut impl Write, args: &ArgMatches) -> Result<()> {
         !ping || confirmed,
         "executor response not confirmed (unavailable, busy or incompatible)"
     );
-    if socket && !unfinished {
+    if socket && !defer_new_check {
         let mut checks: Vec<_> = HEALTH.into_iter().filter(eligible).collect();
         if checks.is_empty() && eligible(&Capability::CurrentSystem) {
             checks.push(Capability::CurrentSystem);
@@ -210,7 +207,7 @@ pub(super) fn run(out: &mut impl Write, args: &ArgMatches) -> Result<()> {
             } else {
                 writeln!(out, "Inspect with pikanix task show {id}")?;
             }
-        } else if socket && !unfinished && eligible(&cap) {
+        } else if socket && !defer_new_check && eligible(&cap) {
             writeln!(
                 out,
                 "Start a new saved trial with pikanix env try {} (runs immediately if allowed).",

@@ -169,6 +169,7 @@ fn managed_instructions_distinguish_fencing_from_readonly_recovery() {
         "{old}"
     );
     assert!(old.contains("task handoff 1 --after 0"));
+    assert!(!old.contains("capability reconcile"));
     let detail = s.ok(&["action", "show", "1", "before"]);
     assert!(
         detail.contains("Source: local executor")
@@ -176,7 +177,14 @@ fn managed_instructions_distinguish_fencing_from_readonly_recovery() {
     );
     assert!(detail.contains("Started") && detail.contains("42"));
     s.ok(&["task", "handoff", "1", "--after", "0"]);
+    let before = fs::read(s.file()).unwrap();
     let later = show();
+    let (review, _) = later.split_once("capability reconcile").unwrap();
+    assert!(
+        review.contains("pikanix policy explain 1 nixos.current-system --version 1"),
+        "{later}"
+    );
+    assert_eq!(before, fs::read(s.file()).unwrap());
     assert!(
         !later.contains("task handoff")
             && later.contains(

@@ -4,26 +4,47 @@ use super::diff;
 use crate::{
     application::plan::{check_action, tracking::Phase},
     domain::{capability::Capability, evidence::Facts, task::Task},
-    storage::json::{CheckGroup, Store},
+    storage::json::{CheckGroup, PlanningSnapshot, Store},
 };
 use anyhow::{Context, Result, ensure};
-use std::{collections::HashMap, io::Write};
+use std::{collections::HashMap, io::Write, path::Path};
 
-pub(super) fn report(out: &mut impl Write, id: u64, from_store: bool) -> Result<()> {
-    let snapshot = Store::local()?
+fn history() -> Result<PlanningSnapshot> {
+    Store::local()?
         .existing_snapshot()?
-        .context("no tracked baseline saved")?;
-    let tasks = &snapshot.tasks;
-    let (first, root) = snapshot
+        .context("no tracked baseline saved")
+}
+
+fn baseline(snapshot: &PlanningSnapshot, id: u64) -> Result<(&CheckGroup, &str)> {
+    snapshot
         .checks
         .iter()
         .find_map(|group| match &group.tracking.as_ref()?.phase {
-            Phase::Before(root) if group.id == id => Some((group, root)),
+            Phase::Before(root) if group.id == id => Some((group, root.as_str())),
             _ => None,
         })
         .with_context(|| {
             format!("expected a tracked baseline for check #{id}, inspect pikanix plan history")
-        })?;
+        })
+}
+
+pub(super) fn preview(out: &mut impl Write, id: u64, all: bool) -> Result<()> {
+    let snapshot = history()?;
+    let (first, candidate) = baseline(&snapshot, id)?;
+    let (running, _) = first
+        .observed(&snapshot.tasks, Capability::Generations)
+        .context("preview needs verified system generations in the tracked baseline")?;
+    writeln!(
+        out,
+        "Tracked change #{id}. Comparing the saved running system with the proposed candidate. Current state and activation unverified."
+    )?;
+    super::preview::installed(out, Path::new(running), Path::new(candidate), all)
+}
+
+pub(super) fn report(out: &mut impl Write, id: u64, from_store: bool) -> Result<()> {
+    let snapshot = history()?;
+    let tasks = &snapshot.tasks;
+    let (first, root) = baseline(&snapshot, id)?;
 
     writeln!(out, "Tracked change #{id} (saved observations only)")?;
     writeln!(out, "Unverified candidate path: {root}")?;
@@ -78,6 +99,12 @@ pub(super) fn report(out: &mut impl Write, id: u64, from_store: bool) -> Result<
     )?;
     let Some(last) = latest else {
         writeln!(out, "No follow-up check recorded. Change effects: unknown.")?;
+        if first.observed(tasks, Capability::Generations).is_some() {
+            writeln!(
+                out,
+                "If both outputs publish declarations, preview the proposal with pikanix plan preview --change {id} --from-store"
+            )?;
+        }
         ensure!(
             !from_store,
             "System declarations unknown without a follow-up comparison"

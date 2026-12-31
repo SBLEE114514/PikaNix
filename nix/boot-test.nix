@@ -170,6 +170,11 @@
         assert "Candidate declared configuration revision: " + "2" * 40 in tracked, tracked
         assert "Configured system services: pikanix-monitor.service" in tracked, tracked
         assert "pikanix-monitor.service: running" in tracked, tracked
+        proposal_cmd = as_alice("pikanix plan preview --change 1 --from-store --all")
+        saved = machine.succeed(as_alice("sha256sum .local/state/pikanix/tasks.json"))
+        proposal_preview = machine.succeed(proposal_cmd)
+        assert "Tracked change #1" in proposal_preview and proposal_preview.endswith(preview), proposal_preview
+        assert machine.succeed(as_alice("sha256sum .local/state/pikanix/tasks.json")) == saved
         cap = "systemd.critical-services"
         task = machine.succeed(as_alice(
             "pikanix task create --goal status --scope systemd:critical-services --read-only --constraint local --acceptance checked"
@@ -355,6 +360,8 @@
         plain = machine.succeed(as_alice("pikanix plan diff 1 2"))
         assert change_state in plain and "System declarations" not in plain, plain
         report = machine.succeed(as_alice("pikanix plan report --change 1 --from-store"))
+        assert machine.succeed(proposal_cmd) == proposal_preview
+        machine.fail(as_alice("pikanix plan preview --change 2 --from-store"))
         assert "Check #1 Baseline   Boot 1   3/3 verified" in report, report
         assert "Check #2 After reboot   Boot 2   3/3 verified" in report, report
         assert change_state in report and "Revision: different. Lock digest: match." in report, report
@@ -404,6 +411,7 @@
         assert "pikanix-monitor.service: inactive -> running" in plain_report, plain_report
         assert "Local declarations" not in plain_report and "application health: unverified" in plain_report, plain_report
         saved_change = machine.succeed(as_alice("pikanix plan report --change 1 --from-store"))
+        assert machine.succeed(proposal_cmd) == proposal_preview
         assert saved_change.startswith(plain_report), saved_change
         original_pair, prior_pair = saved_change.split("Local declarations: check #2 -> check #3")
         assert "Local declarations: check #1 -> check #3" in original_pair, saved_change

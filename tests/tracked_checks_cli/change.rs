@@ -1,6 +1,80 @@
 use super::*;
 
 const REPORT: &[&str] = &["plan", "report", "--change", "1"];
+const PREVIEW: &[&str] = &["plan", "preview", "--from-store", "--change", "1"];
+
+#[test]
+fn tracked_preview_requires_a_baseline_and_explicit_store_access() {
+    let s = State::new();
+    for invalid in [
+        &["--change", "1"][..],
+        &["--change", "1", "--config"],
+        &["--from-store", "--config", "--change", "1"],
+        &["--config", "--change", "1", ORIGINAL, CANDIDATE],
+        &["--from-store", "--change", "0"],
+        &["--from-store", "--change", "1", ORIGINAL, CANDIDATE],
+        &["--from-store", "--change", "1", ORIGINAL],
+        &["--from-store", ORIGINAL],
+        &[],
+    ] {
+        let result = s
+            .cli(&[&["plan", "preview"][..], invalid].concat())
+            .output()
+            .unwrap();
+        assert_eq!(result.status.code(), Some(2), "{invalid:?}: {result:?}");
+    }
+    let result = s.cli(PREVIEW).output().unwrap();
+    assert!(!result.status.success() && result.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("no tracked baseline"));
+    assert!(!s.file().parent().unwrap().exists());
+    let _socket = local_socket(&s);
+    terminal(&s, &["plan", "check", GENERATIONS, SERVICES], "");
+    let before = fs::read(s.file()).unwrap();
+    let result = s.cli(PREVIEW).output().unwrap();
+    assert!(!result.status.success() && result.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("expected a tracked baseline"));
+    assert_eq!(before, fs::read(s.file()).unwrap());
+}
+
+#[test]
+fn tracked_preview_never_substitutes_a_later_boot_or_missing_evidence() {
+    let s = State::new();
+    let _socket = local_socket(&s);
+    track(&s);
+    let before = fs::read(s.file()).unwrap();
+    let result = s.cli(PREVIEW).output().unwrap();
+    assert!(!result.status.success() && result.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("verified system generations"));
+    assert_eq!(before, fs::read(s.file()).unwrap());
+    let mut data = state(&s);
+    observe(&mut data, 0, ORIGINAL, ORIGINAL, json!([]));
+    save(&s, &data);
+    let report = s.ok(REPORT);
+    assert!(
+        report.contains("pikanix plan preview --change 1 --from-store"),
+        "{report}"
+    );
+    let first = s.cli(PREVIEW).arg("--all").output().unwrap();
+    assert!(!first.status.success());
+    assert!(String::from_utf8_lossy(&first.stderr).contains(ORIGINAL));
+
+    simulate_reboot(&s);
+    terminal(&s, &["plan", "verify", "1"], "yes\n");
+    let mut data = state(&s);
+    observe(&mut data, 1, CANDIDATE, CANDIDATE, json!([]));
+    let before = save(&s, &data);
+    let again = s.cli(PREVIEW).arg("--all").output().unwrap();
+    assert!(
+        !again.status.success() && again.stdout == first.stdout && again.stderr == first.stderr
+    );
+    let after = s
+        .cli(&["plan", "preview", "--from-store", "--change", "2"])
+        .output()
+        .unwrap();
+    assert!(!after.status.success() && after.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&after.stderr).contains("expected a tracked baseline"));
+    assert_eq!(before, fs::read(s.file()).unwrap());
+}
 
 #[test]
 fn change_report_requires_an_explicit_baseline_without_initializing_state() {

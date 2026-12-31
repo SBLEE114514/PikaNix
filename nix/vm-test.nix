@@ -115,10 +115,14 @@
         assert "pikanix plan check --reuse\n" in report, report
         assert "nix.build-probe@1" in report and "pikanix env try" not in report, report
         assert "pikanix-broken.service" not in report and "demo.service" not in report, report
+        ready_preview = overview("plan check --preview")
+        assert "3 new owner tasks" in ready_preview and ready_preview.count("NixOS: yes   Manual: ask") == 3, ready_preview
         machine.succeed(user("alice", 'test ! -e "$HOME/status-only"'))
         limited = overview("status --ping", "bob")
         assert "NixOS permits 1 of 9" in limited, limited
         assert "pikanix plan check --reuse nixos.current-system@1" in limited, limited
+        limited_preview = overview("plan check --preview --reuse", "bob")
+        assert limited_preview.count("NixOS: no") == 3 and "3 new owner tasks" in limited_preview, limited_preview
         machine.succeed(user("bob", 'test ! -e "$HOME/status-only"'))
         deny = "policy set nix.store-space --version 1 --decision deny"
         overview(deny + " --agent pika")
@@ -127,6 +131,7 @@
         partial = overview("status")
         assert "pikanix plan check --reuse nixos.system-generations@1 systemd.failed-services@1\n" in partial, partial
         assert "1 deny" in partial and "nix.store-space" not in partial, partial
+        assert "NixOS: yes   Manual: deny" in overview("plan check --preview nix.store-space@1")
 
     with subtest("local tasks stay available when the executor is stopped"):
         machine.succeed(user("alice", "systemctl --user stop pikanix-executor.service"))
@@ -262,10 +267,23 @@
         machine.fail(user("alice", f"pikanix action receipt {lost} uncertain --attempt 1 "
                                    "--outcome succeeded --evidence manual"))
         alice(f"task handoff {lost} --after 0")
+        alice(f"policy remove {build_rule}")
         check = f"capability reconcile {lost} uncertain nix.build-probe --version 1"
+        instructions = alice(f"task show {lost}")
+        review = f"pikanix policy explain {lost} nix.build-probe --version 1"
+        assert review in instructions and f"pikanix {check} --handoff 1" in instructions, instructions
+        assert instructions.index(review) < instructions.index(check), instructions
+        approval = f"policy approve {lost} {build_rule} --handoff 1"
+        assert f"Approve: pikanix {approval}" in alice(f"policy explain {lost} {build_rule}")
+        before = machine.succeed(f"sha256sum {tasks_file}")
+        code, message = machine.execute(user("alice", f"pikanix {check} --handoff 1 2>&1"))
+        assert code == 1 and "task approval required" in message, message
+        assert before == machine.succeed(f"sha256sum {tasks_file}")
+        alice(approval)
         machine.fail(user("alice", f"pikanix {check} --handoff 1"))
         machine.fail(f"nix-store --check-validity {output}")
         assert "Status: NeedsReview" in alice(f"task show {lost}")
+        alice(f"policy set {build_rule} --decision allow")
 
     with subtest("revocation fences a running build even when Nix finishes the job"):
         held = alice(create + "nix:probe")
@@ -536,5 +554,33 @@
         machine.fail(user("alice", f"pikanix capability run {repair} second {restart}"))
         assert invocation("alice") == new and invocation("bob") == untouched
         assert machine.succeed("readlink /run/current-system").strip() == current
+
+    with subtest("a denied check leaves the original tasks visible and offers a permitted scope"):
+        def bob_check(cmd: str, answer: str, expected: int) -> str:
+            terminal = f"printf '%s\\n' {answer} | timeout 30 script -qec {shlex.quote(cmd)} /dev/null"
+            code, transcript = machine.execute(user("bob", terminal))
+            assert code == expected, transcript
+            return transcript
+
+        denied_check = bob_check("pikanix plan check", "no", 1)
+        assert "Check #1 saved" in denied_check and denied_check.count("system policy denies") == 3, denied_check
+        bob_state = user("bob", "sha256sum .local/state/pikanix/tasks.json")
+        original = machine.succeed(bob_state)
+        scope_hint = "pikanix plan check --reuse nixos.current-system@1"
+        reuse_preview = machine.succeed(user("bob", "pikanix plan check --preview --reuse"))
+        assert "Check #1   0/3 verified" in reuse_preview and reuse_preview.count("NixOS: no") == 3, reuse_preview
+        allowed_preview = machine.succeed(user("bob", scope_hint + " --preview"))
+        assert "1 new owner task." in allowed_preview and "NixOS: yes   Manual: allow" in allowed_preview, allowed_preview
+        for _ in range(2):
+            report = machine.succeed(user("bob", "pikanix status --ping"))
+            assert "All pending steps currently denied" in report and "pikanix policy explain" in report, report
+            assert "pikanix plan report --check 1" in report and "plan resume 1" not in report, report
+            assert scope_hint in report and "3 pending" in report, report
+        assert "No tasks created." in bob_check(scope_hint, "no", 0)
+        assert machine.succeed(bob_state) == original
+        accepted = bob_check(scope_hint, "yes", 0)
+        assert "Check #2 saved" in accepted and current in accepted, accepted
+        history = machine.succeed(user("bob", "pikanix plan history"))
+        assert "Check #1   0/3 verified   3 pending" in history and "Check #2   1/1 verified" in history, history
   '';
 }

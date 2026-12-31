@@ -33,15 +33,18 @@ PikaNix 把每项任务的目标、授权和执行证据保存在本机。关闭
 ```sh
 cargo build --locked
 ./target/debug/pikanix status
+./target/debug/pikanix plan check --preview
 ./target/debug/pikanix capability list
 ./target/debug/pikanix capability show nixos.system-generations
 ```
+
+`plan check --preview` 显示三项默认检查的读取范围、系统许可和手工规则。加 `--reuse` 可以先看是否有匹配的未完成组。两种预览都不会联系执行器。
 
 `status` 列出本机保存的检查进度、当前用户的系统许可和执行器套接字状态。用 `status --all` 查看每项能力的系统配置和手工操作规则。`capability show` 中的 `Scope`、`Effect` 和 `Authorization` 分别说明操作范围、效果和授权要求。**这些命令不会创建任务或执行系统检查。** 首次查看 `plan history`、`task list` 或 `policy list` 也不会创建状态目录。
 
 | 你想做什么 | 从这里开始 |
 | --- | --- |
-| 先看看具体会查什么、需要哪些权限 | [预览本地计划](#预览本地计划) |
+| 在临时目录创建可编辑的计划 | [预览本地计划](#预览本地计划) |
 | 在已配置的机器上直接查看结果 | [检查系统](#检查系统) |
 | 找到中断前的任务并继续 | [计划与恢复](#计划与恢复) |
 
@@ -122,7 +125,9 @@ pikanix plan check
 
 服务可能已经停了，却没出现在失败列表里。[配置关键服务](./docs/diagnostics.md#检查指定的关键服务)后，用 `pikanix plan track --critical candidate.json` 让每次核验都带上这项检查。`running -> inactive` 表示 systemd 观察到服务从运行变为未活动。应用是否可用仍需另行验证。
 
-想回顾整次变更，用 `pikanix plan report --change 1` 查看同一基线下的临时试用、重启与恢复记录。将 `1` 换成基线组号。加 `--from-store` 可关联本机仍保留的系统声明，不会重新执行检查。
+如果两边的系统都发布了声明，可用 `pikanix plan preview --change 1 --from-store` 比较基线记录中的运行系统和原候选。下例中的 `1` 是基线组号。
+
+想回顾整次变更，用 `pikanix plan report --change 1` 查看同一基线下的临时试用、重启与恢复记录。加 `--from-store` 可关联本机仍保留的系统声明，不会重新执行检查。
 
 > [!WARNING]
 > 管理员操作默认关闭。准备切换或回退时，加 `--preview` 可先看影响，不保存审批请求。[临时激活](./docs/activation.md)会立刻切换运行系统。[更改默认启动项](./docs/boot.md)会持久修改系统配置档和 EFI 分区，只支持特定的 systemd-boot 布局，不会自动重启。两者都可能执行特权脚本。每次变更和回退都需单独批准。管理员可用 [`pikanix activation recovery`](./docs/activation.md#查找回退目标) 分别检查当前可预览的运行时与启动回退选项，不会保存请求。

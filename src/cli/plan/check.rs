@@ -24,7 +24,13 @@ pub(super) fn run(out: &mut impl Write, args: &ArgMatches) -> Result<()> {
         None => plan::HEALTH.to_vec(),
         Some(pins) => selection(pins, &plan::OPTIONS)?,
     };
-    start(out, &Store::local()?, caps, args.get_flag("reuse"), None)
+    let store = Store::local()?;
+    let reuse = args.get_flag("reuse");
+    if args.get_flag("preview") {
+        require_read_only(&caps)?;
+        return super::history::preview_check(out, &store, &caps, reuse);
+    }
+    start(out, &store, caps, reuse, None)
 }
 
 pub(in crate::cli) fn workflow(
@@ -35,6 +41,14 @@ pub(in crate::cli) fn workflow(
     start(out, store, revision.resolve()?, true, Some(&revision.id))
 }
 
+fn require_read_only(caps: &[Capability]) -> Result<()> {
+    ensure!(
+        caps.iter().all(|cap| cap.read_only()),
+        "plan check accepts read-only capabilities only"
+    );
+    Ok(())
+}
+
 fn start(
     out: &mut impl Write,
     store: &Store,
@@ -42,10 +56,7 @@ fn start(
     reuse: bool,
     workflow: Option<&str>,
 ) -> Result<()> {
-    ensure!(
-        caps.iter().all(|cap| cap.read_only()),
-        "plan check accepts read-only capabilities only"
-    );
+    require_read_only(&caps)?;
     require_terminal()?;
     if let Some(id) = workflow {
         writeln!(
@@ -60,9 +71,9 @@ fn start(
             "workflow store disappeared"
         );
         if let Some(saved) = &snapshot
-            && super::history::resume_matching(out, store, saved, &caps)?
+            && let Some(check) = super::history::matching(saved, &caps)?
         {
-            return Ok(());
+            return super::history::resume_saved(out, store, saved, check);
         }
         require_executor()?;
         writeln!(

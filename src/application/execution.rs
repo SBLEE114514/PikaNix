@@ -330,7 +330,7 @@ pub(crate) fn approve(
         reviewed_baseline.is_none_or(|expected| expected == baseline),
         "baseline changed during review"
     );
-    check_target(t, cap, &baseline)?;
+    check_target(t, cap, &baseline, t.actions.last())?;
     if !t.authority.approved(cap, &baseline) {
         t.authority.invalidate()?;
         t.authority.approval = Some(Approval {
@@ -341,13 +341,28 @@ pub(crate) fn approve(
     Ok(())
 }
 
-fn check_target(t: &Task, cap: Capability, baseline: &str) -> Result<()> {
-    if cap.requires_receipt()
-        && let Some(original) = t.actions.first()
-    {
+fn check_target(
+    t: &Task,
+    cap: Capability,
+    baseline: &str,
+    selected: Option<&Action>,
+) -> Result<()> {
+    // Restarts and trials have only one target. For other tasks only
+    // an unresolved managed action still needs its original baseline.
+    let target = if cap.requires_receipt() {
+        t.actions.first()
+    } else {
+        selected.filter(|action| {
+            action
+                .execution
+                .as_ref()
+                .is_some_and(|exec| exec.checked.is_none())
+        })
+    };
+    if let Some(original) = target {
         ensure!(
             original.execution.is_some() && original.intent.baseline == baseline,
-            "target or baseline changed"
+            "target or baseline changed; inspect the original action before continuing"
         );
     }
     Ok(())
@@ -359,7 +374,17 @@ pub(crate) fn authorize(
     cap: Capability,
     baseline: &str,
 ) -> Result<()> {
-    check_target(t, cap, baseline)?;
+    authorize_action(t, rules, cap, baseline, t.actions.last())
+}
+
+fn authorize_action(
+    t: &Task,
+    rules: &[Preference],
+    cap: Capability,
+    baseline: &str,
+    selected: Option<&Action>,
+) -> Result<()> {
+    check_target(t, cap, baseline, selected)?;
     let decision = decide(rules, t, cap);
     decision.check_for(cap)?;
     match decision {
@@ -385,8 +410,10 @@ fn reserve(
     check_scope(t, call.capability)?;
     let rule = system_rule(host, peer, call.capability)?;
     let baseline = host.baseline(&rule)?;
-    authorize(t, rules, call.capability, &baseline)?;
     let existing = t.actions.iter().find(|a| a.intent.id == call.action);
+    // A request for a verified receipt can predate a different incomplete
+    // operation on this task. Check its own target and the current policy.
+    authorize_action(t, rules, call.capability, &baseline, existing)?;
     if let Some(action) = existing {
         let execution = action
             .execution

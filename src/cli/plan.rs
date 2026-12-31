@@ -317,6 +317,8 @@ pub fn command() -> Command {
         .subcommand(
             Command::new("check")
                 .about("Review and run local read-only checks as owner")
+                .arg(Arg::new("preview").long("preview").action(clap::ArgAction::SetTrue)
+                    .help("Show scope and current access without creating tasks or contacting the executor"))
                 .arg(Arg::new("reuse").long("reuse").action(clap::ArgAction::SetTrue)
                     .help("Review the latest unfinished check with these exact steps or confirm a new group"))
                 .arg(pins().required(false)),
@@ -346,10 +348,13 @@ pub fn command() -> Command {
         .subcommand(
             Command::new("preview")
                 .about("Compare local Nix exports or system declarations without activation")
-                .arg(from_store())
+                .arg(from_store().help("Read local NixOS declarations from two exact Store paths or a tracked --change"))
                 .arg(Arg::new("config").long("config").action(clap::ArgAction::SetTrue).help("Compare evaluated declarations from the flake lib.preview function"))
-                .arg(Arg::new("before").required(true).value_name("BEFORE").value_parser(clap::value_parser!(PathBuf)))
-                .arg(Arg::new("after").required(true).value_name("AFTER").value_parser(clap::value_parser!(PathBuf)))
+                .arg(super::positive("change").required(false).long("change").value_name("BASELINE")
+                    .requires("from-store").conflicts_with_all(["before", "after", "config"])
+                    .help("Compare the original observed running system and tracked candidate in the local Store"))
+                .arg(Arg::new("before").required_unless_present("change").value_name("BEFORE").value_parser(clap::value_parser!(PathBuf)))
+                .arg(Arg::new("after").required_unless_present("change").value_name("AFTER").value_parser(clap::value_parser!(PathBuf)))
                 .arg(Arg::new("all").long("all").action(clap::ArgAction::SetTrue)
                     .help("Show all changed paths instead of the five largest on each side")),
         )
@@ -443,6 +448,13 @@ pub fn run(args: &ArgMatches) -> Result<()> {
         return verify::resume(&mut out, m);
     }
     if op == "preview" {
+        if let Some(id) = m.get_one::<u64>("change") {
+            ensure!(
+                m.get_flag("from-store"),
+                "change previews require explicit --from-store"
+            );
+            return change::preview(&mut out, *id, m.get_flag("all"));
+        }
         let render = if m.get_flag("from-store") {
             preview::installed
         } else if m.get_flag("config") {
