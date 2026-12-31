@@ -127,7 +127,7 @@ pikanix plan check
 
 如果两边的系统都发布了声明，可用 `pikanix plan preview --change 1 --from-store` 比较基线记录中的运行系统和原候选。下例中的 `1` 是基线组号。
 
-想回顾整次变更，用 `pikanix plan report --change 1` 查看同一基线下的临时试用、重启与恢复记录。加 `--from-store` 可关联本机仍保留的系统声明，不会重新执行检查。
+想回顾整次变更，用 `pikanix plan report --change 1` 查看同一基线下的临时试用、重启与恢复记录。加 `--from-store` 可关联本机仍保留的系统声明。本地脚本可改用 [`--json` 读取各次核验摘要](./docs/tracked-checks.md#用脚本回看一次变更)。两种方式都不会重跑检查。
 
 > [!WARNING]
 > 管理员操作默认关闭。准备切换或回退时，加 `--preview` 可先看影响，不保存审批请求。[临时激活](./docs/activation.md)会立刻切换运行系统。[更改默认启动项](./docs/boot.md)会持久修改系统配置档和 EFI 分区，只支持特定的 systemd-boot 布局，不会自动重启。两者都可能执行特权脚本。每次变更和回退都需单独批准。管理员可用 [`pikanix activation recovery`](./docs/activation.md#查找回退目标) 分别检查当前可预览的运行时与启动回退选项，不会保存请求。

@@ -1,12 +1,14 @@
 //! One saved change, ordered by check creation. Only --from-store opens
 //! anything beyond the validated private snapshot.
-use super::diff;
+use super::{diff, history::Check};
 use crate::{
     application::plan::{check_action, tracking::Phase},
+    cli::report::matches_running,
     domain::{capability::Capability, evidence::Facts, task::Task},
     storage::json::{CheckGroup, PlanningSnapshot, Store},
 };
 use anyhow::{Context, Result, ensure};
+use serde_json::json;
 use std::{collections::HashMap, io::Write, path::Path};
 
 fn history() -> Result<PlanningSnapshot> {
@@ -41,6 +43,63 @@ pub(super) fn preview(out: &mut impl Write, id: u64, all: bool) -> Result<()> {
     super::preview::installed(out, Path::new(running), Path::new(candidate), all)
 }
 
+// Number boots inside this report only. Unrelated groups cannot affect the
+// order or supply evidence, even when they refer to the same candidate.
+fn linked(
+    snapshot: &PlanningSnapshot,
+    id: u64,
+) -> impl Iterator<Item = (&CheckGroup, &Phase, usize)> {
+    let mut boots = HashMap::new();
+    snapshot.checks.iter().filter_map(move |group| {
+        let tracking = group.tracking.as_ref()?;
+        if group.id != id && !tracking.phase.follows(id) {
+            return None;
+        }
+        let next = boots.len() + 1;
+        let boot = *boots.entry(&tracking.boot).or_insert(next);
+        Some((group, &tracking.phase, boot))
+    })
+}
+
+pub(super) fn json(out: &mut impl Write, id: u64) -> Result<()> {
+    let snapshot = history()?;
+    let (first, root) = baseline(&snapshot, id)?;
+    let tasks = &snapshot.tasks;
+    let generations = Capability::Generations;
+    let original = first.observed(tasks, generations).map(|o| o.0);
+    let mut previous = None;
+    let mut observations = Vec::new();
+    for (group, _, boot) in linked(&snapshot, id) {
+        let [booted, running, profile, entry] =
+            diff::candidate_matches(group.task(tasks, generations), root).unwrap_or([None; 4]);
+        let system = group.observed(tasks, generations).map(|o| o.0);
+        let same = |path: Option<&str>| matches_running(system?, path?);
+        let services = |cap| same(group.observed(tasks, cap).map(|o| o.0));
+        observations.push(json!({
+            "boot": boot,
+            "report": Check::read(&snapshot, group)?.summary_json(),
+            "matches_candidate": {
+                "booted": booted,
+                "running": running,
+                "system_profile": profile,
+                "boot_entry": entry,
+            },
+            "running_matches_baseline": if group.id == id { None } else { same(original) },
+            "running_matches_previous_follow_up": same(previous),
+            "failed_services_on_same_system": services(Capability::FailedServices),
+            "critical_services_on_same_system": services(Capability::CriticalServices),
+        }));
+        if group.id != id {
+            // A missing follow-up observation must break the comparison chain.
+            previous = system;
+        }
+    }
+    let report =
+        json!({"kind":"saved_change", "schema":1, "baseline":id, "observations":observations});
+    serde_json::to_writer(&mut *out, &report)?;
+    Ok(writeln!(out)?)
+}
+
 pub(super) fn report(out: &mut impl Write, id: u64, from_store: bool) -> Result<()> {
     let snapshot = history()?;
     let tasks = &snapshot.tasks;
@@ -52,34 +111,35 @@ pub(super) fn report(out: &mut impl Write, id: u64, from_store: bool) -> Result<
         out,
         "Paths compared with the candidate. Failed = observed failed services. Boot numbers are local to this report."
     )?;
-    let mut boots = HashMap::new();
     let mut latest = None;
-    for group in &snapshot.checks {
-        let Some(t) = &group.tracking else { continue };
-        if group.id != id && !t.phase.follows(id) {
-            continue;
-        }
-        let phase = match t.phase {
+    for (group, phase, boot) in linked(&snapshot, id) {
+        let phase = match phase {
             Phase::Before(_) => "Baseline",
             Phase::Live(_) => "Live",
             Phase::After(_) => "After reboot",
             Phase::Recovery(_) => "Recovery check",
         };
-        let number = boots.len() + 1;
-        let boot = boots.entry(&t.boot).or_insert(number);
         let missing: Vec<_> = group
             .steps
             .iter()
             .filter(|(_, cap)| group.observed(tasks, *cap).is_none())
             .map(|(_, cap)| cap.name())
             .collect();
-        let verified = group.steps.len() - missing.len();
+        let verified = Check::read(&snapshot, group)?.verified;
+        let structured = group.steps.len() - missing.len();
         writeln!(
             out,
             "Check #{} {phase}   Boot {boot}   {verified}/{} verified",
             group.id,
             group.steps.len()
         )?;
+        if verified != structured {
+            writeln!(
+                out,
+                "  {structured}/{} structured observations. Legacy text cannot establish the missing results.",
+                group.steps.len()
+            )?;
+        }
         if !missing.is_empty() {
             writeln!(out, "  Missing evidence: {}", missing.join(", "))?;
         }

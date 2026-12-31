@@ -410,6 +410,23 @@
         assert "Running vs previous: different" in plain_report and "Running vs baseline: match" in plain_report, plain_report
         assert "pikanix-monitor.service: inactive -> running" in plain_report, plain_report
         assert "Local declarations" not in plain_report and "application health: unverified" in plain_report, plain_report
+        summary = machine.succeed(as_alice("pikanix plan report --change 1 --json"))
+        assert not any(value in summary for value in ("/nix/store", "pikanix-monitor", "systemctl", "ignore this receipt"))
+        timeline = json.loads(summary)
+        assert timeline["kind"] == "saved_change" and timeline["schema"] == 1 and timeline["baseline"] == 1
+        observations = timeline["observations"]
+        assert [row["boot"] for row in observations] == [1, 2, 3]
+        assert [row["matches_candidate"]["running"] for row in observations] == [False, True, False]
+        assert [row["matches_candidate"]["booted"] for row in observations] == [False, True, False]
+        assert [row["running_matches_baseline"] for row in observations] == [None, False, True]
+        assert [row["running_matches_previous_follow_up"] for row in observations] == [None, None, False]
+        for index, row in enumerate(observations, 1):
+            single = machine.succeed(as_alice(f"pikanix plan report --check {index} --json"))
+            assert row["report"] == json.loads(single)
+            assert row["critical_services_on_same_system"] and row["failed_services_on_same_system"]
+            expected_states = {"inactive": 1, "running": 1} if index == 2 else {"running": 1}
+            assert row["report"]["steps"][2]["finding"]["counts"] == expected_states
+        machine.fail(as_alice("pikanix plan report --change 1 --from-store --json"))
         saved_change = machine.succeed(as_alice("pikanix plan report --change 1 --from-store"))
         assert machine.succeed(proposal_cmd) == proposal_preview
         assert saved_change.startswith(plain_report), saved_change

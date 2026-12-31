@@ -165,7 +165,7 @@ fn body(baseline: &str, facts: &Facts) -> String {
 
 // Old records may use arbitrary baseline labels. Preserve those records
 // without treating their labels as evidence for a system comparison.
-fn matches_running(baseline: &str, path: &str) -> Option<bool> {
+pub(super) fn matches_running(baseline: &str, path: &str) -> Option<bool> {
     system_output(baseline).ok()?;
     system_output(path).ok()?;
     Some(baseline == path)

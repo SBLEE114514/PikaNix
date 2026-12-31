@@ -45,13 +45,13 @@ pub(super) struct Check<'a> {
     tracking: Option<&'a Tracking>,
     rows: Vec<(&'a Task, Capability)>,
     pending: Vec<(&'a Task, Capability)>,
-    verified: usize,
+    pub(super) verified: usize,
     blocked: usize,
     closed: usize,
 }
 
 impl<'a> Check<'a> {
-    fn read(snapshot: &'a PlanningSnapshot, group: &'a CheckGroup) -> Result<Self> {
+    pub(super) fn read(snapshot: &'a PlanningSnapshot, group: &'a CheckGroup) -> Result<Self> {
         let mut check = Self {
             id: group.id,
             tracking: group.tracking.as_ref(),
@@ -164,7 +164,7 @@ impl<'a> Check<'a> {
 
     // This is a one-way report. No action input, disclosure permission,
     // serialized storage record or task text belongs in the public format.
-    fn json(&self, out: &mut impl Write) -> Result<()> {
+    pub(super) fn summary_json(&self) -> serde_json::Value {
         let tracking = self.tracking.map(|t| {
             let (phase, baseline) = match &t.phase {
                 Phase::Before(_) => ("baseline", self.id),
@@ -189,7 +189,7 @@ impl<'a> Check<'a> {
                 })
             })
             .collect::<Vec<_>>();
-        let report = json!({
+        json!({
             "kind": "saved_check",
             "schema": 1,
             "check": self.id,
@@ -202,8 +202,11 @@ impl<'a> Check<'a> {
                 "closed_without_verification": self.closed,
             },
             "steps": steps,
-        });
-        serde_json::to_writer(&mut *out, &report)?;
+        })
+    }
+
+    fn json(&self, out: &mut impl Write) -> Result<()> {
+        serde_json::to_writer(&mut *out, &self.summary_json())?;
         Ok(writeln!(out)?)
     }
 }

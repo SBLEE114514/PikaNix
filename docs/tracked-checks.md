@@ -58,6 +58,36 @@ pikanix plan preview --change 1 --from-store
 
 需要查看[系统产物发布的声明](./diagnostics.md#从本机系统产物读取声明)时，运行 `pikanix plan report --change 1 --from-store`。程序按相应组已核验的运行路径，分别对比基线与最新组、前次与最新组的本机声明，并关联服务变化。此时读取的是本机仍保留的产物。声明不能认证实际构建输入。若还没有后续组、缺少运行路径、已回收产物或无法安全读取和关联声明，命令保留普通历史报告，指出未知部分并以非零状态退出。不会重新执行检查。
 
+## 用脚本回看一次变更
+
+在同一个本地账号中，用基线组号读取变更记录。以下示例需要 Bash 和 jq，列出每次核验的组号、启动序号、所处阶段、运行系统是否符合候选，以及未开始的任务数。
+
+```bash
+set -o pipefail
+pikanix plan report --change 1 --json |
+  jq -e 'select(.kind == "saved_change" and .schema == 1)
+    | .observations
+    | map({check: .report.check, boot, phase: .report.tracking.phase,
+           running: .matches_candidate.running, pending: .report.progress.pending})'
+```
+
+命令只读本地记录，不能与 `--from-store` 同用。它不查询执行器或当前主机，也不需要候选产物还在磁盘上。没有基线、指定了后续组号或记录校验失败时，命令不输出报告并返回非零。退出码 0 只表示读取成功。
+
+格式 `saved_change` 版本 1 的 `baseline` 是基线组号。`observations` 按建组顺序列出基线和直接关联的检查组，包含未完成组。只有第一项时还没有后续核验。布尔字段的 `null` 表示未知或不适用。
+
+| 字段 | 含义 |
+| --- | --- |
+| `boot` | 从 1 开始的报告内启动序号。同一次启动用同一序号，不能跨报告比较。 |
+| `report` | 对应组的完整 [`saved_check` 版本 1 摘要](./diagnostics.md#本地脚本读取检查摘要)，包括步骤编号、进度和结果。 |
+| `matches_candidate` | 把启动时系统 `booted`、运行系统 `running`、系统配置档 `system_profile`、引导项候选 `boot_entry` 分别与原提议的系统路径比较。 |
+| `running_matches_baseline` | 本次运行系统是否与基线一致。基线自身留空。 |
+| `running_matches_previous_follow_up` | 与紧邻的上一次后续核验比较。第一次后续核验时留空。缺少观测时不会跳回更早的成功记录。 |
+| `failed_services_on_same_system`、`critical_services_on_same_system` | 失败服务、关键服务各自的运行系统是否与本组代际检查一致。只有 `true` 支持把相应结果关联到该系统。 |
+
+受管操作已经核验但只留下旧版文字时，进度仍算 `verified`，结果标为 `legacy_text`。需要结构化观测的比较会留空。文字报告也会单列可用的结构化观测数量。
+
+摘要省略实际启动 ID、路径、服务名、任务原文和回执。组号、任务号和结果仍是本地信息，外传需另行授权。路径匹配不能证明激活或回退成功，也不能预测下次启动或证明应用健康。旧版单组 JSON、任务存储和授权格式保持不变。
+
 ## 怎样判断结果
 
 - `Running: match` 和 `Booted: different` 表示运行系统符合候选路径，本次启动使用的系统不同。系统配置档、引导项候选和下次实际启动分别判断。

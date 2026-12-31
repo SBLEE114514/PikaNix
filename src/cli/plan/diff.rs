@@ -445,15 +445,18 @@ fn compare_check(
 }
 
 pub(super) fn path_match(expected: Option<&str>, observed: Option<&str>) -> &'static str {
-    match (expected, observed) {
-        (Some(x), Some(y)) if system_output(x).is_ok() && system_output(y).is_ok() => {
-            if x == y {
-                "match"
-            } else {
-                "different"
-            }
-        }
-        _ => "Unknown",
+    relation(
+        expected
+            .zip(observed)
+            .and_then(|(a, b)| crate::cli::report::matches_running(a, b)),
+    )
+}
+
+fn relation(same: Option<bool>) -> &'static str {
+    match same {
+        Some(true) => "match",
+        Some(false) => "different",
+        None => "Unknown",
     }
 }
 
@@ -479,6 +482,10 @@ fn compare_candidate(
 }
 
 pub(super) fn candidate_paths(task: Option<&Task>, root: &str) -> Option<[&'static str; 4]> {
+    candidate_matches(task, root).map(|paths| paths.map(relation))
+}
+
+pub(super) fn candidate_matches(task: Option<&Task>, root: &str) -> Option<[Option<bool>; 4]> {
     let (
         running,
         Some(Facts::Generations {
@@ -498,7 +505,7 @@ pub(super) fn candidate_paths(task: Option<&Task>, root: &str) -> Option<[&'stat
             profile.as_deref(),
             candidate.as_ref().map(|(_, path)| path.as_str()),
         ]
-        .map(|path| path_match(Some(root), path)),
+        .map(|path| crate::cli::report::matches_running(root, path?)),
     )
 }
 

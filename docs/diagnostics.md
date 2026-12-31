@@ -71,7 +71,7 @@ pikanix plan report --last --json |
          [.steps[] | select(.progress != "verified") | {task, capability, progress}]'
 ```
 
-退出码 0 表示报告读取成功。判断是否有问题要检查各项 `finding`。同组观测可能来自不同时间，已核验的检查也可能发现故障。没有记录、指定组不存在或校验失败时返回非零，不输出报告。脚本应检查命令退出码并拒绝未知版本。任务号列表和跨组变更报告不接受 `--json`。
+退出码 0 表示报告读取成功。判断是否有问题要检查各项 `finding`。同组观测可能来自不同时间，已核验的检查也可能发现故障。没有记录、指定组不存在或校验失败时返回非零，不输出报告。脚本应检查命令退出码并拒绝未知版本。一次变更涉及多组时可用 [`plan report --change 1 --json`](./tracked-checks.md#用脚本回看一次变更)。任务号列表和 `--from-store` 不接受 `--json`。
 
 - 格式 `saved_check` 版本 1 独立于存储格式。顶层 `check` 是组号，`tracking` 在普通组为 `null`，跟踪组记录基线组号 `baseline` 和阶段 `phase`（`baseline`、`live`、`after_reboot` 或 `recovery`）。
 - `progress` 汇总四种进度。按原顺序排列的 `steps` 含任务号、能力名、版本、进度和结果摘要。`verified` 有受管核验证据，`pending` 是未启动的手工任务，`blocked` 需要核对，`closed_without_verification` 已关闭且缺少核验。进度不授予派发资格。

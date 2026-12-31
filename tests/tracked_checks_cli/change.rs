@@ -2,6 +2,73 @@ use super::*;
 
 const REPORT: &[&str] = &["plan", "report", "--change", "1"];
 const PREVIEW: &[&str] = &["plan", "preview", "--from-store", "--change", "1"];
+const JSON: &[&str] = &["plan", "report", "--change", "1", "--json"];
+
+fn change_json(s: &State) -> Vec<Value> {
+    let text = s.ok(JSON);
+    assert_eq!(text.lines().count(), 1);
+    let before = state(s);
+    for secret in [
+        "/nix/store",
+        ".service",
+        "ignore this receipt",
+        "pikanix:",
+        "inspect",
+        "Check #",
+        before["checks"][0]["tracking"]["boot"].as_str().unwrap(),
+        before["tasks"][0]["goal"].as_str().unwrap(),
+    ] {
+        assert!(!text.contains(secret), "leaked {secret}: {text}");
+    }
+    let result: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(result["kind"], "saved_change");
+    assert_eq!(result["schema"], 1);
+    assert_eq!(result["baseline"], 1);
+    let rows = result["observations"].as_array().unwrap();
+    for row in rows {
+        let id = row["report"]["check"].as_u64().unwrap();
+        let single: Value =
+            serde_json::from_str(&s.ok(&["plan", "report", "--check", &id.to_string(), "--json"]))
+                .unwrap();
+        assert_eq!(row["report"], single);
+        assert_eq!(row["report"]["tracking"]["baseline"], 1);
+    }
+    rows.clone()
+}
+
+#[test]
+fn json_requires_a_saved_baseline_and_rejects_store_access_and_bad_state_without_output() {
+    let s = State::new();
+    let reject = |args: &[&str]| {
+        let output = s.cli(args).output().unwrap();
+        assert!(
+            !output.status.success() && output.stdout.is_empty(),
+            "{output:?}"
+        );
+    };
+    reject(JSON);
+    assert!(!s.file().parent().unwrap().exists());
+    let _socket = local_socket(&s);
+    complete_baseline(&s);
+    simulate_reboot(&s);
+    terminal(&s, &["plan", "verify", "1"], "yes\n");
+    let before = fs::read(s.file()).unwrap();
+    for args in [
+        &["plan", "report", "--change", "1", "--json", "--from-store"][..],
+        &["plan", "report", "--json", "--change", "2"],
+        &["plan", "report", "--json", "--change", "1", "--last"],
+        &["plan", "report", "--change", "1", "--check", "1", "--json"],
+        &["plan", "report", "--json", "1"],
+    ] {
+        reject(args);
+    }
+    assert_eq!(fs::read(s.file()).unwrap(), before);
+    let mut data = state(&s);
+    data["checks"][1]["steps"][0]["task"] = 999.into();
+    let damaged = save(&s, &data);
+    reject(JSON);
+    assert_eq!(fs::read(s.file()).unwrap(), damaged);
+}
 
 #[test]
 fn tracked_preview_requires_a_baseline_and_explicit_store_access() {
@@ -128,6 +195,17 @@ fn change_report_preserves_missing_observations_and_does_not_query_the_executor(
         assert!(text.contains(hint), "missing {hint} in {text}");
     }
     assert!(!text.contains("Running vs baseline: match"));
+    let observations = change_json(&s);
+    assert_eq!(observations.len(), 1);
+    let initial = &observations[0];
+    assert_eq!(initial["boot"], 1);
+    assert_eq!(initial["report"]["progress"]["pending"], 2);
+    assert_eq!(
+        initial["matches_candidate"],
+        json!({"booted":null,"running":null,"system_profile":null,"boot_entry":null})
+    );
+    assert_eq!(initial["running_matches_baseline"], Value::Null);
+    assert_eq!(initial["running_matches_previous_follow_up"], Value::Null);
     let no_pair = s.cli(REPORT).arg("--from-store").output().unwrap();
     assert!(!no_pair.status.success());
     assert_eq!(no_pair.stdout, text.as_bytes());
@@ -189,6 +267,29 @@ fn change_report_follows_only_explicit_links_and_retains_history_on_store_failur
         assert!(!text.contains(hidden), "{text}");
     }
     s.fails(&["plan", "report", "--change", "2"]);
+    let observations = change_json(&s);
+    assert_eq!(observations.len(), 3);
+    for (row, (id, phase)) in
+        observations
+            .iter()
+            .zip([(1, "baseline"), (2, "live"), (5, "recovery")])
+    {
+        assert_eq!(row["report"]["check"], id);
+        assert_eq!(row["report"]["tracking"]["phase"], phase);
+        assert_eq!(row["boot"], 1);
+        assert_eq!(row["failed_services_on_same_system"], true);
+    }
+    assert_eq!(
+        observations[1]["matches_candidate"],
+        json!({"booted":false,"running":true,"system_profile":false,"boot_entry":null})
+    );
+    assert_eq!(observations[1]["running_matches_baseline"], false);
+    assert_eq!(
+        observations[1]["running_matches_previous_follow_up"],
+        Value::Null
+    );
+    assert_eq!(observations[2]["running_matches_baseline"], true);
+    assert_eq!(observations[2]["running_matches_previous_follow_up"], false);
     let output = s.cli(REPORT).arg("--from-store").output().unwrap();
     assert!(!output.status.success());
     assert!(output.stdout.starts_with(text.as_bytes()));
@@ -229,7 +330,114 @@ fn change_report_keeps_incomplete_latest_boot_instead_of_using_older_success() {
         assert!(text.contains(hint), "missing {hint} in {text}");
     }
     assert!(!text.contains("Newly failed: bad.service"), "{text}");
+    let observations = change_json(&s);
+    assert_eq!(observations.len(), 3);
+    assert_eq!(observations[1]["boot"], 2);
+    let last = &observations[2];
+    assert_eq!(last["boot"], 3);
+    assert_eq!(
+        last["report"]["steps"][1]["finding"],
+        json!({"kind":"failed_services","total":2,"unlisted":1})
+    );
+    assert!(last["matches_candidate"]["running"].is_null());
+    assert!(last["running_matches_baseline"].is_null());
+    assert!(last["running_matches_previous_follow_up"].is_null());
+    assert!(last["failed_services_on_same_system"].is_null());
     assert_eq!(fs::read(s.file()).unwrap(), bytes);
+}
+
+#[test]
+fn change_report_separates_boot_entry_from_running_and_never_bridges_an_evidence_gap() {
+    let s = State::new();
+    let _socket = local_socket(&s);
+    complete_baseline(&s);
+    simulate_reboot(&s);
+    for index in 1..=3 {
+        terminal(&s, &["plan", "verify", "1"], "yes\n");
+        let mut data = state(&s);
+        if index != 2 {
+            observe(&mut data, index, ORIGINAL, ORIGINAL, json!([]));
+        }
+        if index == 1 {
+            let targets = &mut data["tasks"][2]["progress"]["actions"][0]["execution"]["facts"]["v1"]
+                ["generations"];
+            targets["candidate"] = json!(["one-shot", CANDIDATE]);
+            targets["profile"] = Value::Null;
+            targets["generation"] = Value::Null;
+        }
+        if index != 3 {
+            data["checks"][index]["tracking"]["boot"] =
+                format!("{}0000000-0000-4000-8000-000000000000", index + 1).into();
+        }
+        save(&s, &data);
+    }
+    let before = fs::read(s.file()).unwrap();
+    let rows = change_json(&s);
+    assert_eq!(rows.len(), 4);
+    assert_eq!(
+        rows[1]["matches_candidate"],
+        json!({"booted":false,"running":false,"system_profile":null,"boot_entry":true})
+    );
+    assert_eq!(
+        rows[1]["report"]["steps"][0]["finding"]["candidate"]["source"],
+        "efi_one_shot"
+    );
+    assert_eq!(rows[2]["report"]["progress"]["pending"], 2);
+    assert_eq!(rows[3]["running_matches_baseline"], true);
+    assert!(rows[3]["running_matches_previous_follow_up"].is_null());
+    assert!(s.ok(REPORT).contains("Running vs previous: Unknown"));
+    assert_eq!(fs::read(s.file()).unwrap(), before);
+}
+
+#[test]
+fn change_report_distinguishes_a_verified_legacy_action_from_a_typed_observation() {
+    let s = State::new();
+    let _socket = local_socket(&s);
+    let mut data = complete_baseline(&s);
+    let mut legacy: Value =
+        serde_json::from_str(include_str!("../fixtures/tasks-v5-diagnostic.json")).unwrap();
+    data["tasks"][0]["progress"] = legacy["tasks"][0]["progress"].take();
+    let before = save(&s, &data);
+    let rows = change_json(&s);
+    assert_eq!(rows[0]["report"]["progress"]["verified"], 2);
+    assert_eq!(
+        rows[0]["report"]["steps"][0]["finding"]["kind"],
+        "legacy_text"
+    );
+    assert!(rows[0]["matches_candidate"]["running"].is_null());
+    assert!(rows[0]["failed_services_on_same_system"].is_null());
+    let report = s.ok(REPORT);
+    for expected in [
+        "2/2 verified",
+        "1/2 structured observations",
+        "Running: Unknown",
+        "Missing evidence: nixos.system-generations",
+    ] {
+        assert!(report.contains(expected), "{report}");
+    }
+    assert_eq!(fs::read(s.file()).unwrap(), before);
+}
+
+#[test]
+fn change_report_invalid_legacy_paths_do_not_hide_independent_observations() {
+    let s = State::new();
+    let _socket = local_socket(&s);
+    let mut data = complete_baseline(&s);
+    observe(
+        &mut data,
+        0,
+        "private legacy label",
+        ORIGINAL,
+        json!([["failed.service", "signal"]]),
+    );
+    let saved = save(&s, &data);
+    let rows = change_json(&s);
+    assert_eq!(rows[0]["matches_candidate"]["booted"], false);
+    assert!(rows[0]["matches_candidate"]["running"].is_null());
+    assert!(rows[0]["failed_services_on_same_system"].is_null());
+    assert_eq!(rows[0]["report"]["steps"][1]["finding"]["total"], 1);
+    assert!(!s.ok(JSON).contains("private legacy label"));
+    assert_eq!(fs::read(s.file()).unwrap(), saved);
 }
 
 #[test]
@@ -259,5 +467,9 @@ fn change_report_distinguishes_missing_critical_checks_and_mixed_service_evidenc
     ] {
         assert!(text.contains(hint), "missing {hint} in {text}");
     }
+    let observations = change_json(&s);
+    assert_eq!(observations[0]["failed_services_on_same_system"], false);
+    assert!(observations[0]["critical_services_on_same_system"].is_null());
+    assert_eq!(observations[0]["report"]["mixed_running_systems"], true);
     assert_eq!(fs::read(s.file()).unwrap(), before);
 }

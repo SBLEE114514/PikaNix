@@ -131,7 +131,7 @@ A service can stop without appearing on the failed list. With [critical services
 
 If both systems publish declarations, use `pikanix plan preview --change 1 --from-store` to compare the original observed system with the proposed candidate. Use your baseline check number in place of `1`.
 
-To review one change across runtime tests, reboots and recovery checks, run `pikanix plan report --change 1`. Add `--from-store` to relate the recorded observations to declarations still available locally. This runs no new checks.
+Run `pikanix plan report --change 1` to review one change across runtime trials, reboots and recovery checks. Add `--from-store` to compare declarations still available locally, or use [`--json` for a local script](./docs/tracked-checks.md#用脚本回看一次变更). Both use saved observations without rerunning checks.
 
 > [!WARNING]
 > Administrator actions default to off. Add `--preview` to any `activation prepare` or rollback preparation command to see the impact before saving a request. [Runtime activation](./docs/activation.md) changes the running system immediately. [Changing the boot default](./docs/boot.md) writes the system profile and EFI partition on supported systemd-boot machines. It never requests a reboot. Both can run privileged scripts. Each change and rollback requires separate approval. Administrators can run [`pikanix activation recovery`](./docs/activation.md#查找回退目标) to check the latest runtime and boot recovery options without saving a request.
