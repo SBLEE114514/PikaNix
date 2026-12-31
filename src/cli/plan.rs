@@ -20,7 +20,7 @@ use crate::{
         task::{Task, TaskContext},
     },
     nixos::{NixOS, inference::LocalModel},
-    storage::json::Store,
+    storage::json::{PlanningSnapshot, Store},
 };
 use anyhow::{Context, Result, ensure};
 use clap::{Arg, ArgGroup, ArgMatches, Command};
@@ -543,15 +543,22 @@ pub fn run(args: &ArgMatches) -> Result<()> {
             super::string(m, "confirm") == confirmation,
             "plan confirmation mismatch; check plan show"
         );
-        return dispatch(&mut out, &store, snapshot.identity, &steps);
+        return dispatch(&mut out, &store, &snapshot, &steps);
     }
+    let mut confirmable = true;
     for (i, &(t, cap)) in steps.iter().enumerate() {
         if i > 0 {
             writeln!(out)?;
         }
-        show(&mut out, t, &snapshot.rules, cap, &NixOS)?;
+        // Verified history remains reviewable after another boot.
+        let target = match plan::next(t) {
+            Next::Run | Next::Reconcile(_) => super::policy::tracked_target(&snapshot, t, cap),
+            _ => Ok(None),
+        };
+        confirmable &= target.is_ok() && plan::pending(t, cap).is_ok();
+        show(&mut out, t, &snapshot.rules, cap, target)?;
     }
-    if steps.iter().all(|&(t, c)| plan::pending(t, c).is_ok()) {
+    if confirmable {
         writeln!(out, "\nPlan order and handoffs: --confirm {confirmation}")?;
     }
     Ok(())
@@ -560,13 +567,21 @@ pub fn run(args: &ArgMatches) -> Result<()> {
 fn dispatch(
     out: &mut impl Write,
     store: &Store,
-    identity: (u64, u64),
+    initial: &PlanningSnapshot,
     steps: &[(&Task, Capability)],
 ) -> Result<()> {
+    let identity = initial.identity;
     // Inspect the entire selection before the first side effect.
     let pending = steps
         .iter()
-        .map(|&(t, c)| plan::pending(t, c))
+        .map(|&(t, c)| {
+            let pending = plan::pending(t, c)?;
+            if pending {
+                super::policy::tracked_target(initial, t, c)
+                    .with_context(|| format!("task {} cannot continue", t.id))?;
+            }
+            Ok(pending)
+        })
         .collect::<Result<Vec<_>>>()?;
     for (index, &(expected, cap)) in steps.iter().enumerate() {
         if !pending[index] {
@@ -647,7 +662,7 @@ fn show(
     t: &Task,
     rules: &[Preference],
     cap: Capability,
-    host: &impl Host,
+    target: Result<Option<String>>,
 ) -> Result<()> {
     writeln!(
         out,
@@ -725,7 +740,11 @@ fn show(
         cap.name(),
         cap.version()
     )?;
-    let baseline = system_rule(host, t.owner, cap).and_then(|r| host.baseline(&r));
+    let baseline = match target {
+        Err(e) => return Ok(writeln!(out, "Tracked check blocked ({e}).")?),
+        Ok(Some(path)) => Ok(path),
+        Ok(None) => system_rule(&NixOS, t.owner, cap).and_then(|r| NixOS.baseline(&r)),
+    };
     match baseline {
         Err(e) => writeln!(
             out,

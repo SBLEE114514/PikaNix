@@ -50,6 +50,63 @@ fn simulate_reboot(s: &State) -> Value {
 }
 
 #[test]
+fn exporting_a_pending_task_cannot_detach_it_from_its_original_boot() {
+    let s = State::new();
+    let _socket = local_socket(&s);
+    track(&s);
+    let path = s.0.join("saved.json");
+    fs::write(&path, s.ok(&["plan", "export", "2"])).unwrap();
+    let file = path.to_str().unwrap();
+    // A valid ordinary step before the stale step must not start either.
+    s.ok(&["plan", "create", "nixos.current-system@1"]);
+    let mixed = s.0.join("mixed.json");
+    fs::write(&mixed, s.ok(&["plan", "export", "3", "2"])).unwrap();
+    simulate_reboot(&s);
+    let before = fs::read(s.file()).unwrap();
+    let review = s.ok(&["plan", "show", file]);
+    assert!(
+        review.contains("different boot") && review.contains("plan verify"),
+        "{review}"
+    );
+    assert!(
+        !review.contains("Next:") && !review.contains("--confirm"),
+        "{review}"
+    );
+    for args in [
+        &[
+            "policy",
+            "explain",
+            "2",
+            "systemd.failed-services",
+            "--version",
+            "1",
+        ][..],
+        &[
+            "plan",
+            "run",
+            file,
+            "--confirm",
+            "2@0=systemd.failed-services@1",
+        ],
+        &[
+            "plan",
+            "run",
+            mixed.to_str().unwrap(),
+            "--confirm",
+            "3@0,2@0=systemd.failed-services@1",
+        ],
+    ] {
+        let out = s.cli(args).output().unwrap();
+        assert!(
+            !out.status.success()
+                && String::from_utf8_lossy(&out.stderr).contains("different boot"),
+            "{out:?}"
+        );
+    }
+    assert_eq!(fs::read(s.file()).unwrap(), before);
+}
+
+#[test]
 fn declining_a_first_tracked_check_does_not_create_a_state_directory() {
     let s = State::new();
     let _socket = local_socket(&s);

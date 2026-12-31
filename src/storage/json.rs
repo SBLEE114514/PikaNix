@@ -288,16 +288,10 @@ impl Store {
         let meta = dir.metadata()?;
         ensure!((meta.dev(), meta.ino()) == identity, "different task store");
         let mut state = self.load(&dir)?;
-        let group = state
-            .checks
-            .iter()
-            .find(|g| g.steps.iter().any(|s| s.0 == id));
-        if let Some(g) = group
-            && let Some(tracking) = &g.tracking
-        {
+        let group = CheckGroup::active_for(&state.checks, id)?;
+        if let Some(g) = group {
             // This check precedes the callback: dispatch itself may occur
             // there without any mutation of the in-memory task.
-            tracking.check_boot(&crate::nixos::boot_id()?)?;
             g.check_system(&state.tasks, proposed)?;
         }
         let task = state

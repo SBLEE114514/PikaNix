@@ -24,6 +24,16 @@ pub(crate) struct CheckGroup {
 }
 
 impl CheckGroup {
+    // Both the read-only policy view and the executor use the same group
+    // membership and boot boundary. Historical reports do not use this gate.
+    pub(crate) fn active_for(groups: &[Self], task: u64) -> Result<Option<&Self>> {
+        let group = groups.iter().find(|g| g.steps.iter().any(|s| s.0 == task));
+        if let Some(tracking) = group.and_then(|g| g.tracking.as_ref()) {
+            tracking.check_boot(&boot_id()?)?;
+        }
+        Ok(group)
+    }
+
     pub(crate) fn critical(&self) -> bool {
         self.steps
             .iter()
@@ -44,7 +54,10 @@ impl CheckGroup {
     // A boot can contain several runtime activations. Pin the group to
     // the first managed intent, including one whose receipt is missing.
     // An approval alone is revocable and does not establish a baseline.
-    pub(super) fn check_system(&self, tasks: &[Task], proposed: Option<&str>) -> Result<()> {
+    pub(crate) fn check_system(&self, tasks: &[Task], proposed: Option<&str>) -> Result<()> {
+        if self.tracking.is_none() {
+            return Ok(());
+        }
         let mut systems = self.steps.iter().filter_map(|&(id, cap)| {
             let task = &tasks[id as usize - 1];
             plan::check_action(task, cap).map(|action| action.intent.baseline.as_str())

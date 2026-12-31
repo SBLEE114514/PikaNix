@@ -19,6 +19,7 @@ use rustix::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::BTreeMap,
     fs::File,
     io::{Read, Write},
     os::{fd::AsRawFd, unix::fs::MetadataExt},
@@ -304,6 +305,17 @@ impl SavedDeclaration<'_> {
     pub fn pending(&self) -> bool {
         self.task.closure.is_none() && !self.recorded()
     }
+
+    fn inspect(self, dir: &File, directory: String, owner: u32) -> Inspection {
+        // A later edit does not change the original receipt. Never return
+        // untrusted file contents, even when they are a near match.
+        Inspection {
+            recorded: self.recorded(),
+            file: file_state(dir, &self.declaration, owner).unwrap_or(FileState::Unverified),
+            declaration: self.declaration,
+            directory,
+        }
+    }
 }
 
 impl PlanningSnapshot {
@@ -325,6 +337,11 @@ pub(crate) struct Inspection {
     pub directory: String,
     pub recorded: bool,
     pub file: FileState,
+}
+
+pub(crate) enum DirectoryMatch {
+    One(u64, Inspection),
+    Multiple(String, Vec<u64>),
 }
 
 impl Store {
@@ -449,14 +466,42 @@ impl Store {
         let d = declaration.context("expected a declaration task, inspect task list")?;
         let directory = same_directory(&d, dir, self.owner)
             .context("cannot verify declaration in this directory, no changes made")?;
-        // A later file edit does not invalidate the original receipt. Keep
-        // those facts separate and never print untrusted file contents.
-        let file = file_state(dir, &d, self.owner).unwrap_or(FileState::Unverified);
-        Ok(Inspection {
+        Ok(SavedDeclaration {
+            task: &task,
             declaration: d,
-            directory,
-            recorded: task.actions[0].latest() == Step::Verified,
-            file,
-        })
+        }
+        .inspect(dir, directory, self.owner))
+    }
+
+    pub(crate) fn reconcile_here(&self, dir: &File) -> Result<Vec<DirectoryMatch>> {
+        let Some(snapshot) = self.existing_snapshot()? else {
+            return Ok(Vec::new());
+        };
+        let (directory, device, inode) = location(dir, self.owner)?;
+        // Use only names recorded for this directory. Never discover inputs
+        // by scanning the project or select a winner by task age or closure.
+        let mut files = BTreeMap::new();
+        for saved in snapshot.declaration_history()? {
+            let d = &saved.declaration;
+            if (d.device, d.inode) == (device, inode) {
+                files.entry(d.name()).or_insert_with(Vec::new).push(saved);
+            }
+        }
+        let mut matches = Vec::new();
+        for (name, mut entries) in files {
+            if entries.len() == 1 {
+                let saved = entries.pop().context("missing declaration")?;
+                matches.push(DirectoryMatch::One(
+                    saved.task.id,
+                    saved.inspect(dir, directory.clone(), self.owner),
+                ));
+            } else {
+                matches.push(DirectoryMatch::Multiple(
+                    name,
+                    entries.iter().map(|s| s.task.id).collect(),
+                ));
+            }
+        }
+        Ok(matches)
     }
 }

@@ -1,9 +1,7 @@
 //! Owner commands are deliberately absent from the executor protocol.
 use super::{field, number, positive, string};
 use crate::{
-    application::execution::{
-        ApprovalRequired, ExecutionStore, Host, approve, authorize, system_rule,
-    },
+    application::execution::{ApprovalRequired, Host, approve, authorize, system_rule},
     domain::{
         agent::Agent,
         capability::Capability,
@@ -11,9 +9,9 @@ use crate::{
         task::Task,
     },
     nixos::NixOS,
-    storage::json::Store,
+    storage::json::{CheckGroup, PlanningSnapshot, Store},
 };
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use clap::{Arg, ArgMatches, Command};
 use std::io::{self, Write};
 
@@ -112,7 +110,17 @@ pub fn run(args: &ArgMatches, store: Store) -> Result<()> {
                 baseline.is_none() || cap == Capability::CriticalServices,
                 "--baseline is only for critical services"
             );
-            store.guarded(store.identity()?, id, |t, rules| {
+            // Repeating an old approval can leave the task byte-for-byte
+            // unchanged. Check the proposed path under lock in that case too.
+            let snapshot = store.existing_snapshot()?.context("missing task store")?;
+            let observed = if cap == Capability::CriticalServices {
+                // This path must always come from the owner's explicit review.
+                None
+            } else {
+                tracked_target(&snapshot, find(&snapshot, id)?, cap)?
+            };
+            let baseline = baseline.or(observed.as_deref());
+            store.guarded_at(snapshot.identity, id, baseline, |t, rules| {
                 approve(
                     t,
                     rules,
@@ -129,18 +137,50 @@ pub fn run(args: &ArgMatches, store: Store) -> Result<()> {
             );
         }
         "explain" => {
-            let (task, rules) =
-                store.guarded(store.identity()?, number(m, "task"), |t, rules| {
-                    Ok((t.clone(), rules.to_vec()))
-                })?;
-            explain(&mut out, &task, &rules, cap)?;
+            let snapshot = store.existing_snapshot()?.context("missing task store")?;
+            explain(&mut out, &snapshot, number(m, "task"), cap)?;
         }
         _ => unreachable!(),
     }
     Ok(())
 }
 
-fn explain(out: &mut impl Write, t: &Task, rules: &[Preference], cap: Capability) -> Result<()> {
+fn find(snapshot: &PlanningSnapshot, id: u64) -> Result<&Task> {
+    snapshot
+        .tasks
+        .iter()
+        .find(|t| t.id == id)
+        .context("task not found")
+}
+
+// An exported task keeps its original group. Use one path both to check the
+// group and to display or submit the proposed authorization.
+pub(super) fn tracked_target(
+    snapshot: &PlanningSnapshot,
+    t: &Task,
+    cap: Capability,
+) -> Result<Option<String>> {
+    let Some(group) =
+        CheckGroup::active_for(&snapshot.checks, t.id)?.filter(|g| g.tracking.is_some())
+    else {
+        return Ok(None);
+    };
+    check_scope(t, cap)?;
+    let rule = system_rule(&NixOS, t.owner, cap)?;
+    let path = NixOS.baseline(&rule)?;
+    group.check_system(&snapshot.tasks, Some(&path))?;
+    Ok(Some(path))
+}
+
+fn explain(
+    out: &mut impl Write,
+    snapshot: &PlanningSnapshot,
+    id: u64,
+    cap: Capability,
+) -> Result<()> {
+    let t = find(snapshot, id)?;
+    let rules = &snapshot.rules;
+    let group = CheckGroup::active_for(&snapshot.checks, id)?;
     writeln!(
         out,
         "Task: {}\nOwner: {}\nHandoff: {}\nAgent: {}\nTask scope: {}",
@@ -194,7 +234,13 @@ fn explain(out: &mut impl Write, t: &Task, rules: &[Preference], cap: Capability
         }
         target = format!(" --unit {unit}");
     }
-    let system = rule.and_then(|rule| NixOS.baseline(&rule));
+    let system = rule.and_then(|rule| {
+        let path = NixOS.baseline(&rule)?;
+        if let Some(group) = group {
+            group.check_system(&snapshot.tasks, Some(&path))?;
+        }
+        Ok(path)
+    });
     if cap == Capability::CriticalServices
         && let Ok(path) = &system
     {

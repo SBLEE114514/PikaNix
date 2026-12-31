@@ -142,7 +142,7 @@ With [tool trials enabled](./docs/environments.md), run `pikanix env try jq` or 
 
 In a terminal in your configuration directory, run `pikanix env keep 1`, replacing `1` with the trial task number. Choose `temporary` to finish without saving, or select `project`, `user` or `system` to preview a declaration. Scripts must specify a scope such as `--scope project`. Adding `--apply` asks to save **one new declaration**. A trusted Nix configuration can read it through `lib.environment`. Installation and activation are separate steps. Use `pikanix env verify 2` with the new declaration task number to check the original write receipt, declaration file and available executable separately.
 
-If the terminal closes during a save, `pikanix env show 1` lists every declaration linked to trial 1 and the directory where each was requested. For an unknown receipt, run `pikanix env reconcile 2` there with the indicated declaration number. It inspects the file without retrying the write.
+Use `pikanix env history` to find trial and declaration numbers, or `pikanix env history jq` to see just jq. Open `pikanix env show 1` for trial details and the original directories. In each directory, `pikanix env reconcile --here` checks all recorded declarations. Use `pikanix env verify --here` to check executable paths as well. Neither command retries a write.
 
 ### Available operations
 

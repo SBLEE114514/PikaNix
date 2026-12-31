@@ -138,7 +138,7 @@ pikanix plan check
 
 在声明目录的终端运行 `pikanix env keep 1`，把 `1` 换成试用任务号。可选择只试用 `temporary`、项目 `project`、个人 `user` 或全机 `system`。脚本预览要明确指定范围，例如 `--scope project`。加 `--apply` 并确认后，只会保存**一份新声明**。可信 Nix 配置可用 `lib.environment` 读取，安装与激活另行决定。应用后用新声明任务号运行 `pikanix env verify 2` 分别核对写入回执、声明文件和实际可用的程序。
 
-保存时如果终端断开，用 `pikanix env show 1` 找回该次试用关联的所有声明任务号和原目录。若回执未知，按提示进入相应目录，用声明任务号运行 `pikanix env reconcile 2`，只检查实际文件，不重试写入。
+忘记编号时，用 `pikanix env history` 找回试用和声明任务，或用 `pikanix env history jq` 只看 jq。用 `pikanix env show 1` 查看试用详情和原目录。回到该目录，`pikanix env reconcile --here` 可一次核对所有已记录声明，`pikanix env verify --here` 还会核对工具路径。回执未知时不会重试写入。
 
 ### 可用操作
 

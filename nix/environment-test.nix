@@ -164,6 +164,8 @@
         report = machine.succeed(user(f"{defaults} {commands[0]} --command pikanix env verify 2"))
         assert f'First executable: "{jq}/bin/jq"' in report and "File matches:" in report, report
         assert "Configuration source and installation history: unverified" in report, report
+        here = machine.succeed(user(f"{defaults} {commands[0]} --command pikanix env verify --here"))
+        assert "task 2" in here and "file matches" in here and "executable matches" in here, here
         assert machine.succeed(f"sha256sum {state}") == saved
         assert system_targets() == baseline
 
@@ -188,11 +190,30 @@
         assert history.count("Original write receipt: recorded") == 2, history
         assert system_targets() == baseline
 
+    with subtest("history and a directory review keep project, user and system evidence separate"):
+        saved = machine.succeed(f"sha256sum {state}")
+        overview = machine.succeed(user("pikanix env history"))
+        assert "pikanix env show 1" in overview and "pikanix env show 3" in overview, overview
+        assert overview.count("receipt recorded") == 3 and "/home/alice" not in overview, overview
+        assert "/nix/store/" not in overview and "jq" not in machine.succeed(user("pikanix env history ripgrep"))
+        files = machine.succeed(user("pikanix env reconcile --here"))
+        assert files.count("file matches") == 3 and "executable" not in files, files
+        status, paths = machine.execute(user(f"PATH={jq}/bin:{ripgrep}/bin:$PATH pikanix env verify --here"))
+        assert status == 1 and "pikanix env verify 5" in paths, paths
+        for name in (project, "pikanix.user.ripgrep.json"):
+            assert any(line.startswith(name) and "executable matches (PATH)" in line for line in paths.splitlines()), paths
+        assert any(line.startswith("pikanix.system.ripgrep.json") and "executable matches" not in line
+                   and "running system sw/bin" in line for line in paths.splitlines()), paths
+        assert machine.succeed(f"sha256sum {state}") == saved
+        assert system_targets() == baseline
+
     with subtest("a directory rename permits read-only review but a copy cannot substitute"):
         saved = machine.succeed(f"sha256sum {state}")
         machine.succeed(user("mv ../trial ../moved && mkdir -m 700 ../trial"))
         machine.succeed(user(f"cp ../moved/{project} ."))
         machine.fail(user("pikanix env reconcile 2"))
+        machine.fail(user("pikanix env reconcile --here"))
+        assert machine.succeed(user("cd ../moved && pikanix env reconcile --here")).count("file matches") == 3
         report = machine.succeed(user("cd ../moved && pikanix env reconcile 2"))
         assert "Directory moved: /home/alice/trial -> /home/alice/moved" in report, report
         machine.succeed(user("mv ../trial ../copy && mv ../moved ../trial"))
@@ -205,6 +226,9 @@
         report = verify(2, f"{jq}/bin:$PATH", 1)
         assert "Declaration file: changed" in report and "Matches jq" in report, report
         assert "local edit" not in report, report
+        code, report = machine.execute(user("pikanix env reconcile --here"))
+        assert code == 1 and "file changed" in report and report.count("file matches") == 2, report
+        assert "local edit" not in report and "pikanix env reconcile 2" in report, report
         approve(apply, reject=True)
         machine.succeed(user(f"printf 'local edit\\n' | cmp - {project}"))
         check_file("user", "ripgrep", ripgrep)

@@ -1,3 +1,5 @@
+mod saved;
+
 use super::{number, plan::check, positive, string};
 use crate::{
     application::{
@@ -20,37 +22,83 @@ use crate::{
     },
 };
 use anyhow::{Context, Result, ensure};
-use clap::{Arg, ArgAction, ArgMatches, Command};
+use clap::{Arg, ArgAction, ArgGroup, ArgMatches, Command};
 use std::fs::File;
 use std::io::{self, BufRead, IsTerminal, Write};
 
 pub(super) fn command() -> Command {
     let trial = || positive("trial").help("Task number of the tool trial");
+    let inspect = |name: &'static str| {
+        Command::new(name)
+            .arg(
+                positive("task")
+                    .required(false)
+                    .help("Declaration task, distinct from the trial"),
+            )
+            .arg(
+                Arg::new("here")
+                    .long("here")
+                    .action(ArgAction::SetTrue)
+                    .help("Check all declarations recorded in this directory"),
+            )
+            .group(
+                ArgGroup::new("target")
+                    .args(["task", "here"])
+                    .required(true),
+            )
+    };
     Command::new("env")
         .about("Try a pinned tool and optionally save a scoped Nix declaration")
         .subcommand_required(true)
-        .subcommand(Command::new("try")
-            .about("Run a fixed example in a temporary offline sandbox")
-            .arg(Arg::new("tool").required(true).value_parser(["jq", "ripgrep"])))
-        .subcommand(Command::new("resume")
-            .about("Continue an unstarted trial or review its recorded result")
-            .arg(trial()))
-        .subcommand(Command::new("show")
-            .about("Review a verified trial and its saved declarations without running anything")
-            .arg(trial()))
-        .subcommand(Command::new("keep")
-            .about("Preview one new declaration in this directory. Never activates it")
-            .arg(trial())
-            .arg(Arg::new("scope").long("scope").value_parser(["project", "user", "system"])
-                .help("Choose a declaration scope. Omit in a terminal to compare options"))
-            .arg(Arg::new("apply").long("apply").action(ArgAction::SetTrue)
-                .help("Ask to create the reviewed file and save a new owner task")))
-        .subcommand(Command::new("verify")
-            .about("Check the write receipt, declaration and current executable without running it")
-            .arg(positive("task").help("Declaration task")))
-        .subcommand(Command::new("reconcile")
-            .about("Compare the declaration in this directory to the recorded intent without writing")
-            .arg(positive("task").help("Declaration task, distinct from the trial")))
+        .subcommand(
+            Command::new("try")
+                .about("Run a fixed example in a temporary offline sandbox")
+                .arg(
+                    Arg::new("tool")
+                        .required(true)
+                        .value_parser(["jq", "ripgrep"]),
+                ),
+        )
+        .subcommand(
+            Command::new("resume")
+                .about("Continue an unstarted trial or review its recorded result")
+                .arg(trial()),
+        )
+        .subcommand(
+            Command::new("history")
+                .about("Find tool trials and their declaration tasks in local history")
+                .arg(Arg::new("tool").value_parser(["jq", "ripgrep"])),
+        )
+        .subcommand(
+            Command::new("show")
+                .about(
+                    "Review a verified trial and its saved declarations without running anything",
+                )
+                .arg(trial()),
+        )
+        .subcommand(
+            Command::new("keep")
+                .about("Preview one new declaration in this directory. Never activates it")
+                .arg(trial())
+                .arg(
+                    Arg::new("scope")
+                        .long("scope")
+                        .value_parser(["project", "user", "system"])
+                        .help("Choose a declaration scope. Omit in a terminal to compare options"),
+                )
+                .arg(
+                    Arg::new("apply")
+                        .long("apply")
+                        .action(ArgAction::SetTrue)
+                        .help("Ask to create the reviewed file and save a new owner task"),
+                ),
+        )
+        .subcommand(inspect("verify").about(
+            "Check the write receipt, declaration and current executable without running it",
+        ))
+        .subcommand(inspect("reconcile").about(
+            "Compare the declaration in this directory to the recorded intent without writing",
+        ))
 }
 
 fn terminal() -> Result<()> {
@@ -129,6 +177,13 @@ fn show(out: &mut impl Write, snapshot: &PlanningSnapshot, id: u64) -> Result<()
         && t.context.agent.is_none()
         && trial.handoff == t.handoff
     {
+        if t.actions.len() != 1 {
+            return Ok(writeln!(
+                out,
+                "This task has additional actions. To save a declaration, start a new trial with pikanix env try {}",
+                trial.tool.name()
+            )?);
+        }
         writeln!(
             out,
             "If the system or package changed, review a new trial: pikanix env try {}",
@@ -433,8 +488,16 @@ pub(super) fn run(args: &ArgMatches) -> Result<()> {
     match name {
         "try" => run_trial(&mut out, &store, None, args),
         "resume" => run_trial(&mut out, &store, Some(number(args, "trial")), args),
+        "history" => saved::list(
+            &mut out,
+            &store,
+            args.get_one::<String>("tool").map(String::as_str),
+        ),
         "show" => show(&mut out, &history(&store)?, number(args, "trial")),
         "keep" => keep(&mut out, &store, args),
+        "verify" | "reconcile" if args.get_flag("here") => {
+            saved::here(&mut out, &store, name == "verify")
+        }
         "verify" | "reconcile" => inspect(&mut out, &store, number(args, "task"), name == "verify"),
         _ => unreachable!(),
     }

@@ -1,4 +1,6 @@
 mod common;
+#[path = "environment_cli/directory.rs"]
+mod directory;
 #[path = "common/terminal.rs"]
 mod terminal;
 

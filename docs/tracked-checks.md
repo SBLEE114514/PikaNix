@@ -40,7 +40,9 @@ pikanix plan preview --change 1 --from-store
 
 默认选择最近一次 `track`。多次变更时用 `pikanix plan history` 找到基线组，例如 `pikanix plan verify 1`。重启前若还没有开始临时切换核验，普通 `verify` 只接续原基线。每条基线在同一次启动中最多建立一组变更核验和一组恢复复查。
 
-检查组绑定本次启动和第一项受管操作的运行路径。若中途重启或运行路径发生变化，缺项保持未知，旧记录不会被补写成新系统的状态。需要独立的新观测时使用 `pikanix plan check`。
+检查组绑定本次启动和第一项受管操作的运行路径。第一项已登记执行意图但丢失回执时，绑定仍然有效。单独批准尚未派发的任务不会锁定整组。
+
+如果中途切换了运行系统，`pikanix policy explain` 会提示该组属于另一个运行系统，已有长期允许规则也一样。按提示回看组报告。同一次启动中恢复原系统后，可以重新审阅未开始的项。重启后不能再补写上一次启动的缺项。需要独立的新观测时使用 `pikanix plan check`。
 
 若在核验前或核验中途紧急回退，缺失的变更观测要保留为未知。此时 `--recovery` 会提示单独检查，避免把恢复后的状态填入原组。先运行 `pikanix plan check nixos.system-generations@1 systemd.failed-services@1` 单独采集恢复后的状态。若原基线包含关键服务，在这条检查命令末尾加 `systemd.critical-services@1`。再用 `pikanix plan diff 1 4` 比较原基线和新组。请换成实际组号。
 

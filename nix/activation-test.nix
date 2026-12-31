@@ -125,6 +125,30 @@
         assert machine.succeed("readlink -e /run/current-system").strip() == baseline
         machine.fail("test -e /etc/pikanix-trial")
 
+    with subtest("an unfinished tracked check still offers approval on its original system"):
+        command = shlex.quote("pikanix plan track candidate.json")
+        partial = machine.fail(as_alice(f"printf '%s\\n' yes yes no | timeout 90 script -qec {command} /dev/null"))
+        assert "Check #2 saved" in partial and partial.count("Result: ") == 1 and "approval skipped" in partial, partial
+        cap = "systemd.failed-services --version 1"
+        explain = as_alice(f"pikanix policy explain 4 {cap}")
+        approve = f"pikanix policy approve 4 {cap} --handoff 0"
+        assert f"Approve: {approve}" in machine.succeed(explain)
+        machine.succeed(as_alice("pikanix plan export 4 > pending.json"))
+        machine.succeed(as_alice("pikanix plan export 3 > done.json"))
+        show = as_alice("pikanix plan show pending.json")
+        confirm = "--confirm 4@0=systemd.failed-services@1"
+        assert confirm in machine.succeed(show)
+
+    with subtest("an unused approval alone does not pin a new group"):
+        empty = machine.fail(as_alice(f"printf '%s\\n' yes no no | timeout 90 script -qec {command} /dev/null"))
+        assert "Check #3 saved" in empty and empty.count("approval skipped") == 2, empty
+        unused = "pikanix policy approve 5 nixos.system-generations --version 1 --handoff 0"
+        state_hash = as_alice("sha256sum .local/state/pikanix/tasks.json")
+        machine.succeed(as_alice(unused))
+        saved = machine.succeed(state_hash)
+        machine.succeed(as_alice(unused))
+        assert machine.succeed(state_hash) == saved
+
     with subtest("test switches the live guest once and leaves its profile and boot targets alone"):
         second = review()
         assert second != first
@@ -138,6 +162,27 @@
         machine.fail(activate)
         assert "Phase: Succeeded" in machine.succeed(f"{cli} show")
         ready()
+        for decision in ("ask", "allow"):
+            if decision == "allow":
+                machine.succeed(as_alice(f"pikanix policy set {cap} --decision allow"))
+            saved = machine.succeed(state_hash)
+            blocked = machine.succeed(explain)
+            assert "different running system" in blocked and "plan report --check 2" in blocked, blocked
+            assert "Approve:" not in blocked and "eligible" not in blocked, blocked
+            exported = machine.succeed(show)
+            assert "different running system" in exported and "Next:" not in exported and "--confirm" not in exported, exported
+            stopped = machine.fail(as_alice(f"pikanix plan run pending.json {confirm} 2>&1"))
+            assert "different running system" in stopped, stopped
+            done = machine.succeed(as_alice("pikanix plan run done.json --confirm 3@0=nixos.system-generations@1"))
+            assert "Already verified" in done, done
+            if decision == "ask":
+                assert "different running system" in machine.fail(as_alice(f"{approve} 2>&1"))
+            assert machine.succeed(state_hash) == saved
+        machine.succeed(as_alice(f"pikanix policy remove {cap}"))
+        # The other step can go first on this system. Group 3 now belongs
+        # here, even though its unused approval was on the previous system.
+        machine.succeed(as_alice(f"pikanix policy approve 6 {cap} --handoff 0"))
+        machine.succeed(as_alice(f"pikanix capability run 6 services {cap} --handoff 0"))
         machine.fail(as_alice(f"{cli} recovery"))
         before_recovery = machine.succeed(f"sha256sum {directory}/journal.json")
         options = machine.succeed(f"{cli} recovery")
@@ -175,14 +220,19 @@
         assert "Phase: Succeeded" in machine.succeed(undo)
         machine.fail(undo)
         ready()
+        assert f"Approve: {approve}" in machine.succeed(explain)
+        assert confirm in machine.succeed(show)
+        saved = machine.succeed(state_hash)
+        assert "different running system" in machine.fail(as_alice(f"{unused} 2>&1"))
+        assert machine.succeed(state_hash) == saved
         assert boot_targets() == targets
         machine.fail("test -e /etc/pikanix-trial")
         restored = checks("verify --recovery 1")
         history = machine.succeed(as_alice("pikanix plan report --change 1"))
-        assert "Check #2 Live   Boot 1" in history and "Check #3 Recovery check   Boot 1" in history, history
+        assert "Check #4 Live   Boot 1" in history and "Check #5 Recovery check   Boot 1" in history, history
         assert "Running vs previous: different" in history and "Running vs baseline: match" in history, history
         code, incomplete = machine.execute(as_alice("pikanix plan report --change 1 --from-store 2>&1"))
-        assert code == 1 and "Check #3 Recovery check" in incomplete and "System declarations unknown" in incomplete, incomplete
+        assert code == 1 and "Check #5 Recovery check" in incomplete and "System declarations unknown" in incomplete, incomplete
         assert "Running vs baseline: match" in restored, restored
         assert "Running: different" in restored, restored
         assert "No recorded rollback source" in machine.succeed(f"{cli} recovery")
@@ -212,6 +262,8 @@
         machine.reboot()
         ready()
         assert machine.succeed("cat /proc/sys/kernel/random/boot_id") != before
+        assert "different boot" in machine.fail(explain + " 2>&1")
+        assert "different boot" in machine.succeed(show)
         assert machine.succeed("readlink /run/current-system").strip() == baseline
         machine.fail(f"{cli} acknowledge {lost} --running {baseline}")
         evidence = machine.succeed(f"{cli} reconcile {lost}")
