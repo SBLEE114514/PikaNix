@@ -1,6 +1,6 @@
 <p align="center">
-  <a href="./docs/pikanix-icon.svg">
-    <img src="./docs/pikanix-fruit-banner.png" width="100%" alt="PikaNix — Built to evolve. Designed to recover.">
+  <a href="./docs/assets/pikanix-icon.svg">
+    <img src="./docs/assets/pikanix-fruit-banner.png" width="100%" alt="PikaNix — Built to evolve. Designed to recover.">
   </a>
 </p>
 
@@ -101,7 +101,7 @@ This example uses sample evidence supplied by the task owner. It records a build
 
 ## Check your system
 
-**Does this machine need attention?** After [configuring diagnostic permissions](./docs/diagnostics.md), run `pikanix status --ping` to check whether your executor responds. If you have access to only some checks, use the suggested command. With all three enabled, run the following in an interactive terminal. The remaining examples assume `pikanix` is on your `PATH`.
+**Does this machine need attention?** After [configuring diagnostic permissions](./docs/guide/diagnostics.md), run `pikanix status --ping` to check whether your executor responds. If you have access to only some checks, use the suggested command. With all three enabled, run the following in an interactive terminal. The remaining examples assume `pikanix` is on your `PATH`.
 
 ```sh
 pikanix plan check
@@ -114,31 +114,31 @@ Read **Saved findings** for the selected checks. The lines compare boot targets 
 > [!NOTE]
 > By default, `plan check` saves a new group of tasks, approvals and results locally. Add `--reuse` to look for an unfinished group with the same steps in the same order. The checks leave services, boot settings and files in the Nix Store unchanged.
 
-After an interruption, use **`pikanix plan resume`** to continue the latest unfinished group. Once you confirm, only unstarted owner-managed tasks are eligible. Each still needs authorization. Verified results stay as recorded. Use `pikanix plan history` to find other groups or `pikanix plan report --last` to view the latest group offline. Local tools can use [`pikanix plan report --last --json`](./docs/diagnostics.md#本地脚本读取检查摘要) to read progress and findings without service names, paths or receipt text.
+After an interruption, use **`pikanix plan resume`** to continue the latest unfinished group. Once you confirm, only unstarted owner-managed tasks are eligible. Each still needs authorization. Verified results stay as recorded. Use `pikanix plan history` to find other groups or `pikanix plan report --last` to view the latest group offline. Local tools can use [`pikanix plan report --last --json`](./docs/guide/diagnostics.md#本地脚本读取检查摘要) to read progress and findings without service names, paths or receipt text.
 
-To [save a routine](./docs/workflows.md#保存一次常用检查), run `pikanix workflow register daily@1 --from-check 3` with the number of an ordinary check. Next time, use `pikanix workflow check daily@1` to review a matching unfinished group or confirm a new one. The workflow stores only the ordered steps and dependencies.
+To [save a routine](./docs/guide/plans.md#保存一次常用检查), run `pikanix workflow register daily@1 --from-check 3` with the number of an ordinary check. Next time, use `pikanix workflow check daily@1` to review a matching unfinished group or confirm a new one. The workflow stores only the ordered steps and dependencies.
 
 ### Compare system changes
 
-- **Before building** · Compare packages, system services and boot settings with `pikanix plan preview --config base-config.json new-config.json`. The [export guide](./docs/diagnostics.md#在构建前查看配置声明) uses the flake’s `lib.preview` function.
-- **Before a change** · Use `pikanix plan preview current.json candidate.json` to see which Store paths were added or removed across [two Nix closure exports](./docs/diagnostics.md#变更前预览和变更后对比).
-- **From local builds** · If both systems [publish declarations](./docs/diagnostics.md#从本机系统产物读取声明), run `pikanix plan preview --from-store OLD_SYSTEM NEW_SYSTEM` with the full Store paths. After verification, `pikanix plan diff 1 2 --from-store` compares declared revisions, lock digests and relevant service changes for those check groups.
+- **Before building** · Compare packages, system services and boot settings with `pikanix plan preview --config base-config.json new-config.json`. The [export guide](./docs/system/changes.md#在构建前查看配置声明) uses the flake’s `lib.preview` function.
+- **Before a change** · Use `pikanix plan preview current.json candidate.json` to see which Store paths were added or removed across [two Nix closure exports](./docs/system/changes.md#变更前预览和变更后对比).
+- **From local builds** · If both systems [publish declarations](./docs/system/changes.md#从本机系统产物读取声明), run `pikanix plan preview --from-store OLD_SYSTEM NEW_SYSTEM` with the full Store paths. After verification, `pikanix plan diff 1 2 --from-store` compares declared revisions, lock digests and relevant service changes for those check groups.
 - **After a change** · Run a fresh `pikanix plan check`, then use `pikanix plan diff --last` to compare the latest two groups. Add `--candidate candidate.json` to see whether the booted and running systems match the candidate.
 
-To resume after a reboot, save a baseline with `pikanix plan track candidate.json`, then run `pikanix plan verify` on the next boot. Use `plan verify --live` after a temporary switch. If you completed verification before restoring the system on the same boot, run `plan verify --recovery`. After an emergency rollback with missing observations, follow the instructions for a separate check. The [tracking guide](./docs/tracked-checks.md) explains how to read the boot, runtime and service evidence.
+To resume after a reboot, save a baseline with `pikanix plan track candidate.json`, then run `pikanix plan verify` on the next boot. Use `plan verify --live` after a temporary switch. If you completed verification before restoring the system on the same boot, run `plan verify --recovery`. After an emergency rollback with missing observations, follow the instructions for a separate check. The [tracking guide](./docs/system/changes.md) explains how to read the boot, runtime and service evidence.
 
-A service can stop without appearing on the failed list. With [critical services configured](./docs/diagnostics.md#检查指定的关键服务), use `pikanix plan track --critical candidate.json` to include them in every verification. `running -> inactive` describes what systemd observed. Application health still needs a separate check.
+A service can stop without appearing on the failed list. With [critical services configured](./docs/guide/diagnostics.md#检查指定的关键服务), use `pikanix plan track --critical candidate.json` to include them in every verification. `running -> inactive` describes what systemd observed. Application health still needs a separate check.
 
 If both systems publish declarations, use `pikanix plan preview --change 1 --from-store` to compare the original observed system with the proposed candidate. Use your baseline check number in place of `1`.
 
-Run `pikanix plan report --change 1` to review one change across runtime trials, reboots and recovery checks. Add `--from-store` to compare declarations still available locally, or use [`--json` for a local script](./docs/tracked-checks.md#用脚本回看一次变更). Both use saved observations without rerunning checks.
+Run `pikanix plan report --change 1` to review one change across runtime trials, reboots and recovery checks. Add `--from-store` to compare declarations still available locally, or use [`--json` for a local script](./docs/system/changes.md#用脚本回看一次变更). Both use saved observations without rerunning checks.
 
 > [!WARNING]
-> Administrator actions default to off. Add `--preview` to any `activation prepare` or rollback preparation command to see the impact before saving a request. [Runtime activation](./docs/activation.md) changes the running system immediately. [Changing the boot default](./docs/boot.md) writes the system profile and EFI partition on supported systemd-boot machines. It never requests a reboot. Both can run privileged scripts. Each change and rollback requires separate approval. Administrators can run [`pikanix activation recovery`](./docs/activation.md#查找回退目标) to check the latest runtime and boot recovery options without saving a request.
+> Administrator actions default to off. Add `--preview` to any `activation prepare` or rollback preparation command to see the impact before saving a request. [Runtime activation](./docs/system/activation.md) changes the running system immediately. [Changing the boot default](./docs/system/boot.md) writes the system profile and EFI partition on supported systemd-boot machines. It never requests a reboot. Both can run privileged scripts. Each change and rollback requires separate approval. Administrators can run [`pikanix activation recovery`](./docs/system/activation.md#查找回退目标) to check the latest runtime and boot recovery options without saving a request.
 
 ### Try a tool
 
-With [tool trials enabled](./docs/environments.md), run `pikanix env try jq` or `pikanix env try ripgrep` in a terminal. An offline sandbox runs a built-in example. The result includes a command for opening your own ordinary shell with that exact tool.
+With [tool trials enabled](./docs/guide/environments.md), run `pikanix env try jq` or `pikanix env try ripgrep` in a terminal. An offline sandbox runs a built-in example. The result includes a command for opening your own ordinary shell with that exact tool.
 
 In a terminal in your configuration directory, run `pikanix env keep 1`, replacing `1` with the trial task number. Choose `temporary` to finish without saving, or select `project`, `user` or `system` to preview a declaration. Scripts must specify a scope such as `--scope project`. Adding `--apply` asks to save **one new declaration**. A trusted Nix configuration can read it through `lib.environment`. Installation and activation are separate steps. Use `pikanix env verify 2` with the new declaration task number to check the original write receipt, declaration file and available executable separately.
 
@@ -182,15 +182,15 @@ The per-user executor checks the caller, task, handoff, scope, deadline, baselin
 | Which attempt produced a result? | `pikanix artifact show TASK ARTIFACT` |
 | What remains in the plan? | `pikanix plan show FILE` |
 
-If a receipt is missing, inspect the original job before retrying. Follow [reconciliation instructions](./docs/managed-execution.md) for uncertain outcomes. Once reviewed, use `pikanix plan run FILE --confirm VALUE` with the exact value from the latest preview. A saved plan stops at a blocked step and skips verified steps on resume. Starting a workflow again creates fresh tasks.
+If a receipt is missing, inspect the original job before retrying. Follow [reconciliation instructions](./docs/system/execution.md) for uncertain outcomes. Once reviewed, use `pikanix plan run FILE --confirm VALUE` with the exact value from the latest preview. A saved plan stops at a blocked step and skips verified steps on resume. Starting a workflow again creates fresh tasks.
 
 <details>
 <summary>Sessions, Pika Agent and reusable workflows</summary>
 
 - **Sessions** · `pikanix session create` returns an ID. Add `--session ID --agent pika` to `task create` to associate a task with both. Closing a session leaves tasks intact. A handoff invalidates the old executor’s authority.
-- **Planning** · `pika` is the only built-in planning identity. Tasks from `plan create` and `workflow start` are manual unless you add `--agent pika`. Use `plan export 1 2` to reconstruct a draft, or `pikanix agent plan 1 2` with actual read-only Pika task IDs and save the output to a new file. Review the order before running it. An optional [local GGUF model](./docs/local-plans.md#可选的本地模型排序) can help with supported requests or ordering.
+- **Planning** · `pika` is the only built-in planning identity. Tasks from `plan create` and `workflow start` are manual unless you add `--agent pika`. Use `plan export 1 2` to reconstruct a draft, or `pikanix agent plan 1 2` with actual read-only Pika task IDs and save the output to a new file. Review the order before running it. An optional [local GGUF model](./docs/guide/plans.md#可选的本地模型排序) can help with supported requests or ordering.
 - **Workflows** · `pikanix workflow register check@1 nixos.current-system@1 nix.store-space@1` saves a sequence with pinned versions. Inspect it with `pikanix workflow show check@1`. Save the output of `pikanix workflow start check@1` to a new plan file.
-- **External proposals** · `pikanix proposal catalog` lists the current system check. Add `--include-diagnostics` for [three more checks](./docs/external-proposals.md#允许建议只读诊断). Use `proposal review --only` to select the versions you will review. Review reads no task state and neither starts nor isolates the external client.
+- **External proposals** · `pikanix proposal catalog` lists the current system check. Add `--include-diagnostics` for [three more checks](./docs/guide/proposals.md#允许建议只读诊断). Use `proposal review --only` to select the versions you will review. Review reads no task state and neither starts nor isolates the external client.
 
 </details>
 
@@ -199,13 +199,13 @@ If a receipt is missing, inspect the original job before retrying. Follow [recon
 
 Tasks live in `$XDG_STATE_HOME/pikanix/tasks.json`. If the variable is unset or relative, the directory defaults to `~/.local/state/pikanix/`. Workflows use `workflows.json` there. Save plan files separately. Keep secrets out of arguments and evidence.
 
-Managed operations require task format v3 or newer, sessions and agent assignments v4, saved rules or approvals v5, new check groups v6 and tracked changes v7. Tool trial authorizations, results and declarations require v8. Critical service rules, approvals, observations and check groups require v9. The separate administrator journal stays at v1 until a persistent boot request or a rollback after handoff needs [v2](./docs/boot.md#日志与兼容). Upgrades preserve a byte-for-byte backup. Update the CLI, module and executor together for execution protocol v2. Before a downgrade, preserve the entire state directory and plans. Follow the [migration guide](./docs/task-progress.md#升级备份和回退) to inspect backups without replaying work.
+Task storage upgrades on demand, up to v9. The [administrator journal](./docs/system/boot.md#日志与兼容) upgrades independently. Update the CLI, module and executor together for execution protocol v2. Before upgrading or rolling back, stop writes and preserve the entire state directory and plans. See the [format and rollback guide](./docs/guide/tasks.md#升级备份和回退) to inspect backup copies without replaying work.
 
 </details>
 
 ## Design
 
-PikaNix builds on NixOS modules, the Nix Store, derivations, flakes and generations. The [architecture draft](./Agent-native-NixOS-v0.8.md) describes a shared path for direct commands and agent suggestions. The diagram shows the target design, including future desktop interfaces.
+PikaNix builds on NixOS modules, the Nix Store, derivations, flakes and generations. The [architecture draft](./docs/design/architecture.md) describes a shared path for direct commands and agent suggestions. The diagram shows the target design, including future desktop interfaces.
 
 ```mermaid
 flowchart TD
@@ -224,36 +224,30 @@ The **agent** plans, a **session** holds context and a **service** can trigger w
 
 ## Roadmap
 
-**Available today** · P6 introduced system checks and a separately approved user service restart. P7 adds check history and resumption. P8 and P9 support reusing read-only checks and comparing exports offline. P10 and P11 support runtime trials, changing the systemd-boot default on supported UEFI systems, separate rollback approval and verification across reboots. P12 supports trying jq and ripgrep and saving scoped declarations.
-
-**Target experience** · [A NixOS update across a reboot](./Agent-native-NixOS-v0.8.md#一次跨重启的系统更新)
+**Target experience** · [A NixOS update across a reboot](./docs/design/architecture.md#一次跨重启的系统更新)
 
 Preview changes → Build a candidate → Approve activation → Resume verification after reboot → Investigate failures and choose a recovery option.
 
-| Planned stage | What users will be able to do |
-| --- | --- |
-| **P8 · Shared operations** | Clarify scope, then use the CLI or accept an agent suggestion with the same tasks and permission checks. |
-| **P9 · Change preview** | Compare configurations and generations to see expected changes to packages, services and boot targets. |
-| **P10 · Controlled activation** | Build a candidate, review the actual differences and activate only the approved build. |
-| **P11 · Verification and recovery** | Verify the booted system and services, approve a rollback if needed and check the result. |
-| **P12 · Environments** | Try software temporarily, then choose whether to save it for a project, a user or the whole machine. |
+| Stage | Available today | Limits |
+| --- | --- | --- |
+| P6–P7 · [Checks and resumption](./docs/guide/diagnostics.md) | Check the system, review history and resume unfinished steps | Repair requires separate approval to restart one preconfigured user service |
+| P8 · [Shared operations](./docs/guide/plans.md) | Select operations directly or review a proposal and reuse a matching read-only check group | Natural language suggestions require an explicit local model and grant no permissions |
+| P9 · [Change previews](./docs/system/changes.md#变更前预览和变更后对比) | Compare declarations, system closures and saved observations | Declaration changes cannot establish service health |
+| P10 · [Controlled activation](./docs/system/activation.md) | Administrators can build a pinned candidate, try it live or change the boot default | Disabled by default. Persistent changes require a [supported UEFI layout](./docs/system/boot.md). Reboot is manual |
+| P11 · [Verification and recovery](./docs/system/changes.md) | Check the system and services across reboots, approve rollback separately and verify again | Application data needs separate recovery |
+| P12 · [Environments](./docs/guide/environments.md) | Try jq and ripgrep and save a project, user or system declaration | Trusted configuration must adopt the declaration. Installation and activation remain separate decisions |
 
-These stages have no deadlines. Each must work with AI off, preserve permission boundaries and resume without repeating work.
+**Ideas for the next capabilities** · Identify where software comes from, estimate reclaimable space and try more tools. Each operation should work with AI off, preserve permission boundaries and resume without repeating work. The order and dates are open.
 
 Longer-term goals include desktop integration, managed third-party clients, service automation, user-owned memory and an ISO installer with optional AI components.
 
 ## Documentation
 
-The detailed guides are in Chinese.
+The [documentation index](./docs/README.md) organizes the Chinese guides by task, permission and recovery path.
 
-| Start here | What it covers |
-| --- | --- |
-| [Diagnostics and repair](./docs/diagnostics.md) · [Managed execution](./docs/managed-execution.md) | Module configuration, permissions, checks, restart recovery and VM testing |
-| [Runtime activation](./docs/activation.md) · [Boot changes](./docs/boot.md) · [Tracked changes](./docs/tracked-checks.md) | Administrator approval, recovery, and independent verification |
-| [Tool trials and declarations](./docs/environments.md) | Try pinned tools, save a project, user or system declaration and check availability |
-| [Task progress](./docs/task-progress.md) · [Local plans](./docs/local-plans.md) | Receipts, migration, handoff, plan editing and local inference |
-| [Workflows](./docs/workflows.md) · [External proposals](./docs/external-proposals.md) | Pinned dependencies, revision comparison and offline JSON review |
-| [Architecture v0.8](./Agent-native-NixOS-v0.8.md) · [P5 review](./docs/p5-review.md) | Design principles, acceptance scenarios and the review that informed P6 |
+- **Daily use** · [Diagnostics](./docs/guide/diagnostics.md) · [Plans and workflows](./docs/guide/plans.md) · [Tool trials](./docs/guide/environments.md)
+- **System changes** · [Preview and verify](./docs/system/changes.md) · [Runtime activation](./docs/system/activation.md) · [Boot and recovery](./docs/system/boot.md)
+- **Design and maintenance** · [Architecture](./docs/design/architecture.md) · [Task history and migration](./docs/guide/tasks.md#升级备份和回退)
 
 ## Contributing
 

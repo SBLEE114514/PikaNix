@@ -1,12 +1,14 @@
 # 用 PikaNix 检查系统
 
+[文档索引](../README.md)
+
 在已配置的 NixOS 终端运行 `pikanix plan check`。它会创建三个独立的本地任务，依次检查系统代际、失败的系统服务和磁盘空间。每项先显示影响。默认输入 `yes` 只批准眼前这一个任务，回车跳过。匹配的长期允许规则可以省掉对应询问。拒绝、缺权限或出错时显示未知，继续其他独立检查，最后返回非零退出码。报告中单个字段未知时，查询本身仍可能成功。
 
 只想查磁盘可以直接运行 `pikanix plan check nix.store-space@1`。检查和接续要求标准输入输出都是终端，按当前用户的手工任务规则执行，不经过 Agent 和模型。只读限制针对受管的系统操作，检查组、任务、批准和结果会写入本地记录。
 
-尚未启用执行器时，可以用 `pikanix capability list` 查看能力，或用 `pikanix capability show nix.store-space` 核对效果。自然语言建议需要用户显式选择[本地推理后端](./local-plans.md)，关闭推理时直接选择能力。
+尚未启用执行器时，可以用 `pikanix capability list` 查看能力，或用 `pikanix capability show nix.store-space` 核对效果。自然语言建议需要用户显式选择[本地推理后端](./plans.md)，关闭推理时直接选择能力。
 
-### 怎样读检查结果
+## 怎样读检查结果
 
 普通检查和接续结束时，`Saved findings` 汇总同组已保存的结果。也可以用 `pikanix status` 回看最近一组，或运行 `pikanix plan report --check GROUP` 展开指定组的每项结果和证据。下面是一组示例。
 
@@ -21,9 +23,11 @@ Saved findings for check #1 (observations may be from different times)
 - 初次查询发现 3 个失败的系统服务，只有 1 个保存了名称。展开报告可核对当时取得的详情。服务可能已改变状态。
 - 根文件系统可用空间不足 10%。阈值按每个文件系统单独判断，不能把两个容量相加，也不能据此推断能回收多少。
 
+看到 `candidate unknown` 时，可能只是普通用户无法读取 [EFI 分区](../system/boot.md#efi-分区的读取权限)。在这种情况下，单组 JSON 里 `boot_targets` 的 `candidate` 为 `null`，变更报告的 `matches_candidate.boot_entry` 也为 `null`。系统配置档不能代替引导项。
+
 只汇总所选范围。关键服务按 systemd 状态计数，应用健康需要单独证据。缺失的查询或只有旧文字的诊断会标为未知，旧记录仍能展开。组内结果可能来自不同时间，若已核验的运行路径不同会单独提醒。接续后仍保留先前核验的结果。需要刷新时重新运行 `pikanix plan check`。
 
-### 先看能做什么
+## 先看能做什么
 
 用 `pikanix plan check --preview` 查看默认检查会创建的任务、读取范围和当前许可。单独预览一项可用 `pikanix plan check --preview nix.store-space@1`。加 `--reuse` 时按相同的能力、版本和顺序查找最近的未完成普通检查组。找到后显示原任务进度，只为待执行的手工步骤列出当前许可。跟踪变更的检查组独立保存。
 
@@ -39,7 +43,7 @@ Saved findings for check #1 (observations may be from different times)
 
 当没有待接续的检查时，提示按当前权限选择 `plan check --reuse` 的具体范围。只允许查看当前系统路径时会单列该检查。关键服务、重启和构建不会自动加入。试用工具会显示单独的入口，已有开放任务时优先提示原编号。执行 `env try` 将保存新任务，`env resume` 沿用原任务。两者在已获许可时都可能直接运行示例。
 
-### 回看同一组检查
+## 回看同一组检查
 
 | 目的 | 命令 |
 | --- | --- |
@@ -50,7 +54,7 @@ Saved findings for check #1 (observations may be from different times)
 | 查找与当前选择完全匹配的未完成检查 | `pikanix plan check --reuse` |
 | 离线比较最近创建的两组，含未完成的组 | `pikanix plan diff --last` |
 | 指定两组并按给定顺序比较 | `pikanix plan diff 1 2` |
-| 只比较两个任务中的同类已核验操作 | `pikanix action compare 1 4`，参数为任务号，详见[操作记录](./task-progress.md) |
+| 只比较两个任务中的同类已核验操作 | `pikanix action compare 1 4`，参数为任务号，详见[操作记录](./tasks.md) |
 | 重新采集当前状态，创建新组 | `pikanix plan check` |
 
 例如，在核验系统代际后关闭了终端。用原账号和状态目录运行 `pikanix plan resume`，先看已保存的结果和剩余范围。输入 `yes` 确认继续，回车退出。接续仍逐项核验当前权限与基线，需要批准时另行询问。已核验的结果来自历史，可能与本次新采集的结果时间不同。
@@ -59,7 +63,7 @@ Saved findings for check #1 (observations may be from different times)
 
 历史和报告无需执行器。旧任务没有分组时，继续用 `pikanix plan report 1 2 3`，替换为实际任务编号。没有受管核验结果的任务显示 `Unknown`，旧文字报告标为 `Legacy`。用输出中的 `action show` 命令展开原始证据。
 
-常用的普通检查可以[保存为工作流](./workflows.md#保存一次常用检查)。用 `pikanix workflow register 巡检@1 --from-check 3` 保存第 3 组选定的步骤，再用 `pikanix workflow check 巡检@1` 复用。保存步骤不会复制原组的任务、批准或结果。
+常用的普通检查可以[保存为工作流](./plans.md#保存一次常用检查)。用 `pikanix workflow register 巡检@1 --from-check 3` 保存第 3 组选定的步骤，再用 `pikanix workflow check 巡检@1` 复用。保存步骤不会复制原组的任务、批准或结果。
 
 ### 本地脚本读取检查摘要
 
@@ -71,7 +75,7 @@ pikanix plan report --last --json |
          [.steps[] | select(.progress != "verified") | {task, capability, progress}]'
 ```
 
-退出码 0 表示报告读取成功。判断是否有问题要检查各项 `finding`。同组观测可能来自不同时间，已核验的检查也可能发现故障。没有记录、指定组不存在或校验失败时返回非零，不输出报告。脚本应检查命令退出码并拒绝未知版本。一次变更涉及多组时可用 [`plan report --change 1 --json`](./tracked-checks.md#用脚本回看一次变更)。任务号列表和 `--from-store` 不接受 `--json`。
+退出码 0 表示报告读取成功。判断是否有问题要检查各项 `finding`。同组观测可能来自不同时间，已核验的检查也可能发现故障。没有记录、指定组不存在或校验失败时返回非零，不输出报告。脚本应检查命令退出码并拒绝未知版本。一次变更涉及多组时可用 [`plan report --change 1 --json`](../system/changes.md#用脚本回看一次变更)。任务号列表和 `--from-store` 不接受 `--json`。
 
 - 格式 `saved_check` 版本 1 独立于存储格式。顶层 `check` 是组号，`tracking` 在普通组为 `null`，跟踪组记录基线组号 `baseline` 和阶段 `phase`（`baseline`、`live`、`after_reboot` 或 `recovery`）。
 - `progress` 汇总四种进度。按原顺序排列的 `steps` 含任务号、能力名、版本、进度和结果摘要。`verified` 有受管核验证据，`pending` 是未启动的手工任务，`blocked` 需要核对，`closed_without_verification` 已关闭且缺少核验。进度不授予派发资格。
@@ -88,92 +92,17 @@ pikanix plan report --last --json |
 
 成功时，标准输出的摘要省略单元名、系统路径、启动标识、自由文本和批准记录，仍含本地编号、操作类型与诊断信息。标准错误可能包含本地路径或原始错误字段，脚本应分开处理。输出只供本地读取，分享前需另行审阅和授权。不能把报告交回系统作为计划、授权或完成证明。
 
-### 采纳只读建议
+## 采纳只读建议
 
 本地模型和第三方提案都可以给出 `pikanix plan check --reuse nix.store-space@1` 这样的命令。直接手工运行也可以。它会选择最近一个能力、版本、顺序完全相同的未完成组。没有匹配时先展示范围，输入 `yes` 才会创建新组。回车退出、遇到暂停或移交都不会另建替代任务。确认期间若其他终端新建了检查组，先用 `plan history` 重新核对。
 
 不带能力参数时，`--reuse` 匹配默认的三项诊断。若希望重新采集所有结果，去掉 `--reuse`。
 
-## 变更前预览和变更后对比
-
-### 在构建前查看配置声明
-
-从 `0.1.0-dev.13` 起，可以把下面的输出放进可信的主机 flake 的 `outputs` 属性集。假设输入名为 `pikanix`，已绑定 `self`，请将 `HOST` 换成配置名。两个版本应使用相同的导出函数。
-
-```nix
-previews.HOST = pikanix.lib.preview self.nixosConfigurations.HOST.config;
-```
-
-假设基线与候选分别在两个已经锁定依赖的本地目录里，导出到目录外。
-
-```sh
-exports=$(mktemp -d) &&
-  nix eval --no-write-lock-file --json ./baseline#previews.HOST > "$exports/base-config.json" &&
-  nix eval --no-write-lock-file --json ./candidate#previews.HOST > "$exports/new-config.json" &&
-  pikanix plan preview --config "$exports/base-config.json" "$exports/new-config.json"
-```
-
-前两条 Nix 命令会求值，请先审查配置及其输入。最后一步只读本地文件，可加 `--all` 展开。比较范围包括 `environment.systemPackages` 中的包、启用且未被排除的系统服务单元及其 `wantedBy`、`requiredBy` 关系、内核、initrd 和引导器类型。单元路径改变时需自行审查服务定义。清单不导出服务脚本，也不覆盖所有软件自带单元和用户服务。清单里的名称与路径可能敏感。
-
-声明差异不能证明运行状态或下一次启动目标。两份文件均未经认证，不授予执行权限。`plan diff --candidate` 接受下文的闭包清单。
-
-### 从本机系统产物读取声明
-
-从 `0.1.0-dev.18` 起，管理员可将精简声明随主机系统一起构建。这样在排查重启前后的变化时，只需检查组号，不必寻找两份旧的导出文件。**默认关闭。** 开启后，软件清单、服务名称与依赖、内核和启动设置会出现在可公开读取的 Nix Store 中，还可能随主机产物进入二进制缓存。清单不包含工作树、脚本内容、凭据或锁文件原文。
-
-下面是主机 flake 的 `nixosSystem.modules` 列表里的一项。假设 `self` 指向主机 flake，已经提交 `flake.lock`，并另行导入了 PikaNix 模块。
-
-```nix
-{
-  system.configurationRevision = self.rev or null;
-  services.pikanix = {
-    enable = true;
-    declarations.enable = true;
-    declarations.lockSha256 = builtins.hashFile "sha256" (self.outPath + "/flake.lock");
-  };
-}
-```
-
-若已设置 `system.configurationRevision`，保留原来的声明。锁文件摘要可省略。只记录 40 或 64 位小写十六进制提交号，缺失或其他格式显示为未知。这里的提交号和摘要来自构建时的配置。要复查来源，还要独立核对主机仓库、锁文件和实际构建参数。工作树有未提交修改、输入曾被覆盖或构建使用了不同参数时，不能用一个提交号或锁摘要断定构建可复现。
-
-确认两个系统构建时都启用了清单，再执行下面的预览。在可信目录中用 `readlink` 取得完整系统路径，`./result` 指向已经构建的候选系统。
-
-```sh
-before=$(readlink -e /run/current-system) &&
-  after=$(readlink -e ./result) &&
-  pikanix plan preview --from-store "$before" "$after"
-```
-
-只读每个系统目录下的 `pikanix-declarations.json`，上限 32 MiB。系统目录和文件都必须由 root 持有、无写权限。只接受符合 `nixos-system-*` 命名要求的完整 Store 路径，拒绝链接和 `.drv` 文件。普通派生也可以采用这种名称。`preview` 和 `track` 不会证明发布者身份或系统能否启动。需要信任本机 Store 和提供该产物的配置。命令没有重新构建、校验签名或检查当前仓库。若任一产物已被回收、没有发布清单或清单损坏，命令停止，仍可单独查看历史观测或使用已有导出。
-
-确认预览后可以在交互终端执行 `pikanix plan track --from-store "$after"`。只保留候选路径和原有的跟踪信息，不复制清单、不固定 GC 根。基线中的代际检查通过后，也可以用 `pikanix plan preview --change 1 --from-store` 重新比较原来的运行系统和候选。重启后先 `pikanix plan verify`，再用 `pikanix plan diff 1 2 --from-store`，将组号换成实际编号。详见[跟踪核验](./tracked-checks.md)。
-
-### 构建后查看闭包
-
-已有构建好的 NixOS 候选系统时，可以在激活前比较两份闭包。下面假设 `./result` 指向候选系统。在可信目录中运行，先用 [Nix path-info](https://nix.dev/manual/nix/latest/command-ref/new-cli/nix3-path-info) 将两份清单保存在新临时目录，再交给 PikaNix 离线预览。
-
-```sh
-exports=$(mktemp -d) &&
-  nix path-info --recursive --json /run/current-system > "$exports/current.json" &&
-  nix path-info --recursive --json ./result > "$exports/candidate.json" &&
-  pikanix plan preview "$exports/current.json" "$exports/candidate.json"
-```
-
-默认各列出最大的五个新增和移除的 Store 路径。加 `--all` 展开全部。路径按完整标识比较，同名重构建可能同时出现在两侧。NAR 字节数表示序列化大小，不能用来预测磁盘释放量。
-
-预览只读两个普通文件，不调用 Nix、不建任务、不激活系统。文件可能包含敏感的软件清单，请保存在本机。支持 Nix 2.28.3 验证过的对象格式，每份最多 32 MiB、65,536 个路径，需要一个可到达全部依赖的 NixOS 系统根。缺少引用、存在多个根、同一路径的大小、哈希或依赖不一致时停止。清单来源未经核验，不能证明当前系统、服务行为和下次启动目标，也不能作为授权凭据。
-
-### 核对保存的观测
-
-变更前运行 `pikanix plan check` 留下第一组观测。自行变更并重启后，运行新的 `pikanix plan check`，再用 `pikanix plan diff --last` 对比最近两组。若中间还做过其他检查，用 `pikanix plan history` 确认组号，再执行 `pikanix plan diff 1 2`，把示例组号换成实际编号。
-
-若保留了预览时的候选文件，还可以运行 `pikanix plan diff 1 2 --candidate /path/to/candidate.json`。第二组的系统代际记录会分别与候选根路径核对。比如 `Running: match` 和 `Booted: different` 表示采集时运行的系统符合预期，但本次启动使用了另一个系统。启动项记录只提供线索，下次启动仍待核实。路径一致不能证明发生过重启或该文件确实是当时批准的版本。
-
-对比按参数顺序逐项匹配已核验的观测。组号表示创建顺序，组内任务可能在不同时间完成。缺项、旧文字诊断或不完整的失败服务名单会显示未知。服务从失败名单消失不能证明服务已恢复，新出现的失败也不能直接归因于这次变更。可按输出中的 `action show` 回看证据。
+要在系统更新前比较配置或核对两次检查的差异，请看[预览与跟踪系统变更](../system/changes.md)。
 
 ## 先配置允许范围
 
-在[模块配置示例](./managed-execution.md)中按需为每项增加 UID。以下示例仅开放三项诊断。请替换示例 UID，按自己的 NixOS 发布流程部署。在当前用户会话用 `systemctl --user status pikanix-executor.service` 检查执行器。
+在[模块配置示例](../system/execution.md)中按需为每项增加 UID。以下示例仅开放三项诊断。请替换示例 UID，按自己的 NixOS 发布流程部署。在当前用户会话用 `systemctl --user status pikanix-executor.service` 检查执行器。
 
 ```nix
 services.pikanix = {
@@ -197,7 +126,7 @@ criticalServices = [ "sshd.service" "systemd-journald.service" ];
 
 名单默认都为空，启用时两者都要填写。最多提供八个不同的完整 `.service` 名称，不支持通配符或未实例化的模板。`serviceReaders` 只授权读取失败列表。普通的 `plan check`、模型建议和外部提案都不会自动追加关键服务。
 
-在终端运行 `pikanix plan check systemd.critical-services@1`。批准前核对名单。要跨重启比较，用 [`plan track --critical`](./tracked-checks.md)。低层脚本可先运行 `pikanix policy explain TASK systemd.critical-services --version 1`，将 `TASK` 换成实际编号。按需执行它给出的批准命令，其中的 `--baseline` 绑定本次审阅的运行系统。切换系统后需重新审阅。长期 `allow` 适用于该能力在未来代际配置的名单。需要逐次确认名单时保留默认的 `ask`。
+在终端运行 `pikanix plan check systemd.critical-services@1`。批准前核对名单。要跨重启比较，用 [`plan track --critical`](../system/changes.md)。低层脚本可先运行 `pikanix policy explain TASK systemd.critical-services --version 1`，将 `TASK` 换成实际编号。按需执行它给出的批准命令，其中的 `--baseline` 绑定本次审阅的运行系统。切换系统后需重新审阅。长期 `allow` 适用于该能力在未来代际配置的名单。需要逐次确认名单时保留默认的 `ask`。
 
 每项查询只请求 systemd 的 `Id`、`LoadState`、`ActiveState` 和 `SubState`。不读取日志、配置内容或进程参数，不会启动或修复服务。查询逐项进行，期间服务状态可能改变。
 
@@ -209,7 +138,7 @@ criticalServices = [ "sshd.service" "systemd-journald.service" ];
 | `changing`、`unknown` | 正在切换状态，或缺乏可靠证据。别名、超时、查询失败或无法识别的组合都记为未知。 |
 | `outside selection` | 对比时这一侧的名单不包含该服务。无法据此判断是否卸载、停用或恢复。 |
 
-## 怎样读报告
+## 按能力核对详情
 
 | 能力与任务范围 | 重点看什么 | 遇到未知怎么办 |
 | --- | --- | --- |
@@ -232,9 +161,9 @@ pikanix plan create --read-only nixos.system-generations@1 systemd.failed-servic
 pikanix plan show "$draft"
 ```
 
-按[计划指南](./local-plans.md)逐项核对并按需批准，使用预览给出的完整 `--confirm` 值运行。新增诊断的确认项包含能力和版本，例如 `1@0=nixos.system-generations@1`。普通 `plan run` 遇阻即停，接续时跳过已核验步骤。新结果随命令输出，原始证据保留在操作记录中。
+按[计划指南](./plans.md)逐项核对并按需批准，使用预览给出的完整 `--confirm` 值运行。新增诊断的确认项包含能力和版本，例如 `1@0=nixos.system-generations@1`。普通 `plan run` 遇阻即停，接续时跳过已核验步骤。新结果随命令输出，原始证据保留在操作记录中。
 
-`plan create --read-only` 和 `task create --read-only` 只接受已注册的精确只读范围，包含构建或重启会在创建任务前整批拒绝。任务范围保存后不可扩展，执行器对照范围再次拒绝写操作，长期允许规则也不能越界。自由文本目标和限制供人核对。工作流可固定三项诊断。可选本地模型的建议范围包括这三项和当前系统路径核对。[第三方提案](./external-proposals.md#允许建议只读诊断)默认仅接受当前系统路径核对，审阅诊断建议时需用 `--only` 列出允许的版本。
+`plan create --read-only` 和 `task create --read-only` 只接受已注册的精确只读范围，包含构建或重启会在创建任务前整批拒绝。任务范围保存后不可扩展，执行器对照范围再次拒绝写操作，长期允许规则也不能越界。自由文本目标和限制供人核对。工作流可固定三项诊断。可选本地模型的建议范围包括这三项和当前系统路径核对。[第三方提案](./proposals.md#允许建议只读诊断)默认仅接受当前系统路径核对，审阅诊断建议时需用 `--only` 列出允许的版本。
 
 ## 单独批准重启
 
@@ -262,6 +191,6 @@ pikanix action show "$id" repair
 
 ## 兼容与回退
 
-从 `0.1.0-dev.12` 起，新建检查组会将任务文件升级至 v6。升级前请同步更新 CLI、模块和执行器并[备份状态目录](./task-progress.md#升级备份和回退)。旧检查不会自动分组。组内每项任务最多派发一次受管操作；换操作编号不能重新执行，需刷新时用 `plan check`。计划格式 1、工作流格式 1、执行协议 2 和模块策略 1 不变。
+从 `0.1.0-dev.12` 起，新建普通检查组至少需要任务格式 v6。升级前请同步更新 CLI、模块和执行器并[备份状态目录](./tasks.md#升级备份和回退)。旧检查不会自动分组。组内每项任务最多派发一次受管操作；换操作编号不能重新执行，需刷新时用 `plan check`。计划格式 1、工作流格式 1、执行协议 2 和模块策略 1 不变。
 
-从 `0.1.0-dev.11` 起，诊断与重启观测写入[独立版本的结构化字段](./task-progress.md#升级备份和回退)。旧客户端会拒绝含未知字段或能力的记录。回退前停止派发，保存完整状态目录和计划，先在副本中验证旧客户端能否读取。含新记录的目录请保留给兼容版本，避免删字段或覆盖未完成任务。恢复兼容版本后按原编号核对，不能用旧快照重放服务操作。
+从 `0.1.0-dev.11` 起，诊断与重启观测写入[独立版本的结构化字段](./tasks.md#升级备份和回退)。旧客户端会拒绝含未知字段或能力的记录。回退前停止派发，保存完整状态目录和计划，先在副本中验证旧客户端能否读取。含新记录的目录请保留给兼容版本，避免删字段或覆盖未完成任务。恢复兼容版本后按原编号核对，不能用旧快照重放服务操作。

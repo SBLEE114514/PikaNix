@@ -1,6 +1,6 @@
 <p align="center">
-  <a href="./docs/pikanix-icon.svg">
-    <img src="./docs/pikanix-fruit-banner.png" width="100%" alt="PikaNix — 可演进，可恢复">
+  <a href="./docs/assets/pikanix-icon.svg">
+    <img src="./docs/assets/pikanix-fruit-banner.png" width="100%" alt="PikaNix — 可演进，可恢复">
   </a>
 </p>
 
@@ -97,7 +97,7 @@ cargo build --locked
 
 ## 检查系统
 
-**这台机器有哪些地方需要关注？** 按[诊断指南](./docs/diagnostics.md)配置权限后，用 `pikanix status --ping` 确认当前用户的执行器能否响应。若只开放了部分检查，按提示选择对应命令。三项都已开放时，在交互终端运行下面的命令。后续示例假定 `pikanix` 已在 `PATH` 中。
+**这台机器有哪些地方需要关注？** 按[诊断指南](./docs/guide/diagnostics.md)配置权限后，用 `pikanix status --ping` 确认当前用户的执行器能否响应。若只开放了部分检查，按提示选择对应命令。三项都已开放时，在交互终端运行下面的命令。后续示例假定 `pikanix` 已在 `PATH` 中。
 
 ```sh
 pikanix plan check
@@ -110,31 +110,31 @@ pikanix plan check
 > [!NOTE]
 > `plan check` 默认在本机保存一组新任务、批准记录和结果。加 `--reuse` 可优先接续范围和顺序一致的检查。检查不会重启服务、修改启动设置或清理 Nix Store。
 
-中途退出后，用 **`pikanix plan resume`** 继续最近未完成的一组。确认后只处理尚未开始的手工任务，逐项检查授权。已核验的结果保留原记录。用 `pikanix plan history` 查找其他组，或用 `pikanix plan report --last` 离线回看最近一组。本地脚本可用 [`pikanix plan report --last --json`](./docs/diagnostics.md#本地脚本读取检查摘要) 读取进度和结果摘要，输出省略服务名、路径与回执原文。
+中途退出后，用 **`pikanix plan resume`** 继续最近未完成的一组。确认后只处理尚未开始的手工任务，逐项检查授权。已核验的结果保留原记录。用 `pikanix plan history` 查找其他组，或用 `pikanix plan report --last` 离线回看最近一组。本地脚本可用 [`pikanix plan report --last --json`](./docs/guide/diagnostics.md#本地脚本读取检查摘要) 读取进度和结果摘要，输出省略服务名、路径与回执原文。
 
-经常检查同一组项目时，可以[保存步骤](./docs/workflows.md#保存一次常用检查)。例如 `pikanix workflow register 巡检@1 --from-check 3` 保存第 3 组选定的步骤。以后用 `pikanix workflow check 巡检@1` 接续匹配的检查，或确认新建一组。授权和结果不会复制。
+经常检查同一组项目时，可以[保存步骤](./docs/guide/plans.md#保存一次常用检查)。例如 `pikanix workflow register 巡检@1 --from-check 3` 保存第 3 组选定的步骤。以后用 `pikanix workflow check 巡检@1` 接续匹配的检查，或确认新建一组。授权和结果不会复制。
 
 ### 对比系统变更
 
-- **构建前** · 用 `pikanix plan preview --config base-config.json new-config.json` 查看软件包、系统服务和启动设置的变化。用 flake 的 `lib.preview` [导出配置声明](./docs/diagnostics.md#在构建前查看配置声明)。
-- **变更前** · 用 `pikanix plan preview current.json candidate.json` 比较[两份 Nix 闭包清单](./docs/diagnostics.md#变更前预览和变更后对比)，查看新增和移除的 Store 路径。
-- **本机已构建** · 若两份系统产物都[发布了声明](./docs/diagnostics.md#从本机系统产物读取声明)，可直接用 `pikanix plan preview --from-store OLD_SYSTEM NEW_SYSTEM` 比较。变更后用 `pikanix plan diff 1 2 --from-store` 按检查组核对提交号、锁文件摘要和相关服务变化。
+- **构建前** · 用 `pikanix plan preview --config base-config.json new-config.json` 查看软件包、系统服务和启动设置的变化。用 flake 的 `lib.preview` [导出配置声明](./docs/system/changes.md#在构建前查看配置声明)。
+- **变更前** · 用 `pikanix plan preview current.json candidate.json` 比较[两份 Nix 闭包清单](./docs/system/changes.md#变更前预览和变更后对比)，查看新增和移除的 Store 路径。
+- **本机已构建** · 若两份系统产物都[发布了声明](./docs/system/changes.md#从本机系统产物读取声明)，可直接用 `pikanix plan preview --from-store OLD_SYSTEM NEW_SYSTEM` 比较。变更后用 `pikanix plan diff 1 2 --from-store` 按检查组核对提交号、锁文件摘要和相关服务变化。
 - **变更后** · 重新运行 `pikanix plan check`，用 `pikanix plan diff --last` 对比最近两组检查。加 `--candidate candidate.json` 可核对实际启动和运行的系统是否与候选一致。
 
-需要跨重启接续时，先用 `pikanix plan track candidate.json` 保存基线，重启后运行 `pikanix plan verify`。试用期间可用 `plan verify --live`。本次启动的核验已完成，且恢复后仍未重启时才用 `plan verify --recovery`。若紧急回退时缺少核验结果，按提示单独检查。[跟踪指南](./docs/tracked-checks.md)说明了怎样区分运行系统、实际启动和服务状态。
+需要跨重启接续时，先用 `pikanix plan track candidate.json` 保存基线，重启后运行 `pikanix plan verify`。试用期间可用 `plan verify --live`。本次启动的核验已完成，且恢复后仍未重启时才用 `plan verify --recovery`。若紧急回退时缺少核验结果，按提示单独检查。[跟踪指南](./docs/system/changes.md)说明了怎样区分运行系统、实际启动和服务状态。
 
-服务可能已经停了，却没出现在失败列表里。[配置关键服务](./docs/diagnostics.md#检查指定的关键服务)后，用 `pikanix plan track --critical candidate.json` 让每次核验都带上这项检查。`running -> inactive` 表示 systemd 观察到服务从运行变为未活动。应用是否可用仍需另行验证。
+服务可能已经停了，却没出现在失败列表里。[配置关键服务](./docs/guide/diagnostics.md#检查指定的关键服务)后，用 `pikanix plan track --critical candidate.json` 让每次核验都带上这项检查。`running -> inactive` 表示 systemd 观察到服务从运行变为未活动。应用是否可用仍需另行验证。
 
 如果两边的系统都发布了声明，可用 `pikanix plan preview --change 1 --from-store` 比较基线记录中的运行系统和原候选。下例中的 `1` 是基线组号。
 
-想回顾整次变更，用 `pikanix plan report --change 1` 查看同一基线下的临时试用、重启与恢复记录。加 `--from-store` 可关联本机仍保留的系统声明。本地脚本可改用 [`--json` 读取各次核验摘要](./docs/tracked-checks.md#用脚本回看一次变更)。两种方式都不会重跑检查。
+想回顾整次变更，用 `pikanix plan report --change 1` 查看同一基线下的临时试用、重启与恢复记录。加 `--from-store` 可关联本机仍保留的系统声明。本地脚本可改用 [`--json` 读取各次核验摘要](./docs/system/changes.md#用脚本回看一次变更)。两种方式都不会重跑检查。
 
 > [!WARNING]
-> 管理员操作默认关闭。准备切换或回退时，加 `--preview` 可先看影响，不保存审批请求。[临时激活](./docs/activation.md)会立刻切换运行系统。[更改默认启动项](./docs/boot.md)会持久修改系统配置档和 EFI 分区，只支持特定的 systemd-boot 布局，不会自动重启。两者都可能执行特权脚本。每次变更和回退都需单独批准。管理员可用 [`pikanix activation recovery`](./docs/activation.md#查找回退目标) 分别检查当前可预览的运行时与启动回退选项，不会保存请求。
+> 管理员操作默认关闭。准备切换或回退时，加 `--preview` 可先看影响，不保存审批请求。[临时激活](./docs/system/activation.md)会立刻切换运行系统。[更改默认启动项](./docs/system/boot.md)会持久修改系统配置档和 EFI 分区，只支持特定的 systemd-boot 布局，不会自动重启。两者都可能执行特权脚本。每次变更和回退都需单独批准。管理员可用 [`pikanix activation recovery`](./docs/system/activation.md#查找回退目标) 分别检查当前可预览的运行时与启动回退选项，不会保存请求。
 
 ### 试用工具
 
-[配置试用权限](./docs/environments.md)后，在终端运行 `pikanix env try jq` 或 `pikanix env try ripgrep`。系统会在离线沙箱中运行内置示例，并给出使用同一版本进入普通 Shell 的命令。
+[配置试用权限](./docs/guide/environments.md)后，在终端运行 `pikanix env try jq` 或 `pikanix env try ripgrep`。系统会在离线沙箱中运行内置示例，并给出使用同一版本进入普通 Shell 的命令。
 
 在声明目录的终端运行 `pikanix env keep 1`，把 `1` 换成试用任务号。可选择只试用 `temporary`、项目 `project`、个人 `user` 或全机 `system`。脚本预览要明确指定范围，例如 `--scope project`。加 `--apply` 并确认后，只会保存**一份新声明**。可信 Nix 配置可用 `lib.environment` 读取，安装与激活另行决定。应用后用新声明任务号运行 `pikanix env verify 2` 分别核对写入回执、声明文件和实际可用的程序。
 
@@ -178,15 +178,15 @@ pikanix plan check
 | 产物来自哪一次尝试？ | `pikanix artifact show TASK ARTIFACT` |
 | 原计划还剩哪些步骤？ | `pikanix plan show FILE` |
 
-如果缺少回执，先检查原作业，按[受管执行与恢复指南](./docs/managed-execution.md)核对未知结果，避免重复执行。确认可以继续后，将最近一次预览给出的完整确认值代入 `pikanix plan run FILE --confirm VALUE`。执行已保存的计划时，遇到阻塞就会停止，接续时跳过已核验的步骤。重新启动工作流会创建一组新任务。
+如果缺少回执，先检查原作业，按[受管执行与恢复指南](./docs/system/execution.md)核对未知结果，避免重复执行。确认可以继续后，将最近一次预览给出的完整确认值代入 `pikanix plan run FILE --confirm VALUE`。执行已保存的计划时，遇到阻塞就会停止，接续时跳过已核验的步骤。重新启动工作流会创建一组新任务。
 
 <details>
 <summary>会话、Pika Agent 与个人工作流</summary>
 
 - **会话** · `pikanix session create` 返回会话编号。在 `task create` 中加入 `--session ID --agent pika`，即可关联会话并指定规划者。关闭会话会保留任务，显式移交会使旧执行资格失效。
-- **规划** · 系统只内置 Pika Agent（`pika`）。`plan create` 和 `workflow start` 默认手工管理，加 `--agent pika` 才交给 Pika。用 `plan export 1 2` 按任务编号顺序重建草稿。将 `pikanix agent plan 1 2` 中的编号换成已交给 Pika 的只读任务编号，输出保存到新文件，核对顺序后再执行。可按需使用[本地 GGUF 模型](./docs/local-plans.md#可选的本地模型排序)建议支持的操作或调整顺序。
+- **规划** · 系统只内置 Pika Agent（`pika`）。`plan create` 和 `workflow start` 默认手工管理，加 `--agent pika` 才交给 Pika。用 `plan export 1 2` 按任务编号顺序重建草稿。将 `pikanix agent plan 1 2` 中的编号换成已交给 Pika 的只读任务编号，输出保存到新文件，核对顺序后再执行。可按需使用[本地 GGUF 模型](./docs/guide/plans.md#可选的本地模型排序)建议支持的操作或调整顺序。
 - **工作流** · 用 `pikanix workflow register check@1 nixos.current-system@1 nix.store-space@1` 保存固定版本的步骤，用 `pikanix workflow show check@1` 查看定义。要开始新一轮工作，将 `pikanix workflow start check@1` 的输出保存为新的计划文件。
-- **外部提案** · `pikanix proposal catalog` 默认列出当前系统路径核对，加 `--include-diagnostics` 可列出[三项诊断](./docs/external-proposals.md#允许建议只读诊断)。用 `proposal review --only` 限定审阅的能力和版本。审阅不读取任务状态，也不会启动或隔离外部客户端。
+- **外部提案** · `pikanix proposal catalog` 默认列出当前系统路径核对，加 `--include-diagnostics` 可列出[三项诊断](./docs/guide/proposals.md#允许建议只读诊断)。用 `proposal review --only` 限定审阅的能力和版本。审阅不读取任务状态，也不会启动或隔离外部客户端。
 
 </details>
 
@@ -195,13 +195,13 @@ pikanix plan check
 
 任务保存在 `$XDG_STATE_HOME/pikanix/tasks.json`。环境变量未设置或使用相对路径时，默认目录为 `~/.local/state/pikanix/`。工作流保存在同目录下的 `workflows.json`。请另行保存计划文件，不要将凭据写入命令参数或证据。
 
-受管操作至少需要任务格式 v3，创建会话或指定 Agent 至少需要 v4，保存规则或批准需要 v5，新建检查组需要 v6，首次跟踪变更需要 v7，试用授权、试用结果和环境声明需要 v8。关键服务的规则、批准、观测和检查组需要 v9。管理员激活日志独立使用格式 1，首次保存持久启动请求或按新交接序号准备回退时使用[格式 2](./docs/boot.md#日志与兼容)。升级时会逐字节备份原文件。请同步升级 CLI、模块和执行器，保持执行协议 v2 一致。降级前保留完整状态目录与计划，按[迁移指南](./docs/task-progress.md#升级备份和回退)在副本中核对备份，避免重放历史操作。
+任务按实际使用的功能升级，最高使用 v9。管理员的[主机日志](./docs/system/boot.md#日志与兼容)独立升级。请同步更新 CLI、模块和执行器，保持执行协议 v2 一致。升级或回退前先停止写入，保留完整状态目录和计划。按[任务格式与回退指南](./docs/guide/tasks.md#升级备份和回退)在副本中核对备份，避免重放历史操作。
 
 </details>
 
 ## 设计理念
 
-PikaNix 直接复用 NixOS 模块、Nix Store、派生、Flake 和系统代际。[架构草案](./Agent-native-NixOS-v0.8.md)希望让用户直接选择操作或采纳 Agent 建议时，都能沿用同一组任务、授权与恢复记录。下图展示目标架构，包含规划中的桌面入口。
+PikaNix 直接复用 NixOS 模块、Nix Store、派生、Flake 和系统代际。[架构草案](./docs/design/architecture.md)希望让用户直接选择操作或采纳 Agent 建议时，都能沿用同一组任务、授权与恢复记录。下图展示目标架构，包含规划中的桌面入口。
 
 ```mermaid
 flowchart TD
@@ -220,34 +220,30 @@ flowchart TD
 
 ## 路线图
 
-**已有能力** · P6 支持系统检查和单独授权的用户服务重启。P7 增加检查历史与中断接续。P8、P9 支持复用只读检查和离线对比。P10、P11 支持管理员临时切换、在符合条件的 UEFI 系统上更新 systemd-boot 默认项、单独批准回退和跨重启核验。P12 支持试用 jq 和 ripgrep，按范围保存声明。
-
-**目标场景** · [一次跨重启的 NixOS 更新](./Agent-native-NixOS-v0.8.md#一次跨重启的系统更新)
+**目标场景** · [一次跨重启的 NixOS 更新](./docs/design/architecture.md#一次跨重启的系统更新)
 
 预览差异 → 构建候选系统 → 用户确认应用 → 重启后接续核验 → 如有异常，定位问题并选择恢复方案。
 
-| 规划阶段 | 用户能做什么 |
-| --- | --- |
-| **P8 · 统一入口** | 澄清范围后，从 CLI 操作或采纳 Agent 建议，沿用同一组任务和授权检查。 |
-| **P9 · 差异预览** | 对比配置与系统代际，查看软件、服务和启动目标的预期变化。 |
-| **P10 · 受控激活** | 构建候选系统，核对实际差异，只激活获批的构建。 |
-| **P11 · 验证与恢复** | 重启后核对实际启动的系统和服务，必要时另行批准回退并复查。 |
-| **P12 · 环境管理** | 先临时试用，再选择是否写入项目、个人或全机配置。 |
+| 阶段 | 当前可用 | 使用边界 |
+| --- | --- | --- |
+| P6–P7 · [检查与接续](./docs/guide/diagnostics.md) | 检查系统、回看历史、接续未完成的步骤 | 修复仅支持单独批准重启一个预先指定的用户服务 |
+| P8 · [共用操作](./docs/guide/plans.md) | 直接选择操作，或审阅建议后复用匹配的只读检查组 | 自然语言建议需显式指定本地模型，建议不授予权限 |
+| P9 · [差异预览](./docs/system/changes.md#变更前预览和变更后对比) | 对比声明、系统闭包和已保存的观测 | 声明差异无法证明服务已按预期运行 |
+| P10 · [受控激活](./docs/system/activation.md) | 管理员构建固定候选、临时切换或更改默认启动项 | 默认关闭，持久变更限[支持的 UEFI 布局](./docs/system/boot.md)，不会自动重启 |
+| P11 · [核验与恢复](./docs/system/changes.md) | 跨重启核对系统和服务，另行批准回退并复查 | 应用数据需单独恢复 |
+| P12 · [环境管理](./docs/guide/environments.md) | 试用 jq 和 ripgrep，按项目、个人或全机范围保存声明 | 保存声明后仍需由可信配置采用，安装和激活另行决定 |
 
-各阶段不设交付期限。验收时都要确认关闭 AI 仍可操作、权限不会自动扩大、中断后不会重复执行。
+**后续候选** · 优先补充日常可用的基础能力，例如查询软件来源、估算可回收空间和试用更多工具。每项都应能在关闭 AI 后使用，保留原授权边界，中断后接续原任务。具体顺序和日期未定。
 
 长期方向包括桌面集成、受管第三方客户端、服务自动化、用户掌控的长期记忆和可跳过 AI 配置的 ISO 安装向导。
 
 ## 文档导航
 
-| 阅读入口 | 主要内容 |
-| --- | --- |
-| [系统诊断与修复](./docs/diagnostics.md) · [受管执行与恢复](./docs/managed-execution.md) | 模块配置、用户权限、检查报告、重启恢复和虚拟机验收 |
-| [临时激活](./docs/activation.md) · [启动与回退](./docs/boot.md) · [跟踪变更](./docs/tracked-checks.md) | 管理员审批、用户复查、区分实际效果和回执 |
-| [工具试用与声明](./docs/environments.md) | 临时试用、选择项目或用户范围、接入全机配置与核验程序路径 |
-| [任务进度与恢复](./docs/task-progress.md) · [本地计划](./docs/local-plans.md) | 回执、数据迁移、任务移交、计划编辑和本地推理 |
-| [个人工作流](./docs/workflows.md) · [外部提案](./docs/external-proposals.md) | 固定依赖版本、比较修订和离线审阅 JSON |
-| [架构草案 v0.8](./Agent-native-NixOS-v0.8.md) · [P5 体验审核](./docs/p5-review.md) | 设计原则、验收场景和 P6 的改进背景 |
+[完整文档索引](./docs/README.md)按任务列出使用步骤、权限要求和恢复入口。
+
+- **日常使用** · [系统检查](./docs/guide/diagnostics.md) · [计划与工作流](./docs/guide/plans.md) · [工具试用](./docs/guide/environments.md)
+- **系统变更** · [预览与核验](./docs/system/changes.md) · [临时激活](./docs/system/activation.md) · [启动与回退](./docs/system/boot.md)
+- **设计与维护** · [架构草案](./docs/design/architecture.md) · [任务记录与迁移](./docs/guide/tasks.md#升级备份和回退)
 
 ## 参与贡献
 

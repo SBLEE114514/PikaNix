@@ -1,12 +1,14 @@
 # 临时激活与单独回退
 
-要验证一个新系统，先[记录基线](./tracked-checks.md)，再由本机管理员核对真实构建并批准一次切换。**`test` 会立刻改变运行系统，能重启服务、执行特权脚本、修改文件和应用数据。** 请先在可丢弃的 NixOS 虚拟机中练习，保留可启动的旧系统与独立的数据备份。
+[文档索引](../README.md)
+
+要验证一个新系统，先[记录基线](./changes.md)，再由本机管理员核对真实构建并批准一次切换。**`test` 会立刻改变运行系统，能重启服务、执行特权脚本、修改文件和应用数据。** 请先在可丢弃的 NixOS 虚拟机中练习，保留可启动的旧系统与独立的数据备份。
 
 临时切换调用候选的 `switch-to-configuration test`。要更改默认启动项，请先阅读[持久启动与回退](./boot.md)并单独配置权限。临时激活不请求切换启动项或系统配置档，不修改配置仓库。自定义激活脚本有 root 权限，管理员需审阅来源、锁定输入和脚本。Store 路径对比无法预测脚本的全部副作用。
 
 ## 配置与授权
 
-在可信的主机配置中导入 [PikaNix 模块](../nix/module.nix)。以下示例让 UID 1000 能在自己的终端核验系统和失败服务，并允许**管理员**为这个 UID 建立主机变更记录。
+在可信的主机配置中导入 [PikaNix 模块](../../nix/module.nix)。以下示例让 UID 1000 能在自己的终端核验系统和失败服务，并允许**管理员**为这个 UID 建立主机变更记录。
 
 ```nix
 {
@@ -45,14 +47,14 @@ nix build --no-write-lock-file --out-link /var/lib/pikanix-activation/candidate 
 pikanix activation build --owner 1000
 ```
 
-用返回的完整输出路径代替下文的 `NEW_SYSTEM`。普通用户先导出闭包并完成 [plan track](./tracked-checks.md)。请保留输出的检查组号。基线读取和激活分别授权。
+用返回的完整输出路径代替下文的 `NEW_SYSTEM`。普通用户先导出闭包并完成 [plan track](./changes.md)。请保留输出的检查组号。基线读取和激活分别授权。
 
 ```sh
 nix path-info --recursive --json NEW_SYSTEM > candidate.json
 pikanix plan track candidate.json
 ```
 
-如果主机启用了[构建时发布声明](./diagnostics.md#从本机系统产物读取声明)，普通用户也可以用 `pikanix plan preview --from-store OLD_SYSTEM NEW_SYSTEM` 对比两个实际产物，再用 `pikanix plan track --from-store NEW_SYSTEM` 代替上述导出和跟踪步骤。将两个参数替换为完整的 NixOS Store 路径。完成基线中的代际检查后，可以用 `pikanix plan preview --change 1 --from-store` 按实际基线组号再次核对同一对产物。清单不会改变管理员入口的候选选择或授权。
+如果主机启用了[构建时发布声明](./changes.md#从本机系统产物读取声明)，普通用户也可以用 `pikanix plan preview --from-store OLD_SYSTEM NEW_SYSTEM` 对比两个实际产物，再用 `pikanix plan track --from-store NEW_SYSTEM` 代替上述导出和跟踪步骤。将两个参数替换为完整的 NixOS Store 路径。完成基线中的代际检查后，可以用 `pikanix plan preview --change 1 --from-store` 按实际基线组号再次核对同一对产物。清单不会改变管理员入口的候选选择或授权。
 
 ## 先看影响，再决定是否申请
 
@@ -63,7 +65,7 @@ pikanix activation prepare --owner 1000 --task 17 --action trial --handoff 0 --p
 ```
 
 - 四个 `prepare` 入口都支持 `--preview`。程序按原规则检查主机策略、运行系统、候选、已有变更和交接序号，读取实际 Store 闭包。预览不会保存请求、生成可批准的实例、启动审批计时、升级日志或创建 GC 根。预览期间会短暂锁定主机日志，避免并发提交干扰核对。
-- 默认每侧最多列出八个变化路径。加 `--all` 查看完整差异。若两个系统都[发布了声明](./diagnostics.md#从本机系统产物读取声明)，还可加 `--declarations` 查看软件、服务、启动配置、声明的提交号和锁文件摘要。两份声明从这次闭包对比使用的确切系统产物中读取。它们无法证明实际构建输入、应用可用性或启动结果。
+- 默认每侧最多列出八个变化路径。加 `--all` 查看完整差异。若两个系统都[发布了声明](./changes.md#从本机系统产物读取声明)，还可加 `--declarations` 查看软件、服务、启动配置、声明的提交号和锁文件摘要。两份声明从这次闭包对比使用的确切系统产物中读取。它们无法证明实际构建输入、应用可用性或启动结果。
 - 显式要求的声明缺失或格式错误时命令失败。去掉 `--declarations` 可单独检查实际闭包。`prepare` 系列只在预览时接受此选项。已保存的请求可用 `pikanix activation review INSTANCE --declarations` 核对，读取失败时原请求仍在。
 
 ## 审批一次切换
@@ -124,4 +126,4 @@ pikanix activation rollback RESTORE_INSTANCE --candidate OLD_SYSTEM
 
 ## 隔离验证
 
-`nix build .#activation-test.driver --no-link` 构建来宾和驱动并检查脚本。支持 KVM 和 nixos-test 的构建机可用 `nix build .#activation-test --no-link -L` 运行[独立测试](../nix/activation-test.nix)。来宾使用 NixOS specialisation 派生测试候选，在来宾中实际构建、临时切换、单独回退、模拟丢失回执并重启。普通 `nix flake check` 不启动来宾。
+`nix build .#activation-test.driver --no-link` 构建来宾和驱动并检查脚本。支持 KVM 和 nixos-test 的构建机可用 `nix build .#activation-test --no-link -L` 运行[独立测试](../../nix/activation-test.nix)。来宾使用 NixOS specialisation 派生测试候选，在来宾中实际构建、临时切换、单独回退、模拟丢失回执并重启。普通 `nix flake check` 不启动来宾。

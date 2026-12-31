@@ -1,6 +1,8 @@
 # 选择下次启动的 NixOS 系统
 
-**这会持久修改系统配置档和 EFI 分区。** 如果只想看差异，使用[离线预览](./diagnostics.md#变更前预览和变更后对比)。只想现在试用，使用[临时激活](./activation.md)。`activation boot` 不请求切换当前运行系统，也不重启。引导器安装脚本有 root 权限，可能产生其他持久效果。
+[文档索引](../README.md)
+
+**这会持久修改系统配置档和 EFI 分区。** 如果只想看差异，使用[离线预览](./changes.md#变更前预览和变更后对比)。只想现在试用，使用[临时激活](./activation.md)。`activation boot` 不请求切换当前运行系统，也不重启。引导器安装脚本有 root 权限，可能产生其他持久效果。
 
 ## 使用条件
 
@@ -12,6 +14,12 @@
 4. 由管理员[固定配方并构建候选](./activation.md#构建和预览)，用户用 `pikanix plan track candidate.json` 保存变更前的检查组。请保留候选系统完整 Store 路径和组号。管理员应独立审阅配置源、锁定输入、特权脚本和数据兼容性。用户检查、任务编号和计划确认都不能批准主机变更。
 
 预检会拒绝遗留的 `/boot/loader/loader.tmp`，并在 512 个条目的检查上限内为候选和回退的特化配置预留位置。请另行检查 EFI 分区的可用容量。
+
+### EFI 分区的读取权限
+
+普通用户的检查无需读取整个 EFI 分区。建议只让管理员访问 `/boot`，其中可能包含 [systemd-boot 的随机种子](https://systemd.io/RANDOM_SEEDS/)。例如本项目的 UEFI 来宾为 root 持有的 FAT 分区设置 [`umask=0077`](https://man7.org/linux/man-pages/man8/mount.8.html)。PikaNix 模块不会修改主机的挂载选项。
+
+普通用户无法读取引导项时，[系统检查](../guide/diagnostics.md#怎样读检查结果)仍会分别核对本次启动的系统、运行系统和系统配置档。管理员可用 `pikanix activation boot-status` 单独查看引导器默认项，无需放宽挂载权限。
 
 ## 审阅并更新默认项
 
@@ -42,7 +50,7 @@ pikanix activation boot-status
 
 程序先记录意图，用 `nix-env` 登记系统代次。再次核对代次、基线、策略、固定产物、引导器指纹和时限后，单独记录派发意图，再调用候选的 `switch-to-configuration boot`。两步之间可能中断。临时试用的批准不适用于这两步。
 
-成功退出后，还要看报告是否确认配置档和引导器默认项都指向候选。此刻 `Selected entry` 仍是本次启动所选项，`Configured default` 才是已写入的默认项。管理员单独决定是否、何时重启。重启后管理员再次查看 `boot-status`，普通用户用原检查组运行 `pikanix plan verify GROUP`，分别核对实际启动、当前运行、配置档和新增失败服务。[核验指南](./tracked-checks.md)说明了怎样判断缺项。关键业务需要单独验收。
+成功退出后，还要看报告是否确认配置档和引导器默认项都指向候选。此刻 `Selected entry` 仍是本次启动所选项，`Configured default` 才是已写入的默认项。管理员单独决定是否、何时重启。重启后管理员再次查看 `boot-status`，普通用户用原检查组运行 `pikanix plan verify GROUP`，分别核对实际启动、当前运行、配置档和新增失败服务。[核验指南](./changes.md)说明了怎样判断缺项。关键业务需要单独验收。
 
 ## 核对默认项的镜像内容
 
@@ -110,6 +118,6 @@ pikanix activation acknowledge INSTANCE --running RUNNING_SYSTEM --profile PROFI
 
 ## 隔离验证
 
-在支持 KVM 和 `nixos-test` 的构建机运行 `nix build .#boot-test --no-link -L`。[独立测试](../nix/boot-test.nix)使用真实虚拟 EFI 分区、systemd-boot 和持久来宾磁盘，覆盖审批失效、启动、回退和丢失回执。构建测试盘也需要 KVM。普通 `nix flake check` 不启动来宾。
+在支持 KVM 和 `nixos-test` 的构建机运行 `nix build .#boot-test --no-link -L`。[独立测试](../../nix/boot-test.nix)使用真实虚拟 EFI 分区、systemd-boot 和持久来宾磁盘，覆盖审批失效、启动、回退和丢失回执。构建测试盘也需要 KVM。普通 `nix flake check` 不启动来宾。
 
 首次启动来宾后，测试先确认运行系统与构建目标一致，再将来宾登记的依赖路径与构建时的 Nix 闭包逐项比较，用 `nix-store --verify-path` 核对这些路径的文件内容。检查范围仅限初始系统闭包。EFI 分区上的默认项和镜像另行核对。

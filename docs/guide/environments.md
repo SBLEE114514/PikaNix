@@ -1,10 +1,12 @@
 # 先试用，再决定是否保留
 
+[文档索引](../README.md)
+
 想在项目里用 jq 处理 JSON，可以先运行离线示例。满意后，再决定只用这一次、加入项目开发环境、供一个账号使用，还是交给管理员纳入全机配置。试用、保存声明和应用配置需要分别决定。这里的操作都能在关闭 AI 时使用。
 
 ## 先试一个工具
 
-管理员在 [NixOS 模块](./managed-execution.md#模块配置)中分别填写允许试用的用户 UID。名单默认为空。示例允许 UID 1000 试用两项工具。
+管理员在 [NixOS 模块](../system/execution.md#模块配置)中分别填写允许试用的用户 UID。名单默认为空。示例允许 UID 1000 试用两项工具。
 
 ```nix
 services.pikanix = {
@@ -34,7 +36,7 @@ pikanix env try jq
 - 忘记编号时用 `pikanix env history` 查看所有试用，或用 `pikanix env history jq`、`pikanix env history ripgrep` 筛选。最近创建的排在前面。任务状态、示例核验结果和各次声明的写入回执分开显示。这里不会展示目录、示例内容和 Store 路径。没有核验过的试用可按提示查看任务详情。
 - 用 `pikanix env show 1` 回看示例输出、当时的 Store 路径和证据入口。如果已记录保存意图，还会逐项列出关联的声明任务、范围、记录时的位置和原始写入回执。这里只读历史，系统升级或垃圾回收后，原路径可能已失效。只想试用一次可以到此结束。
 - 想在自己的项目里操作真实文件，可以复制输出中的整行 `nix --extra-experimental-features 'nix-command flakes' shell --offline '…'`，进入后运行 `jq` 或 `rg`，用 `exit` 离开。特性开关只对这次 Nix 调用生效，无需编辑系统配置。**这是普通用户 Shell，程序可按用户权限访问文件和网络。** `--offline` 仅限制 Nix 获取依赖。
-- 试用中断时用 `pikanix status` 和 `pikanix task show 1` 检查进度。如果某工具有写入回执未知且尚未关闭的声明，状态页会优先提示最近一项的试用和声明编号。如果权限不足，用 `pikanix status --all` 核对试用名单和手工操作偏好。确认权限和执行器可用后，对未开始的任务可用 `pikanix env resume 1` 从原任务继续。已经核验的只显示历史。丢失回执时按[受管恢复指引](./managed-execution.md#授权与恢复)处理。后来确认工具仍在，不能证明先前示例执行成功。
+- 试用中断时用 `pikanix status` 和 `pikanix task show 1` 检查进度。如果某工具有写入回执未知且尚未关闭的声明，状态页会优先提示最近一项的试用和声明编号。如果权限不足，用 `pikanix status --all` 核对试用名单和手工操作偏好。确认权限和执行器可用后，对未开始的任务可用 `pikanix env resume 1` 从原任务继续。已经核验的只显示历史。丢失回执时按[受管恢复指引](../system/execution.md#授权与恢复)处理。后来确认工具仍在，不能证明先前示例执行成功。
 
 ## 选择保留范围
 
@@ -95,8 +97,8 @@ environment.systemPackages = pikanix.lib.environment {
 ```
 
 - 使用 Git flake 时，先检查文件内容与 `git status`，按项目流程把新文件纳入版本控制。未跟踪的文件可能不会进入 flake 输入。PikaNix 不会自动暂存。
-- [读取函数](../nix/environment.nix)按范围只识别 jq 和 ripgrep 两个固定文件名，缺失时跳过。它逐字节比对规范 JSON 与所选包集的二进制输出，拒绝链接、额外字段、错误范围和过期路径，不导入目录中的其他 Nix 代码。
-- 项目用经过审阅的 `nix develop` 进入环境。它可执行项目 Shell 钩子。个人和全机配置应独立预览、构建和批准，由管理员按原有 NixOS 流程应用。系统操作可配合[变更跟踪](./tracked-checks.md)。
+- [读取函数](../../nix/environment.nix)按范围只识别 jq 和 ripgrep 两个固定文件名，缺失时跳过。它逐字节比对规范 JSON 与所选包集的二进制输出，拒绝链接、额外字段、错误范围和过期路径，不导入目录中的其他 Nix 代码。
+- 项目用经过审阅的 `nix develop` 进入环境。它可执行项目 Shell 钩子。个人和全机配置应独立预览、构建和批准，由管理员按原有 NixOS 流程应用。系统操作可配合[变更跟踪](../system/changes.md)。
 
 ### 包集升级后怎样更新声明
 
@@ -131,4 +133,4 @@ pikanix env verify 2
 - **中断**时从 `pikanix status` 和 `pikanix env show 1` 找回记录。也可用 `pikanix task list` 和 `pikanix task show 2` 检查单项任务。程序先记录意图，使用同目录匿名临时文件发布，要求文件系统支持 `O_TMPFILE`。现有文件和符号链接不会被覆盖。回执丢失时，即使内容匹配，仍报告未知并以非零状态退出。原任务不会自动重试。确认实际效果后保留记录，必要时取消未决任务并重新审阅新的试用。
 - **撤回**时先核对声明和后续改动，按版本管理流程单独撤回该文件，再重新评估或应用对应配置。取消任务不会删除文件、卸载软件或恢复应用数据。
 
-首次保存试用规则、批准、执行记录或声明要求任务格式 v8。只读查询不会主动迁移旧数据，[升级和回退说明](./task-progress.md#升级备份和回退)介绍了如何保留并核对旧备份。运行 `nix flake check` 可检查声明读取规则。另用 `nix build .#environment-test --no-link -L` 在[隔离来宾](../nix/environment-test.nix)核验用户权限、试用、写入与接续。
+首次保存试用规则、批准、执行记录或声明要求任务格式 v8。只读查询不会主动迁移旧数据，[升级和回退说明](./tasks.md#升级备份和回退)介绍了如何保留并核对旧备份。运行 `nix flake check` 可检查声明读取规则。另用 `nix build .#environment-test --no-link -L` 在[隔离来宾](../../nix/environment-test.nix)核验用户权限、试用、写入与接续。

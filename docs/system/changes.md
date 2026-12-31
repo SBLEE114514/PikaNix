@@ -1,10 +1,68 @@
-# 跟踪一次 NixOS 变更
+# 预览与跟踪 NixOS 变更
 
-先保存基线，变更后运行 `pikanix plan verify`。中途退出也用这条命令接续。**这些命令只做检查**，不会激活、重启、回退或修复服务。
+[文档索引](../README.md)
 
-## 变更前
+**只看差异**可以用 `plan preview` 对比原系统与候选，或用 [`plan diff`](#核对保存的观测) 回看两次检查。**需要跨重启接续**时，用 `plan track` 保存基线，变更后用 `plan verify` 核验。中断后再次运行核验命令即可接续。跟踪和核验会保存本地记录，不会激活、重启、回退或修复服务。
 
-使用同一台主机、同一用户和私有状态目录。先按[诊断指南](./diagnostics.md)启用系统代际和失败服务两项读取权限。以下示例在可信目录里运行，假设 `./result` 指向构建好的候选系统。
+## 变更前预览和变更后对比
+
+按手上的材料选择一种预览方式。只有配置时，先[对比声明](#在构建前查看配置声明)。系统已构建时，可[直接读取已发布的声明](#从本机系统产物读取声明)，或[导出闭包清单](#构建后查看闭包)。需要跨重启核验时，在实际变更前[保存基线](#变更前)。
+
+### 在构建前查看配置声明
+
+从 `0.1.0-dev.13` 起，可以把下面的输出放进可信的主机 flake 的 `outputs` 属性集。假设输入名为 `pikanix`，已绑定 `self`，请将 `HOST` 换成配置名。两个版本应使用相同的导出函数。
+
+```nix
+previews.HOST = pikanix.lib.preview self.nixosConfigurations.HOST.config;
+```
+
+假设基线与候选分别在两个已经锁定依赖的本地目录里，导出到目录外。
+
+```sh
+exports=$(mktemp -d) &&
+  nix eval --no-write-lock-file --json ./baseline#previews.HOST > "$exports/base-config.json" &&
+  nix eval --no-write-lock-file --json ./candidate#previews.HOST > "$exports/new-config.json" &&
+  pikanix plan preview --config "$exports/base-config.json" "$exports/new-config.json"
+```
+
+前两条 Nix 命令会求值，请先审查配置及其输入。最后一步只读本地文件，可加 `--all` 展开。比较范围包括 `environment.systemPackages` 中的包、启用且未被排除的系统服务单元及其 `wantedBy`、`requiredBy` 关系、内核、initrd 和引导器类型。单元路径改变时需自行审查服务定义。清单不导出服务脚本，也不覆盖所有软件自带单元和用户服务。清单里的名称与路径可能敏感。
+
+声明差异不能证明运行状态或下一次启动目标。两份文件均未经认证，不授予执行权限。`plan diff --candidate` 接受下文的闭包清单。
+
+### 从本机系统产物读取声明
+
+从 `0.1.0-dev.18` 起，管理员可将精简声明随主机系统一起构建。这样在排查重启前后的变化时，只需检查组号，不必寻找两份旧的导出文件。**默认关闭。** 开启后，软件清单、服务名称与依赖、内核和启动设置会出现在可公开读取的 Nix Store 中，还可能随主机产物进入二进制缓存。清单不包含工作树、脚本内容、凭据或锁文件原文。
+
+下面是主机 flake 的 `nixosSystem.modules` 列表里的一项。假设 `self` 指向主机 flake，已经提交 `flake.lock`，并另行导入了 PikaNix 模块。
+
+```nix
+{
+  system.configurationRevision = self.rev or null;
+  services.pikanix = {
+    enable = true;
+    declarations.enable = true;
+    declarations.lockSha256 = builtins.hashFile "sha256" (self.outPath + "/flake.lock");
+  };
+}
+```
+
+若已设置 `system.configurationRevision`，保留原来的声明。锁文件摘要可省略。只记录 40 或 64 位小写十六进制提交号，缺失或其他格式显示为未知。这里的提交号和摘要来自构建时的配置。要复查来源，还要独立核对主机仓库、锁文件和实际构建参数。工作树有未提交修改、输入曾被覆盖或构建使用了不同参数时，不能用一个提交号或锁摘要断定构建可复现。
+
+确认两个系统构建时都启用了清单，再执行下面的预览。在可信目录中用 `readlink` 取得完整系统路径，`./result` 指向已经构建的候选系统。
+
+```sh
+before=$(readlink -e /run/current-system) &&
+  after=$(readlink -e ./result) &&
+  pikanix plan preview --from-store "$before" "$after"
+```
+
+只读每个系统目录下的 `pikanix-declarations.json`，上限 32 MiB。系统目录和文件都必须由 root 持有、无写权限。只接受符合 `nixos-system-*` 命名要求的完整 Store 路径，拒绝链接和 `.drv` 文件。普通派生也可以采用这种名称。`preview` 和 `track` 不会证明发布者身份或系统能否启动。需要信任本机 Store 和提供该产物的配置。命令没有重新构建、校验签名或检查当前仓库。若任一产物已被回收、没有发布清单或清单损坏，命令停止，仍可单独查看历史观测或使用已有导出。
+
+确认预览后，可在交互终端用 `pikanix plan track --from-store "$after"` [记录基线](#变更前)。跟踪不会复制清单或固定 GC 根。
+
+### 构建后查看闭包
+
+已有构建好的 NixOS 候选系统时，可以在激活前比较两份闭包。下面假设 `./result` 指向候选系统。在可信目录中运行，先用 [Nix path-info](https://nix.dev/manual/nix/latest/command-ref/new-cli/nix3-path-info) 将两份清单保存在新临时目录，再交给 PikaNix 离线预览。
 
 ```sh
 exports=$(mktemp -d) &&
@@ -13,9 +71,25 @@ exports=$(mktemp -d) &&
   pikanix plan preview "$exports/current.json" "$exports/candidate.json"
 ```
 
-核对预览后，在交互终端运行 `pikanix plan track "$exports/candidate.json"`。已有[声明预览](./diagnostics.md#在构建前查看配置声明)时也可以用 `pikanix plan track --config "$exports/new-config.json"`。若候选系统在构建时[发布了声明](./diagnostics.md#从本机系统产物读取声明)，可省略导出步骤，直接用 `pikanix plan track --from-store "$(readlink -e ./result)"`。三种方式选一种即可。
+默认各列出最大的五个新增和移除的 Store 路径。加 `--all` 展开全部。路径按完整标识比较，同名重构建可能同时出现在两侧。NAR 字节数表示序列化大小，不能用来预测磁盘释放量。
 
-如果还需要确定服务有没有悄悄停掉，先在原系统和候选系统[配置关键服务](./diagnostics.md#检查指定的关键服务)，再用 `pikanix plan track --critical "$exports/candidate.json"` 建立基线。`--critical` 也可与 `--config` 一起用。后续核验和复查沿用建组时选择的检查项，按当时运行系统的名单读取。已有两项检查的组不会自动扩展。
+预览只读两个普通文件，不调用 Nix、不建任务、不激活系统。文件可能包含敏感的软件清单，请保存在本机。支持 Nix 2.28.3 验证过的对象格式，每份最多 32 MiB、65,536 个路径，需要一个可到达全部依赖的 NixOS 系统根。缺少引用、存在多个根、同一路径的大小、哈希或依赖不一致时停止。清单来源未经核验，不能证明当前系统、服务行为和下次启动目标，也不能作为授权凭据。
+
+### 核对保存的观测
+
+变更前运行 `pikanix plan check` 留下第一组观测。自行变更并重启后，运行新的 `pikanix plan check`，再用 `pikanix plan diff --last` 对比最近两组。若中间还做过其他检查，用 `pikanix plan history` 确认组号，再执行 `pikanix plan diff 1 2`，把示例组号换成实际编号。
+
+若保留了预览时的候选文件，还可以运行 `pikanix plan diff 1 2 --candidate /path/to/candidate.json`。第二组的系统代际记录会分别与候选根路径核对。比如 `Running: match` 和 `Booted: different` 表示采集时运行的系统符合预期，但本次启动使用了另一个系统。启动项记录只提供线索，下次启动仍待核实。路径一致不能证明发生过重启或该文件确实是当时批准的版本。
+
+对比按参数顺序逐项匹配已核验的观测。组号表示创建顺序，组内任务可能在不同时间完成。缺项、旧文字诊断或不完整的失败服务名单会显示未知。服务从失败名单消失不能证明服务已恢复，新出现的失败也不能直接归因于这次变更。可按输出中的 `action show` 回看证据。
+
+## 变更前
+
+使用同一台主机、同一用户和私有状态目录。先按[诊断指南](../guide/diagnostics.md#先配置允许范围)启用系统代际和失败服务两项读取权限。下文沿用所选预览方式的路径和变量。若使用闭包文件，请保留[导出清单](#构建后查看闭包)时的终端和 `$exports` 目录。
+
+核对预览后，在交互终端运行 `pikanix plan track "$exports/candidate.json"`。已有[声明预览](#在构建前查看配置声明)时也可以用 `pikanix plan track --config "$exports/new-config.json"`。若候选系统在构建时[发布了声明](#从本机系统产物读取声明)，可直接用 `pikanix plan track --from-store "$(readlink -e ./result)"`，省略导出步骤。三种方式选一种即可。
+
+如果还需要确定服务有没有悄悄停掉，先在原系统和候选系统[配置关键服务](../guide/diagnostics.md#检查指定的关键服务)，再用 `pikanix plan track --critical "$exports/candidate.json"` 建立基线。`--critical` 也可与 `--config` 一起用。后续核验和复查沿用建组时选择的检查项，按当时运行系统的名单读取。已有两项检查的组不会自动扩展。
 
 确认建组只会在本地保存候选根路径、启动标识和任务。每项读取分别按当前策略授权，结果保留在各自的操作记录里。等各项核验完成后，再单独决定是否变更系统。候选文件未经认证，不提供激活权限。接续时无需保留原文件。
 
@@ -58,7 +132,7 @@ pikanix plan preview --change 1 --from-store
 - 最新关联组会与原基线比较，有上一次核验或复查时也会与它比较。只有基线时，变更效果未知。最近一组缺项时，保留未知，不能用旧结果补齐。恢复复查只反映当时的观测，不能证明回退操作成功。
 - 用报告中的 `plan report --check` 和 `action show` 命令查看详情。需要核验本次启动时，另行运行 `pikanix plan verify 1`。该命令可能要求确认新建检查组。
 
-需要查看[系统产物发布的声明](./diagnostics.md#从本机系统产物读取声明)时，运行 `pikanix plan report --change 1 --from-store`。程序按相应组已核验的运行路径，分别对比基线与最新组、前次与最新组的本机声明，并关联服务变化。此时读取的是本机仍保留的产物。声明不能认证实际构建输入。若还没有后续组、缺少运行路径、已回收产物或无法安全读取和关联声明，命令保留普通历史报告，指出未知部分并以非零状态退出。不会重新执行检查。
+需要查看[系统产物发布的声明](#从本机系统产物读取声明)时，运行 `pikanix plan report --change 1 --from-store`。程序按相应组已核验的运行路径，分别对比基线与最新组、前次与最新组的本机声明，并关联服务变化。此时读取的是本机仍保留的产物。声明不能认证实际构建输入。若还没有后续组、缺少运行路径、已回收产物或无法安全读取和关联声明，命令保留普通历史报告，指出未知部分并以非零状态退出。不会重新执行检查。
 
 ## 用脚本回看一次变更
 
@@ -80,7 +154,7 @@ pikanix plan report --change 1 --json |
 | 字段 | 含义 |
 | --- | --- |
 | `boot` | 从 1 开始的报告内启动序号。同一次启动用同一序号，不能跨报告比较。 |
-| `report` | 对应组的完整 [`saved_check` 版本 1 摘要](./diagnostics.md#本地脚本读取检查摘要)，包括步骤编号、进度和结果。 |
+| `report` | 对应组的完整 [`saved_check` 版本 1 摘要](../guide/diagnostics.md#本地脚本读取检查摘要)，包括步骤编号、进度和结果。 |
 | `matches_candidate` | 把启动时系统 `booted`、运行系统 `running`、系统配置档 `system_profile`、引导项候选 `boot_entry` 分别与原提议的系统路径比较。 |
 | `running_matches_baseline` | 本次运行系统是否与基线一致。基线自身留空。 |
 | `running_matches_previous_follow_up` | 与紧邻的上一次后续核验比较。第一次后续核验时留空。缺少观测时不会跳回更早的成功记录。 |
@@ -116,8 +190,8 @@ pikanix plan diff 1 2 --config base-config.json new-config.json
 <details>
 <summary>记录升级与降级</summary>
 
-普通跟踪至少需要 v7。选择 `--critical` 或在普通组里检查关键服务需要 v9。未启用这些选项的普通检查仍可使用 v6。已有记录按原版本逐字节备份，例如从 v6 升级会产生 `tasks.v6.json.bak`。备份与原文件不一致时停止写入。读取历史不会迁移或重跑任务。
+普通跟踪至少需要 v7，选择 `--critical` 需要 v9。读取历史不会迁移或重跑任务。
 
-先同步升级 CLI 和执行器。旧版本无法读取当前格式时，请保留新版目录，按[备份和回退指南](./task-progress.md#升级备份和回退)在独立副本中核对升级前的状态。不要用旧副本覆盖新增记录。
+先同步升级 CLI 和执行器。旧版本无法读取当前格式时，请保留新版目录，按[备份和回退指南](../guide/tasks.md#升级备份和回退)在独立副本中核对升级前的状态。不要用旧副本覆盖新增记录。
 
 </details>
