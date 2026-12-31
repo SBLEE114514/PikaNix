@@ -435,6 +435,9 @@
             assert "Saved findings for check #1" in partial and "Boot targets: unknown" in partial, partial
             assert "Failed system services: 1 at first observation" in partial, partial
             assert "1/2 verified   1 pending" in alice("plan history")
+            saved_report = json.loads(alice("plan report --last --json"))
+            assert saved_report["schema"] == 1 and saved_report["progress"]["pending"] == 1, saved_report
+            assert saved_report["steps"][1]["finding"]["kind"] == "unverified", saved_report
             (first,) = re.findall(r"action show (\d+) services", partial)
             original = alice(f"action show {first} services")
             assert original.count("Attempt ") == 1, original
@@ -449,8 +452,15 @@
             assert "Failed system services: 1 at first observation" in view and "Next boot unverified" in view, view
         assert alice(f"action show {first} services") == original
         assert "2/2 verified" in alice("plan history")
+        local = alice("plan report --check 1 --json")
+        assert "/nix/store/" not in local and "pikanix-broken" not in local, local
+        completed = json.loads(local)
+        assert completed["progress"]["verified"] == 2, completed
+        assert completed["steps"][0] == saved_report["steps"][0], completed
         fresh = check_health("yes yes")
         assert "Failed system services: 0 at first observation" in fresh, fresh
+        assert json.loads(alice("plan report --last --json"))["steps"][0]["finding"]["total"] == 0
+        assert completed["steps"][0]["finding"]["total"] == 1
         (second,) = re.findall(r"action show (\d+) services", fresh)
         assert second != first
 
@@ -467,6 +477,31 @@
         comparison = alice(f"action compare {first} {second}")
         assert "No longer listed: pikanix-broken.service (exit-code)" in comparison, comparison
         assert machine.succeed(f"sha256sum {tasks_file}") == snapshot
+
+    with subtest("a workflow reuses only the reviewed checks and never duplicates a verified observation"):
+        saved = machine.succeed(f"sha256sum {tasks_file}")
+        alice("workflow register health@1 --from-check 1")
+        assert "workflow check health@1" in alice("workflow show health@1")
+        catalog = machine.succeed(user("alice", "cat .local/state/pikanix/workflows.json"))
+        assert "pikanix-broken" not in catalog and "/nix/store/" not in catalog, catalog
+        machine.fail(user("alice", "pikanix workflow check health@1"))
+        assert machine.succeed(f"sha256sum {tasks_file}") == saved
+        command = "timeout 30 script -qec 'pikanix workflow check health@1' /dev/null"
+        code, partial = machine.execute(user("alice", f"printf '%s\\n' yes yes no | {command}"))
+        assert code == 1 and "Check #3 saved" in partial and "approval skipped" in partial, partial
+        assert partial.count("Approve this task on ") == 2, partial
+        (verified,) = re.findall(r"action show (\d+) services", partial)
+        receipt = alice(f"action show {verified} services")
+        assert "health@1 [1/2]" in alice(f"task show {verified}")
+        resumed = machine.succeed(user("alice", f"printf '%s\\n' yes yes | {command}"))
+        assert "Resuming check #3" in resumed and "Saved findings for check #3" in resumed, resumed
+        pending = resumed.split("Resuming check #3", 1)[1]
+        assert pending.count("Approve this task on ") == 1, resumed
+        assert pending.count("Result: ") == 1 and "nixos.system-generations@1" in pending, resumed
+        assert alice(f"action show {verified} services") == receipt
+        history = alice("plan history")
+        assert re.findall(r"Check #(\d+)", history) == ["3", "2", "1"], history
+        assert history.count("2/2 verified") == 3, history
 
     def invocation(name: str) -> str:
         machine.succeed(user(name, "systemctl --user is-active --quiet demo.service"))

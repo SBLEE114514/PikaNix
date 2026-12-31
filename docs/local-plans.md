@@ -7,6 +7,7 @@
 | 为选定操作创建任务 | `plan create` 或 `workflow start` | 默认手工管理，加 `--agent pika` 将新任务交给 Pika 规划 |
 | 查找和回看检查组 | `plan history` 或 `plan report --last` | 从本地记录汇总结果，旧任务仍可用 `plan report 1 2 3` |
 | 接续最近未完成的检查组 | `plan resume` | 在终端确认后逐项核权，沿用原任务并跳过已核验项 |
+| 复用已命名的只读步骤 | `workflow check 名称@修订号` | 审阅范围相同的未完成检查，或确认创建新的手工任务 |
 | 从已有任务恢复计划 | `plan export 1 2` | 按给出的编号顺序导出，不修改任务归属、进度或授权 |
 | 让 Pika 为已有只读任务生成计划 | `agent plan 1 2` | 只接受归 Pika 的任务，默认保持输入顺序，可显式选择本地模型排序 |
 | 用自然语言请求只读建议 | `agent ask --local-model /path/to/model.gguf` | 只预览建议，不创建任务 |

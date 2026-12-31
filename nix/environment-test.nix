@@ -155,10 +155,13 @@
         saved = machine.succeed(f"sha256sum {state}")
         show = machine.succeed(user("pikanix env show 1"))
         assert "Declaration task 2 (project)" in show and "pikanix env verify 2" in show, show
-        assert f"nix shell --offline '{jq}'" in show, show
+        commands = [line for line in show.splitlines() if line.startswith("nix ")]
+        assert commands == [f"nix --extra-experimental-features 'nix-command flakes' shell --offline '{jq}'"], show
         machine.wait_for_unit("register-nix-paths.service")
-        shell = f"nix --extra-experimental-features 'nix-command flakes' shell --offline '{jq}'"
-        report = machine.succeed(user(f"{shell} --command pikanix env verify 2"))
+        # Use the exact suggestion on a system without global feature flags.
+        defaults = "NIX_CONFIG='experimental-features ='"
+        machine.fail(user(f"{defaults} nix shell --offline '{jq}' --command true"))
+        report = machine.succeed(user(f"{defaults} {commands[0]} --command pikanix env verify 2"))
         assert f'First executable: "{jq}/bin/jq"' in report and "File matches:" in report, report
         assert "Configuration source and installation history: unverified" in report, report
         assert machine.succeed(f"sha256sum {state}") == saved

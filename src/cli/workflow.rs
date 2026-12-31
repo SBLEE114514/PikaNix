@@ -1,4 +1,5 @@
-//! Workflows expand to ordinary plans. Starting one never dispatches work.
+//! Starting a workflow only prints a plan. The explicit check command
+//! shares the interactive owner review with ordinary read-only checks.
 use super::{plan, positive, string};
 use crate::{
     application::{plan::OPTIONS, workflow::Workflow},
@@ -17,9 +18,15 @@ pub(super) fn command() -> Command {
             Command::new("register")
                 .about("Save an immutable revision of a user workflow")
                 .arg(id.clone())
-                .arg(plan::pins()),
+                .arg(plan::pins().required(false).required_unless_present("from-check"))
+                .arg(positive("from-check").long("from-check").required(false)
+                    .value_name("GROUP").conflicts_with("pin")
+                    .help("Copy only the ordered versions and resources of an ordinary check")),
         )
         .subcommand(Command::new("list").about("List saved revisions and dependency availability"))
+        .subcommand(Command::new("check")
+            .about("Review a matching unfinished check or confirm new read-only tasks in a terminal")
+            .arg(id.clone()))
         .subcommand(
             Command::new("show")
                 .about("Inspect pinned effects and compare against a previous revision")
@@ -65,11 +72,15 @@ pub(super) fn run(args: &ArgMatches, store: Store) -> Result<()> {
     let mut out = io::stdout().lock();
     if op == "register" {
         let id = string(m, "id");
-        let caps = plan::selection(
-            m.get_many::<String>("pin").expect("required pins"),
-            &OPTIONS,
-        )?;
-        store.register_workflow(Workflow::new(id.clone(), &caps)?)?;
+        if let Some(&group) = m.get_one::<u64>("from-check") {
+            store.register_from_check(id.clone(), group)?;
+        } else {
+            let caps = plan::selection(
+                m.get_many::<String>("pin").expect("required pins"),
+                &OPTIONS,
+            )?;
+            store.register_workflow(Workflow::new(id.clone(), &caps)?)?;
+        }
         writeln!(out, "{id}")
             .and_then(|_| out.flush())
             .context("workflow saved but output failed; check workflow list")?;
@@ -98,6 +109,9 @@ pub(super) fn run(args: &ArgMatches, store: Store) -> Result<()> {
             .context("workflow revision not found")
     };
     let w = find(&string(m, "id"))?;
+    if op == "check" {
+        return plan::check::workflow(&mut out, &store, w);
+    }
     if let Some(previous) = m.get_one::<String>("compare") {
         compare(&mut out, find(previous)?, w)?;
     }
@@ -109,6 +123,13 @@ pub(super) fn run(args: &ArgMatches, store: Store) -> Result<()> {
                 w.id
             )?;
             plan::preview(&mut out, &caps)?;
+            if caps.iter().all(|c| c.read_only()) {
+                writeln!(
+                    out,
+                    "Review matching checks in a terminal: pikanix workflow check {}",
+                    w.id
+                )?;
+            }
         }
         Err(e) => {
             writeln!(out, "Disabled: {e}")?;

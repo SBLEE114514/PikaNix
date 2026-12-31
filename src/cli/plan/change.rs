@@ -133,13 +133,12 @@ fn observation(out: &mut impl Write, tasks: &[Task], group: &CheckGroup, root: &
         "  Booted: {booted}   Running: {running}   System profile: {profile}   Failed: {failed}"
     )?;
     for cap in [Capability::FailedServices, Capability::CriticalServices] {
-        if diff::mixed_systems(group, tasks, cap) {
-            writeln!(
-                out,
-                "  {} observed a different running system. Association unknown.",
-                cap.name()
-            )?;
-        }
+        let reason = match diff::mixed_systems(group, tasks, cap) {
+            Ok(false) => continue,
+            Ok(true) => "observed a different running system",
+            Err(_) => "has an invalid running system path",
+        };
+        writeln!(out, "  {} {reason}. Association unknown.", cap.name())?;
     }
     write!(out, "  View: pikanix plan report --check {}", group.id)?;
     if let Some(task) = generations

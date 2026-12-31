@@ -25,6 +25,15 @@ pub(crate) enum Preparation {
 }
 
 impl Key {
+    fn restore(previous: &Request, handoff: u64, action: String) -> Self {
+        Self {
+            uid: previous.uid,
+            task: previous.task,
+            action,
+            handoff,
+        }
+    }
+
     fn bind(self, selection: &Selection, instance: String, issued: u64) -> Result<Request> {
         Ok(Request {
             uid: self.uid,
@@ -82,13 +91,78 @@ pub(crate) fn prepare_restore(
         previous.instance == instance,
         "select the latest eligible activation"
     );
-    let key = Key {
-        uid: previous.uid,
-        task: previous.task,
-        action,
-        handoff,
-    };
+    let key = Key::restore(previous, handoff, action);
     review(&mut journal, key, Some(instance), target, mode)
+}
+
+pub(crate) struct RecoveryPoint {
+    pub original: Activation,
+    pub preview: Result<(Activation, Changes)>,
+}
+
+pub(crate) struct Recovery {
+    pub used: usize,
+    pub points: Vec<RecoveryPoint>,
+    pub unverified_restores: Vec<Activation>,
+}
+
+// Discover both scopes under one host lock. The newest runtime operation
+// may have no bearing on the persistent default. Neither check issues a
+// request and a stale source cannot be replaced with an older one.
+pub(crate) fn recovery() -> Result<Recovery> {
+    let mut journal = Journal::open()?;
+    ensure!(
+        !journal.records.iter().any(Activation::blocks),
+        "outstanding host request or uncertain effect. Inspect pikanix activation show first. Do not replay"
+    );
+    let mut points = Vec::new();
+    let mut unverified_restores = Vec::new();
+    for target in [Target::Runtime, Target::Boot] {
+        let Ok((previous, handoff)) = Activation::rollback_source(&journal.records, target) else {
+            continue;
+        };
+        if previous.request.source.restores().is_some() {
+            // Acknowledgement unblocks the queue. It cannot establish
+            // success or turn a rollback into another rollback target.
+            if previous.acknowledged_on.is_some() {
+                unverified_restores.push(previous.clone());
+            }
+            continue;
+        }
+        let original = previous.clone();
+        let request = &original.request;
+        let key = Key::restore(request, handoff, unused_action(&journal.records, request));
+        let preview = review(
+            &mut journal,
+            key,
+            Some(&request.instance),
+            target,
+            Preparation::Preview,
+        );
+        points.push(RecoveryPoint { original, preview });
+    }
+    Ok(Recovery {
+        used: journal.records.len(),
+        points,
+        unverified_restores,
+    })
+}
+
+fn unused_action(records: &[Activation], request: &Request) -> String {
+    let prefix = match request.target() {
+        Target::Runtime => "restore-runtime",
+        Target::Boot => "restore-boot",
+    };
+    let used = records
+        .iter()
+        .map(|r| &r.request)
+        .filter(|r| r.task == request.task && r.uid == request.uid)
+        .map(|r| r.action.as_str())
+        .collect::<std::collections::HashSet<_>>();
+    (1..=used.len() + 1)
+        .map(|n| format!("{prefix}-{n}"))
+        .find(|s| !used.contains(s.as_str()))
+        .expect("one more candidate than used names")
 }
 
 fn review(

@@ -64,6 +64,8 @@ pub(super) fn command() -> Command {
         .subcommand(Command::new("boot-status").about("Read the booted system, running system, profile, selected entry and configured default")
             .arg(Arg::new("verify-images").long("verify-images").action(ArgAction::SetTrue)
                 .help("Compare the configured default kernel, initrd and options with the declared local Store files")))
+        .subcommand(Command::new("recovery")
+            .about("Check runtime and boot rollback options without saving or activating anything"))
         .subcommand(Command::new("acknowledge")
             .about("Release a previously inspected unresolved change. Missing exits require a different boot")
             .arg(instance()).arg(field("running"))
@@ -245,6 +247,123 @@ fn show(out: &mut impl Write, record: &Activation) -> Result<()> {
     Ok(())
 }
 
+fn recovery(out: &mut impl Write) -> Result<()> {
+    let activation::Recovery {
+        used,
+        points,
+        unverified_restores,
+    } = activation::recovery()?;
+    writeln!(
+        out,
+        "Recovery check only. No request saved. No activation or reboot."
+    )?;
+    writeln!(
+        out,
+        "Configuration sources and application data require separate recovery."
+    )?;
+    let remaining = crate::storage::activation::MAX_RECORDS - used;
+    if remaining == 0 {
+        writeln!(
+            out,
+            "Activation history full. Keep this journal and use native NixOS recovery."
+        )?;
+    } else if remaining == 1 {
+        writeln!(
+            out,
+            "One journal entry remains. Saving a request consumes it even if it expires or is revoked. Keep a native NixOS recovery path."
+        )?;
+    }
+    if used == 0 {
+        writeln!(
+            out,
+            "No recorded rollback source. The host journal is empty."
+        )?;
+    } else if points.is_empty() && unverified_restores.is_empty() {
+        writeln!(
+            out,
+            "No recorded rollback source. Inspect pikanix activation show --all or use native NixOS recovery."
+        )?;
+    }
+    let mut incomplete = remaining == 0 || !unverified_restores.is_empty();
+    for prior in unverified_restores {
+        writeln!(
+            out,
+            "{:?} rollback remains unverified after acknowledgement. Instance {}   Phase {:?}. Inspect pikanix activation show --all. Do not replay.",
+            prior.request.target(),
+            prior.request.instance,
+            prior.phase
+        )?;
+    }
+    if let [runtime, boot] = points.as_slice()
+        && remaining > 0
+        && boot.preview.is_ok()
+    {
+        if remaining == 1 {
+            writeln!(out, "There is room for only one rollback request.")?;
+        } else if runtime.preview.is_ok() {
+            writeln!(
+                out,
+                "If both are needed, restore runtime first, then run pikanix activation recovery again."
+            )?;
+        }
+        writeln!(
+            out,
+            "Restoring boot first prevents a managed rollback of this runtime trial."
+        )?;
+    }
+    for point in points {
+        let old = &point.original.request;
+        let (scope, command, target) = match old.target() {
+            Target::Runtime => ("Runtime", "prepare-rollback", &old.baseline),
+            Target::Boot => ("Boot", "prepare-boot-rollback", &old.profile),
+        };
+        writeln!(out, "{scope} rollback of: {}", old.instance)?;
+        writeln!(
+            out,
+            "Owner UID: {}   Task: {}   Original action: {}   Phase: {:?}",
+            old.uid, old.task, old.action, point.original.phase
+        )?;
+        if point.original.acknowledged_on.is_some() {
+            writeln!(
+                out,
+                "Original effects were acknowledged with incomplete evidence. Prior outcome remains unverified."
+            )?;
+        }
+        writeln!(out, "Recovery target: {target}")?;
+        let (proposal, changes) = match point.preview {
+            Ok(preview) => preview,
+            Err(e) => {
+                incomplete = true;
+                writeln!(out, "Rollback unavailable: {e:#}")?;
+                continue;
+            }
+        };
+        let r = proposal.request;
+        writeln!(
+            out,
+            "Handoff: {}   Store comparison base: {}",
+            r.handoff, changes.before
+        )?;
+        writeln!(
+            out,
+            "Added Store paths: {}   Removed Store paths: {}",
+            changes.added.len(),
+            changes.removed.len()
+        )?;
+        impact(out, &r)?;
+        writeln!(
+            out,
+            "Review differences: pikanix activation {command} {} --action {} --preview",
+            old.instance, r.action
+        )?;
+    }
+    ensure!(
+        !incomplete,
+        "some rollback checks failed. Preserve the journal and review the current system"
+    );
+    Ok(())
+}
+
 pub(super) fn run(args: &ArgMatches) -> Result<()> {
     let (op, m) = args.subcommand().context("missing activation operation")?;
     let mut out = io::stdout().lock();
@@ -255,6 +374,7 @@ pub(super) fn run(args: &ArgMatches) -> Result<()> {
         _ => Target::Runtime,
     };
     match op {
+        "recovery" => recovery(&mut out)?,
         "boot-status" => {
             let status = activation::boot_status(m.get_flag("verify-images"))?;
             writeln!(out, "Running system: {}", status.running)?;
@@ -386,6 +506,12 @@ pub(super) fn run(args: &ArgMatches) -> Result<()> {
                 .take(if m.get_flag("all") { usize::MAX } else { 1 })
             {
                 show(&mut out, record)?;
+            }
+            if records.len() < capacity && !records.iter().any(Activation::blocks) {
+                writeln!(
+                    out,
+                    "Check current rollback options: pikanix activation recovery"
+                )?;
             }
         }
         "revoke" => show(&mut out, &activation::revoke(&instance())?)?,

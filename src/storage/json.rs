@@ -62,6 +62,18 @@ struct Loaded {
 }
 
 impl Loaded {
+    fn empty() -> Self {
+        Self {
+            version: OWNER_VERSION,
+            original: None,
+            tasks: vec![],
+            sessions: vec![],
+            rules: vec![],
+            checks: vec![],
+            declarations: vec![],
+        }
+    }
+
     // A manual task or owner-reported action can contain arbitrary names.
     // Only policy, approvals and executor records carry managed semantics.
     fn uses_managed(&self, selected: fn(Capability) -> bool) -> bool {
@@ -272,7 +284,7 @@ impl Store {
         proposed: Option<&str>,
         edit: impl FnOnce(&mut Task, &[Preference]) -> Result<R>,
     ) -> Result<R> {
-        let dir = self.lock()?;
+        let dir = self.lock_existing()?.context("missing task store")?;
         let meta = dir.metadata()?;
         ensure!((meta.dev(), meta.ino()) == identity, "different task store");
         let mut state = self.load(&dir)?;
@@ -330,18 +342,38 @@ pub(crate) struct PlanningSnapshot {
 
 impl Store {
     pub(crate) fn planning_snapshot(&self) -> Result<PlanningSnapshot> {
-        self.snapshot_at(&self.lock()?)
+        let dir = self
+            .shared_directory()?
+            .context("no saved tasks or checks; inspect pikanix status")?;
+        self.snapshot_at(&dir)
+    }
+
+    // Only after a confirmed first check. A competing writer that created
+    // the directory during the prompt must win, even if no tasks exist yet.
+    pub(crate) fn first_check_snapshot(&self) -> Result<PlanningSnapshot> {
+        let parent = self.dir.parent().context("missing state parent")?;
+        DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(parent)?;
+        DirBuilder::new()
+            .mode(0o700)
+            .create(&self.dir)
+            .context("could not initialize state after review; inspect pikanix plan history")?;
+        let snapshot = self.planning_snapshot()?;
+        ensure!(
+            snapshot.checks.is_empty(),
+            "check history changed during confirmation; review plan history and retry"
+        );
+        Ok(snapshot)
     }
 
     // A first look must not initialize an owner directory. Only a missing
     // directory counts as empty. Existing files use normal validation.
     pub(crate) fn existing_snapshot(&self) -> Result<Option<PlanningSnapshot>> {
-        let dir = match self.open_directory() {
-            Ok(dir) => dir,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(e.into()),
+        let Some(dir) = self.existing_directory()? else {
+            return Ok(None);
         };
-        self.validate_directory(&dir)?;
         dir.try_lock_shared()
             .context("local state busy or unavailable, retry the read")?;
         self.snapshot_at(&dir).map(Some)
@@ -360,7 +392,7 @@ impl Store {
     }
 
     pub(crate) fn rules(&self) -> Result<Vec<Preference>> {
-        Ok(self.load(&self.lock()?)?.rules)
+        Ok(self.read_state()?.rules)
     }
 
     pub(crate) fn set_rule(
@@ -369,11 +401,15 @@ impl Store {
         agent: Option<Agent>,
         decision: Option<Decision>,
     ) -> Result<()> {
-        let dir = self.lock()?;
-        let mut state = self.load(&dir)?;
-        if let Some(decision) = decision {
+        let dir = if let Some(decision) = decision {
             decision.check_for(capability)?;
-        }
+            self.lock()?
+        } else if let Some(dir) = self.lock_existing()? {
+            dir
+        } else {
+            return Ok(());
+        };
+        let mut state = self.load(&dir)?;
         let pos = state
             .rules
             .iter()
@@ -424,8 +460,15 @@ impl Store {
     }
 
     pub(crate) fn identity(&self) -> Result<(u64, u64)> {
-        let dir = self.lock()?;
-        let meta = dir.metadata()?;
+        let meta = self
+            .shared_directory()?
+            .context("missing task store")?
+            .metadata()?;
+        Ok((meta.dev(), meta.ino()))
+    }
+
+    pub(crate) fn initialize(&self) -> Result<(u64, u64)> {
+        let meta = self.lock()?.metadata()?;
         Ok((meta.dev(), meta.ino()))
     }
 
@@ -435,10 +478,40 @@ impl Store {
             .recursive(true)
             .mode(0o700)
             .create(&self.dir)?;
-        let dir = self.open_directory()?;
-        self.validate_directory(&dir)?;
+        self.lock_existing()?.context("state directory disappeared")
+    }
+
+    fn lock_existing(&self) -> Result<Option<File>> {
+        let Some(dir) = self.existing_directory()? else {
+            return Ok(None);
+        };
         dir.lock()?;
-        Ok(dir)
+        Ok(Some(dir))
+    }
+
+    fn shared_directory(&self) -> Result<Option<File>> {
+        let Some(dir) = self.existing_directory()? else {
+            return Ok(None);
+        };
+        dir.lock_shared()?;
+        Ok(Some(dir))
+    }
+
+    fn read_state(&self) -> Result<Loaded> {
+        match self.shared_directory()? {
+            Some(dir) => self.load(&dir),
+            None => Ok(Loaded::empty()),
+        }
+    }
+
+    fn existing_directory(&self) -> Result<Option<File>> {
+        let dir = match self.open_directory() {
+            Ok(dir) => dir,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e.into()),
+        };
+        self.validate_directory(&dir)?;
+        Ok(Some(dir))
     }
 
     fn open_directory(&self) -> std::io::Result<File> {
@@ -488,15 +561,7 @@ impl Store {
                     && self.read_private(dir, V8_BACKUP)?.is_none(),
                 "{STATE} missing but a backup exists; inspect snapshots before continuing"
             );
-            return Ok(Loaded {
-                version: OWNER_VERSION,
-                original: None,
-                tasks: vec![],
-                sessions: vec![],
-                rules: vec![],
-                checks: vec![],
-                declarations: vec![],
-            });
+            return Ok(Loaded::empty());
         };
         let data: Snapshot = serde_json::from_slice(&original).context("invalid tasks.json")?;
         ensure!(
@@ -723,7 +788,12 @@ impl Store {
         requests: Vec<Request>,
         context: TaskContext,
     ) -> Result<Vec<Task>> {
-        self.insert_locked(&self.lock()?, requests, context)
+        let dir = if context.session.is_some() {
+            self.lock_existing()?.context("session not found")?
+        } else {
+            self.lock()?
+        };
+        self.insert_locked(&dir, requests, context)
     }
 
     fn insert_locked(
@@ -759,7 +829,9 @@ impl Repository for Store {
             .expect("just inserted"))
     }
     fn update(&self, id: u64, change: Change) -> Result<Task> {
-        let dir = self.lock()?;
+        let dir = self
+            .lock_existing()?
+            .with_context(|| format!("task {id} not found"))?;
         let mut state = self.load(&dir)?;
         let task = state
             .tasks
@@ -797,7 +869,7 @@ impl Repository for Store {
         Ok(session)
     }
     fn set_closed(&self, id: u64, closed: bool) -> Result<Session> {
-        let dir = self.lock()?;
+        let dir = self.lock_existing()?.context("session not found")?;
         let mut state = self.load(&dir)?;
         let session = state
             .sessions
@@ -813,13 +885,11 @@ impl Repository for Store {
         Ok(result)
     }
     fn sessions(&self) -> Result<(Vec<Session>, Vec<Task>)> {
-        let dir = self.lock()?;
-        let state = self.load(&dir)?;
+        let state = self.read_state()?;
         Ok((state.sessions, state.tasks))
     }
     fn list(&self) -> Result<Vec<Task>> {
-        let dir = self.lock()?;
-        Ok(self.load(&dir)?.tasks)
+        Ok(self.read_state()?.tasks)
     }
 }
 
@@ -828,6 +898,39 @@ mod tests {
     use super::*;
     use serde_json::{Value, json};
     use std::fs;
+    #[test]
+    fn a_missing_reviewed_directory_is_never_recreated_to_dispatch_or_save_a_group() {
+        let store = temporary_store();
+        let initial = store.planning_snapshot().unwrap();
+        fs::remove_dir(&store.dir).unwrap();
+        assert!(
+            store
+                .guarded_at(initial.identity, 1, None, |_, _| Ok(()))
+                .is_err()
+        );
+        assert!(
+            store
+                .insert_check(&[Capability::Space], Some(&initial))
+                .is_err()
+        );
+        assert!(!store.dir.exists());
+    }
+
+    #[test]
+    fn first_check_rejects_storage_initialized_while_awaiting_confirmation() {
+        let parent = temporary_store();
+        let store = Store {
+            dir: parent.dir.join("owner"),
+            owner: parent.owner,
+        };
+        assert!(store.existing_snapshot().unwrap().is_none());
+        store.insert_check(&[Capability::Space], None).unwrap();
+        let saved = fs::read(store.dir.join(STATE)).unwrap();
+        assert!(store.first_check_snapshot().is_err());
+        assert_eq!(fs::read(store.dir.join(STATE)).unwrap(), saved);
+        fs::remove_dir_all(parent.dir).unwrap();
+    }
+
     pub(super) fn temporary_store() -> Store {
         let dir = env::temp_dir().join(format!(
             "pikanix-test-{}-{}",
@@ -917,6 +1020,47 @@ mod tests {
         fs::remove_file(&path).unwrap();
         assert!(store.create_session().is_err());
         assert!(!path.exists());
+        fs::remove_dir_all(store.dir).unwrap();
+    }
+
+    #[test]
+    fn workflow_revision_changed_before_confirmation_cannot_redirect_a_check() {
+        use crate::application::workflow::Workflow;
+        use Capability::{CurrentSystem, Space};
+        let store = temporary_store();
+        let revision = "morning@1";
+        let approved = [Space, CurrentSystem];
+        store
+            .register_workflow(Workflow::new(revision.into(), &approved).unwrap())
+            .unwrap();
+        let review = store.planning_snapshot().unwrap();
+        let catalog = store.dir.join("workflows.json");
+        let initial = fs::read(&catalog).unwrap();
+        let mut edited: Value = serde_json::from_slice(&initial).unwrap();
+        edited["workflows"][0]["steps"]
+            .as_array_mut()
+            .unwrap()
+            .reverse();
+        fs::write(&catalog, serde_json::to_vec(&edited).unwrap()).unwrap();
+        assert!(
+            store
+                .insert_workflow_check(revision, &approved, &review)
+                .is_err()
+        );
+        assert!(!store.dir.join(STATE).exists());
+        fs::write(&catalog, initial).unwrap();
+        let (group, tasks) = store
+            .insert_workflow_check(revision, &approved, &review)
+            .unwrap();
+        assert_eq!((group, tasks.len()), (1, 2));
+        assert!(tasks[0].request.goal.contains("morning@1 [1/2]"));
+        let saved = fs::read(store.dir.join(STATE)).unwrap();
+        assert!(
+            store
+                .insert_workflow_check(revision, &approved, &review)
+                .is_err()
+        );
+        assert_eq!(saved, fs::read(store.dir.join(STATE)).unwrap());
         fs::remove_dir_all(store.dir).unwrap();
     }
 

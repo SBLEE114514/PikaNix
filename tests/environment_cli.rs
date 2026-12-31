@@ -124,6 +124,42 @@ fn declaration(s: &State) {
 }
 
 #[test]
+fn a_verified_trial_offers_one_copyable_shell_command_until_denied() {
+    let s = State::new();
+    declaration(&s);
+    let mut snapshot = data(&s);
+    snapshot["tasks"].as_array_mut().unwrap().truncate(1);
+    snapshot["declarations"] = json!([]);
+    fs::write(s.file(), serde_json::to_vec(&snapshot).unwrap()).unwrap();
+    let before = fs::read(s.file()).unwrap();
+    let report = s.ok(&["env", "show", "1"]);
+    let commands: Vec<_> = report
+        .lines()
+        .filter(|line| line.starts_with("nix "))
+        .collect();
+    assert_eq!(
+        commands,
+        [format!(
+            "nix --extra-experimental-features 'nix-command flakes' shell --offline '{OUTPUT}'"
+        )]
+    );
+    assert!(report.contains("ordinary local access to files and network"));
+    assert_eq!(fs::read(s.file()).unwrap(), before);
+    s.ok(&[
+        "policy",
+        "set",
+        "nix.try-jq",
+        "--version",
+        "1",
+        "--decision",
+        "deny",
+    ]);
+    let blocked = s.ok(&["env", "show", "1"]);
+    assert!(blocked.contains("Verified trial: jq"));
+    assert!(!blocked.lines().any(|line| line.starts_with("nix ")));
+}
+
+#[test]
 fn verification_reports_the_file_the_missing_receipt_and_the_executable_separately() {
     let s = State::new();
     declaration(&s);
@@ -163,6 +199,7 @@ fn verification_reports_the_file_the_missing_receipt_and_the_executable_separate
         assert!(history.contains(detail), "{history}");
     }
     assert!(!history.contains("env try jq") && !history.contains("env keep 1"));
+    assert!(!history.lines().any(|line| line.starts_with("nix ")));
     assert!(!history.contains("env verify 2") && !history.contains("File matches:"));
     let status = s.ok(&["status"]);
     assert!(

@@ -1,91 +1,11 @@
-//! Human-readable views of validated observations. The summary and the full
+//! Local views of validated observations. The summary and the full
 //! report both use the original fields, including unavailable observations.
-use crate::domain::capability::Capability;
+mod finding;
 use crate::domain::evidence::{
     BootSource, Capacity, CriticalState, Facts, ServiceResult, ServiceState, Snapshot,
+    system_output,
 };
-
-// Compact, local view of a single selected check. Keep unit names, paths
-// and free text in the expanded report. Never infer a result from a caption.
-pub(super) fn finding(cap: Capability, observed: Option<(&str, Option<&Facts>)>) -> String {
-    let Some((running, Some(facts))) = observed else {
-        let label = match cap {
-            Capability::Generations => "Boot targets",
-            Capability::FailedServices => "Failed system services",
-            Capability::Space => "Space available",
-            Capability::CriticalServices => "Critical system services",
-            Capability::CurrentSystem if observed.is_some() => {
-                return "Running system path verified.".into();
-            }
-            Capability::CurrentSystem => "Running system path",
-            _ => cap.name(),
-        };
-        let why = if observed.is_some() {
-            " (legacy text only)"
-        } else {
-            ""
-        };
-        return format!("{label}: unknown{why}");
-    };
-    match facts {
-        Facts::Generations {
-            booted,
-            profile,
-            candidate,
-            ..
-        } => {
-            let relation =
-                |path: Option<&String>| path.map_or("unknown", |p| relative_to(running, p));
-            let target = candidate.as_ref().map_or_else(
-                || "candidate unknown".into(),
-                |(source, path)| {
-                    format!("{} candidate {}", source_name(source), relation(Some(path)))
-                },
-            );
-            format!(
-                "Booted {}, profile {}, {target}. Next boot unverified.",
-                relation(booted.as_ref()),
-                relation(profile.as_ref())
-            )
-        }
-        Facts::FailedServices { total, units } => {
-            let mut summary = format!("Failed system services: {total} at first observation");
-            if *total > units.len() {
-                summary.push_str(&format!(" ({} unlisted)", total - units.len()));
-            }
-            summary
-        }
-        Facts::CriticalServices { units } => {
-            let mut counts = std::collections::BTreeMap::new();
-            for (_, state) in units {
-                *counts.entry(state_name(*state)).or_insert(0) += 1;
-            }
-            let states = counts
-                .into_iter()
-                .map(|(s, n)| format!("{n} {s}"))
-                .collect::<Vec<_>>();
-            format!(
-                "Critical system services: {}. Application health unverified.",
-                states.join(", ")
-            )
-        }
-        Facts::Space { root, store, .. } => {
-            let available = |value: &Option<Capacity>| match value {
-                Some(c) if c.low() => "below 10%",
-                Some(_) => "at least 10%",
-                None => "unknown",
-            };
-            format!(
-                "Space available: / {}, /nix/store {}",
-                available(root),
-                available(store)
-            )
-        }
-        Facts::Observed { .. } | Facts::Restart { .. } | Facts::Trial { .. } => {
-            format!("{}: unknown", cap.name())
-        }
-    }
-}
+pub(super) use finding::Finding;
 
 pub(super) fn detail(baseline: &str, facts: &Facts) -> String {
     format!("running={baseline} | {}", body(baseline, facts))
@@ -99,9 +19,13 @@ pub(super) fn summary(baseline: &str, facts: &Facts) -> String {
             candidate,
             ..
         } => {
-            let links_differ = booted.iter().chain(profile).any(|path| path != baseline);
-            let candidate_differs = candidate.as_ref().is_some_and(|(_, path)| path != baseline);
-            let missing = booted.is_none() || profile.is_none();
+            let links = [booted, profile]
+                .map(|link| link.as_ref().and_then(|p| matches_running(baseline, p)));
+            let links_differ = links.contains(&Some(false));
+            let candidate_differs = candidate
+                .as_ref()
+                .is_some_and(|(_, path)| matches_running(baseline, path) == Some(false));
+            let missing = links.contains(&None);
             let links = match (links_differ || candidate_differs, missing) {
                 (true, true) => {
                     "System versions differ. Incomplete system links. Review targets before reboot."
@@ -133,7 +57,8 @@ pub(super) fn summary(baseline: &str, facts: &Facts) -> String {
     }
 }
 
-fn state_name(state: CriticalState) -> &'static str {
+// Stable keys of the saved_check v1 format, also displayed verbatim.
+fn state_code(state: CriticalState) -> &'static str {
     match state {
         CriticalState::Running => "running",
         CriticalState::Exited => "exited",
@@ -155,7 +80,7 @@ pub(super) fn critical_changes(
         "Critical system services (systemd state only, application health unverified)"
     )?;
     for (name, pair) in units {
-        let [from, to] = pair.map(|s| s.map_or("outside selection", state_name));
+        let [from, to] = pair.map(|s| s.map_or("outside selection", state_code));
         writeln!(out, "  {name}: {from} -> {to}")?;
     }
     Ok(())
@@ -187,7 +112,7 @@ fn body(baseline: &str, facts: &Facts) -> String {
         Facts::CriticalServices { units } => {
             let names = units
                 .iter()
-                .map(|(name, state)| format!("{name}: {}", state_name(*state)))
+                .map(|(name, state)| format!("{name}: {}", state_code(*state)))
                 .collect::<Vec<_>>();
             format!(
                 "Critical system services: {}. Application health unverified.",
@@ -238,16 +163,21 @@ fn body(baseline: &str, facts: &Facts) -> String {
     }
 }
 
-fn relative_to(baseline: &str, path: &str) -> &'static str {
-    if path == baseline {
-        "matches running"
-    } else {
-        "differs from running"
-    }
+// Old records may use arbitrary baseline labels. Preserve those records
+// without treating their labels as evidence for a system comparison.
+fn matches_running(baseline: &str, path: &str) -> Option<bool> {
+    system_output(baseline).ok()?;
+    system_output(path).ok()?;
+    Some(baseline == path)
 }
 
 fn comparison(baseline: &str, path: &str) -> String {
-    format!("{path} ({})", relative_to(baseline, path))
+    let relation = match matches_running(baseline, path) {
+        Some(true) => "matches running",
+        Some(false) => "differs from running",
+        None => "relationship unknown",
+    };
+    format!("{path} ({relation})")
 }
 
 pub(super) fn source_name(source: &BootSource) -> &'static str {
@@ -324,40 +254,46 @@ mod tests {
 
     #[test]
     fn boot_evidence_keeps_unknowns_and_conflicts_visible() {
+        let a = "/nix/store/11111111111111111111111111111111-nixos-system-a";
+        let b = "/nix/store/22222222222222222222222222222222-nixos-system-b";
         let missing = Facts::Generations {
             booted: None,
             profile: None,
             generation: None,
             candidate: None,
         };
-        let incomplete = summary("a", &missing);
+        let incomplete = summary(a, &missing);
         assert!(incomplete.contains("Incomplete") && incomplete.contains("Next boot: unknown"));
 
         let different = Facts::Generations {
-            booted: Some("b".into()),
+            booted: Some(b.into()),
             profile: None,
             generation: None,
             candidate: None,
         };
-        let mismatch = summary("a", &different);
+        let mismatch = summary(a, &different);
         assert!(mismatch.contains("differ") && !mismatch.contains("match"));
         assert!(mismatch.contains("Incomplete"));
 
         let candidate = Facts::Generations {
-            booted: Some("a".into()),
-            profile: Some("a".into()),
+            booted: Some(a.into()),
+            profile: Some(a.into()),
             generation: Some(42),
-            candidate: Some((BootSource::OneShot, "b".into())),
+            candidate: Some((BootSource::OneShot, b.into())),
         };
         assert_eq!(
-            detail("a", &candidate),
-            "running=a | booted: a (matches running) | system profile: generation 42, a (matches running) | next boot: unknown | EFI one-shot candidate: b (differs from running)"
+            detail(a, &candidate),
+            format!(
+                "running={a} | booted: {a} (matches running) | system profile: generation 42, {a} (matches running) | next boot: unknown | EFI one-shot candidate: {b} (differs from running)"
+            )
         );
-        let warning = summary("a", &candidate);
+        let warning = summary(a, &candidate);
         assert!(
             warning.contains("System versions differ") && warning.contains("Next boot: unknown")
         );
         assert!(warning.contains("Review the boot candidate"));
+        assert!(detail("old", &candidate).contains("relationship unknown"));
+        assert!(!summary("old", &candidate).contains("differ"));
     }
 
     #[test]

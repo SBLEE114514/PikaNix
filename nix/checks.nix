@@ -233,6 +233,13 @@ in
       exit 1
     fi
     pikanix capability list | grep -F 'nixos.current-system'
+    pikanix status | grep -F 'No saved checks'
+    pikanix plan history | grep -F 'No saved checks'
+    pikanix task list
+    pikanix session list
+    pikanix policy list | grep -Fx 'Default: ask'
+    pikanix workflow list
+    test ! -e "$XDG_STATE_HOME"
     id=$(pikanix task create --goal inspect --scope nixos:current-system \
       --constraint local --acceptance checked)
     pikanix policy explain "$id" nixos.current-system --version 1 | grep -Fx 'User decision: ask'

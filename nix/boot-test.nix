@@ -39,6 +39,14 @@
       # The trial admits an additional boot owner. The original system
       # admits that UID for runtime tests only.
       specialisation.pika.configuration.services.pikanix.bootOwners = [ 1001 ];
+      # Exercise a lost runtime rollback receipt while a separately approved
+      # boot target is still pending. Set the marker only after the trial.
+      system.activationScripts.pikanix-interrupt-restore.text = ''
+        if test -f /run/hold-restore; then
+          touch /run/in-restore
+          while ! test -f /run/release-restore; do sleep 1; done
+        fi
+      '';
       # Pause after the actual EFI files have been installed. Interrupting
       # only the parent must never allow a second invocation.
       specialisation.pika.configuration.boot.loader.systemd-boot.extraInstallCommands = ''
@@ -256,6 +264,8 @@
             code, changed = machine.execute(verify_images + " 2>&1")
             assert code == 1 and "Kernel options: different" in changed and "pika-test" not in changed, changed
             assert f"Selected entry: {original}" in changed and "Kernel image: match" in changed, changed
+            drifted = machine.fail(f"{cli} recovery 2>&1")
+            assert "Rollback unavailable" in drifted and "--preview" not in drifted, drifted
         finally:
             machine.succeed(f"cp /run/pika-loader {loader} && unlink {entries}/{alternate}")
         assert status(base, base, trial) == selected
@@ -268,16 +278,61 @@
         machine.succeed(f"{cli} test {preview} --candidate {trial}")
         ready()
         assert status(trial, base, trial) == selected
+        journal = machine.succeed(f"sha256sum {directory}/journal.json")
+        options = machine.succeed(f"{cli} recovery")
+        assert f"Runtime rollback of: {preview}" in options and f"Boot rollback of: {change}" in options, options
+        assert f"prepare-boot-rollback {change} --action " in options and options.count("--preview") == 2, options
+        assert options.count("Handoff: 1") == 2 and "Instance:" not in options, options
+        assert "restore runtime first" in options and "boot first" in options, options
+        assert machine.succeed(f"sha256sum {directory}/journal.json") == journal
+        # If one root is missing, preserve the independent boot result
+        # without offering a fallback to some older runtime trial.
+        runtime_root = f"{directory}/previous-{preview}"
+        machine.succeed(f"mv {runtime_root} {runtime_root}.saved")
+        try:
+            partial = machine.fail(f"{cli} recovery 2>&1")
+            assert "Rollback unavailable" in partial and "prepare-rollback" not in partial, partial
+            assert f"prepare-boot-rollback {change} --action " in partial, partial
+            assert machine.succeed(f"sha256sum {directory}/journal.json") == journal
+        finally:
+            machine.succeed(f"mv {runtime_root}.saved {runtime_root}")
         revert = instance(machine.succeed(f"{cli} prepare-rollback {preview} --action undo-preview"))
         machine.succeed(f"{cli} rollback {revert} --candidate {base}")
         ready()
         assert status(base, base, trial) == selected
+        options = machine.succeed(f"{cli} recovery")
+        assert f"Boot rollback of: {change}" in options and "Runtime rollback of:" not in options, options
+        assert "Handoff: 1" in options and f"Recovery target: {base}" in options, options
         machine.fail(f"{cli} prepare --owner 1000 --task 7 --action stale --handoff 0")
+
+    with subtest("an interrupted runtime rollback preserves the independent boot option after review"):
+        extra = instance(machine.succeed(f"{cli} prepare --owner 1000 --task 7 --action try-again --handoff 1"))
+        machine.succeed(f"{cli} test {extra} --candidate {trial}")
+        ready()
+        lost_restore = instance(machine.succeed(f"{cli} prepare-rollback {extra} --action restore-again"))
+        restore_cmd = f"{cli} rollback {lost_restore} --candidate {base}"
+        machine.succeed(f"touch /run/hold-restore; {restore_cmd} >/run/restore-output 2>&1 </dev/null & echo $! >/run/restore-pid")
+        machine.wait_for_file("/run/in-restore", timeout=timedelta(seconds=60))
+        machine.succeed("kill -STOP $(cat /run/restore-pid); touch /run/release-restore")
+        machine.wait_until_succeeds(f"test $(readlink /run/current-system) = {base}")
+        machine.succeed("kill -KILL $(cat /run/restore-pid)")
+        machine.wait_until_succeeds(f"{cli} show")
+        assert status(base, base, trial) == selected
+        assert "Do not replay" in machine.fail(f"{cli} recovery 2>&1")
+        machine.fail(restore_cmd)
 
     with subtest("a real firmware boot confirms the new default and resumes the original check"):
         machine.reboot()
         ready()
         assert status(trial, trial, trial) == selected
+        assert "Exit unknown" in machine.succeed(f"{cli} reconcile {lost_restore}")
+        machine.succeed(f"{cli} acknowledge {lost_restore} --running {trial}")
+        journal = machine.succeed(f"sha256sum {directory}/journal.json")
+        uncertain = machine.fail(f"{cli} recovery 2>&1")
+        assert lost_restore in uncertain and "rollback remains unverified" in uncertain, uncertain
+        assert f"prepare-boot-rollback {change} " in uncertain and uncertain.count("--preview") == 1, uncertain
+        assert "prepare-rollback" not in uncertain and "No recorded rollback source" not in uncertain, uncertain
+        assert machine.succeed(f"sha256sum {directory}/journal.json") == journal
         machine.succeed("test -f /etc/pikanix-trial")
         prior = machine.succeed(as_alice("sha256sum .local/state/pikanix/tasks.json"))
         machine.fail(as_alice(approval))
@@ -389,6 +444,8 @@
         result = machine.succeed(f"{ack} --running {trial} {approval}")
         assert "Loader exit unknown" in result and "acknowledged" in result, result
         assert "Phase: Succeeded" not in result, result
+        uncertain = machine.fail(f"{cli} recovery 2>&1")
+        assert lost in uncertain and "Prior outcome remains unverified" in uncertain and "--preview" not in uncertain, uncertain
         machine.fail(run)
   '';
 }

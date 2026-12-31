@@ -50,6 +50,35 @@ fn simulate_reboot(s: &State) -> Value {
 }
 
 #[test]
+fn declining_a_first_tracked_check_does_not_create_a_state_directory() {
+    let s = State::new();
+    let _socket = local_socket(&s);
+    let (status, text) = terminal::run(&s, &["plan", "track", &candidate(&s)], "\n");
+    assert!(
+        status.success() && text.contains("No tasks created"),
+        "{text}"
+    );
+    assert!(!s.file().parent().unwrap().exists());
+}
+
+#[test]
+fn a_workflow_cannot_capture_a_tracked_baseline_or_resume_it_as_an_ordinary_check() {
+    let s = State::new();
+    let _socket = local_socket(&s);
+    track(&s);
+    let before = fs::read(s.file()).unwrap();
+    s.fails(&["workflow", "register", "checks@1", "--from-check", "1"]);
+    assert!(!s.0.join("pikanix/workflows.json").exists());
+    s.ok(&["workflow", "register", "checks@1", GENERATIONS, SERVICES]);
+    let preview = terminal(&s, &["workflow", "check", "checks@1"], "\n");
+    assert!(
+        preview.contains("Create a new check") && !preview.contains("Resume check #1"),
+        "{preview}"
+    );
+    assert_eq!(fs::read(s.file()).unwrap(), before);
+}
+
+#[test]
 fn status_points_to_the_saved_baseline_after_a_boot_change() {
     let s = State::new();
     let _socket = local_socket(&s);
@@ -341,6 +370,18 @@ fn verify_after_reboot_requires_review_then_resumes_the_same_verification_check(
     assert_eq!(before, fs::read(s.file()).unwrap());
     let saved = terminal(&s, &verify, "yes\n");
     assert!(saved.contains("Check #3 saved"), "{saved}");
+    let baseline: Value =
+        serde_json::from_str(&s.ok(&["plan", "report", "--check", "1", "--json"])).unwrap();
+    let after_boot: Value =
+        serde_json::from_str(&s.ok(&["plan", "report", "--last", "--json"])).unwrap();
+    assert_eq!(
+        baseline["tracking"],
+        json!({"phase":"baseline","baseline":1})
+    );
+    assert_eq!(
+        after_boot["tracking"],
+        json!({"phase":"after_reboot","baseline":1})
+    );
     let after = state(&s);
     assert_eq!(
         &after["tasks"].as_array().unwrap()[..3],
@@ -579,6 +620,12 @@ fn same_boot_recovery_observes_once_after_separate_action_and_compares_matching_
     s.fails(&["plan", "verify", "--live", "--recovery"]);
     let none = terminal(&s, &recovery, "yes\n");
     assert!(none.contains("no verification on this boot"), "{none}");
+    assert!(
+        none.contains("pikanix plan check nixos.system-generations@1 systemd.failed-services@1")
+            && none.contains("pikanix plan diff 1 NEW")
+            && !none.contains("plan verify --live"),
+        "{none}"
+    );
     assert_eq!(bytes, fs::read(s.file()).unwrap());
     terminal(&s, &["plan", "verify", "--live"], "yes\n");
     let blocked = terminal(&s, &recovery, "yes\n");
@@ -609,6 +656,9 @@ fn same_boot_recovery_observes_once_after_separate_action_and_compares_matching_
     let mut data = state(&s);
     assert_eq!(data["checks"].as_array().unwrap().len(), 4, "{a}\n{b}");
     assert_tracked_group(&data["checks"][3], 4, 6, json!({"recovery":1}));
+    let report: Value =
+        serde_json::from_str(&s.ok(&["plan", "report", "--last", "--json"])).unwrap();
+    assert_eq!(report["tracking"], json!({"phase":"recovery","baseline":1}));
     let resume = terminal(&s, &["plan", "verify"], "\n");
     assert!(resume.contains("Resume check #4"), "{resume}");
     observe(

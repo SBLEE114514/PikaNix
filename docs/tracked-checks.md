@@ -34,7 +34,7 @@ exports=$(mktemp -d) &&
 
 检查组绑定本次启动和第一项受管操作的运行路径。若中途重启或运行路径发生变化，缺项保持未知，旧记录不会被补写成新系统的状态。需要独立的新观测时使用 `pikanix plan check`。
 
-若核验中途紧急回退，原组可能无法补齐。先运行 `pikanix plan check nixos.system-generations@1 systemd.failed-services@1` 单独采集恢复后的状态。若原基线包含关键服务，在这条检查命令末尾加 `systemd.critical-services@1`。再用 `pikanix plan diff 1 4` 比较原基线和新组。请换成实际组号。
+若在核验前或核验中途紧急回退，缺失的变更观测要保留为未知。此时 `--recovery` 会提示单独检查，避免把恢复后的状态填入原组。先运行 `pikanix plan check nixos.system-generations@1 systemd.failed-services@1` 单独采集恢复后的状态。若原基线包含关键服务，在这条检查命令末尾加 `systemd.critical-services@1`。再用 `pikanix plan diff 1 4` 比较原基线和新组。请换成实际组号。
 
 ## 接手一项变更
 

@@ -5,6 +5,7 @@ use crate::{
     application::{
         execution::{ExecutionStore, Host, approve, system_rule},
         plan,
+        workflow::Workflow,
     },
     domain::{
         capability::Capability,
@@ -23,15 +24,44 @@ pub(super) fn run(out: &mut impl Write, args: &ArgMatches) -> Result<()> {
         None => plan::HEALTH.to_vec(),
         Some(pins) => selection(pins, &plan::OPTIONS)?,
     };
+    start(out, &Store::local()?, caps, args.get_flag("reuse"), None)
+}
+
+pub(in crate::cli) fn workflow(
+    out: &mut impl Write,
+    store: &Store,
+    revision: &Workflow,
+) -> Result<()> {
+    start(out, store, revision.resolve()?, true, Some(&revision.id))
+}
+
+fn start(
+    out: &mut impl Write,
+    store: &Store,
+    caps: Vec<Capability>,
+    reuse: bool,
+    workflow: Option<&str>,
+) -> Result<()> {
     ensure!(
         caps.iter().all(|cap| cap.read_only()),
         "plan check accepts read-only capabilities only"
     );
     require_terminal()?;
-    let store = Store::local()?;
-    let reviewed = if args.get_flag("reuse") {
-        let snapshot = store.planning_snapshot()?;
-        if super::history::resume_matching(out, &store, &snapshot, &caps)? {
+    if let Some(id) = workflow {
+        writeln!(
+            out,
+            "Workflow {id} selects read-only steps. Matching checks keep their original tasks and approvals."
+        )?;
+    }
+    let reviewed = if reuse {
+        let snapshot = store.existing_snapshot()?;
+        ensure!(
+            workflow.is_none() || snapshot.is_some(),
+            "workflow store disappeared"
+        );
+        if let Some(saved) = &snapshot
+            && super::history::resume_matching(out, store, saved, &caps)?
+        {
             return Ok(());
         }
         require_executor()?;
@@ -47,27 +77,38 @@ pub(super) fn run(out: &mut impl Write, args: &ArgMatches) -> Result<()> {
         if !confirm(out)? {
             return Ok(writeln!(out, "No tasks created.")?);
         }
-        Some(snapshot)
+        require_executor()?;
+        Some(match snapshot {
+            Some(saved) => saved,
+            None => store.first_check_snapshot()?,
+        })
     } else {
+        require_executor()?;
         None
     };
-    require_executor()?;
     let identity = match &reviewed {
         Some(snapshot) => snapshot.identity,
-        None => store.identity()?,
+        None => store.initialize()?,
     };
     writeln!(
         out,
         "Read-only system check. Saving local tasks and results. No repair or cleanup."
     )?;
-    let (id, tasks) = store.insert_check(&caps, reviewed.as_ref())?;
+    let (id, tasks) = match workflow {
+        Some(id) => store.insert_workflow_check(
+            id,
+            &caps,
+            reviewed.as_ref().context("workflow review required")?,
+        )?,
+        None => store.insert_check(&caps, reviewed.as_ref())?,
+    };
     writeln!(
         out,
         "Check #{id} saved. View: pikanix plan report --check {id}   Continue: pikanix plan resume {id}"
     )?;
     let rows: Vec<_> = tasks.iter().zip(caps).collect();
-    let result = execute(out, &store, identity, rows.iter().copied());
-    super::history::show_result(out, &store, identity, id, &rows)?;
+    let result = execute(out, store, identity, rows.iter().copied());
+    super::history::show_result(out, store, identity, id, &rows)?;
     result
 }
 

@@ -351,7 +351,7 @@ impl Store {
         scope: Scope,
         host: &impl Host,
     ) -> Result<Review> {
-        let state_dir = self.lock()?;
+        let state_dir = self.lock_existing()?.context("no saved trials")?;
         let m = state_dir.metadata()?;
         let state = self.load(&state_dir)?;
         let task = state.by_id(id)?;
@@ -387,7 +387,7 @@ impl Store {
     }
 
     pub(crate) fn keep(&self, review: &Review, host: &impl Host) -> Result<u64> {
-        let dir = self.lock()?;
+        let dir = self.lock_existing()?.context("missing trial store")?;
         let m = dir.metadata()?;
         ensure!(review.store == (m.dev(), m.ino()), "changed task store");
         let d = &review.declaration;

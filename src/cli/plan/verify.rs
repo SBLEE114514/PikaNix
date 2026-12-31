@@ -37,18 +37,18 @@ pub(super) fn track(
         Closure::read(path)?.root
     };
     let store = Store::local()?;
-    let snapshot = store.planning_snapshot()?;
+    let snapshot = store.existing_snapshot()?;
     let tracking = Tracking {
         boot: boot_id()?,
         phase: Phase::Before(root),
     };
-    start(out, &store, &snapshot, tracking, critical)
+    start(out, &store, snapshot.as_ref(), tracking, critical)
 }
 
 fn start(
     out: &mut impl Write,
     store: &Store,
-    snapshot: &PlanningSnapshot,
+    snapshot: Option<&PlanningSnapshot>,
     tracking: Tracking,
     critical: bool,
 ) -> Result<()> {
@@ -73,6 +73,14 @@ fn start(
         return Ok(writeln!(out, "No tasks created.")?);
     }
     check::require_executor()?;
+    let first;
+    let snapshot = match snapshot {
+        Some(saved) => saved,
+        None => {
+            first = store.first_check_snapshot()?;
+            &first
+        }
+    };
     let (id, tasks) = store.insert_tracked(snapshot, tracking, critical)?;
     writeln!(
         out,
@@ -131,25 +139,33 @@ pub(super) fn resume(out: &mut impl Write, args: &ArgMatches) -> Result<()> {
     };
     let repeat = Phase::Recovery(group.id);
     let phase = if recovery || (!live && find(&repeat).is_some()) {
-        let previous = find(&verification)
-            .context("no verification on this boot; use plan verify after reboot or plan verify --live after a runtime change")?;
-        if let Err(incomplete) = previous.require_complete(&snapshot.tasks) {
-            let pins = steps(group.critical())
-                .iter()
-                .map(|cap| format!("{}@{}", cap.name(), cap.version()))
-                .collect::<Vec<_>>()
-                .join(" ");
-            writeln!(
-                out,
-                "If already restored, leave missing observations unknown. Run a separate check: pikanix plan check {pins}"
-            )?;
-            writeln!(
-                out,
-                "Compare with the new check number: pikanix plan diff {} NEW",
-                group.id
-            )?;
-            return Err(incomplete);
-        }
+        // An emergency rollback can precede even the first observation.
+        // A fresh query now cannot establish what the trial was running.
+        let previous = match find(&verification)
+            .context("no verification on this boot")
+            .and_then(|check| {
+                check.require_complete(&snapshot.tasks)?;
+                Ok(check)
+            }) {
+            Ok(check) => check,
+            Err(incomplete) => {
+                let pins = steps(group.critical())
+                    .iter()
+                    .map(|cap| format!("{}@{}", cap.name(), cap.version()))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                writeln!(
+                    out,
+                    "If already restored, leave missing observations unknown. Run a separate check: pikanix plan check {pins}"
+                )?;
+                writeln!(
+                    out,
+                    "Compare with the new check number: pikanix plan diff {} NEW",
+                    group.id
+                )?;
+                return Err(incomplete);
+            }
+        };
         let original = group
             .observed(&snapshot.tasks, Capability::Generations)
             .map_or("Unknown", |(path, _)| path);
@@ -196,7 +212,13 @@ pub(super) fn resume(out: &mut impl Write, args: &ArgMatches) -> Result<()> {
     let tracking = Tracking { boot, phase };
     let result = match existing {
         Some(after) => history::resume_group(out, &store, &snapshot, after),
-        None => start(out, &store, &snapshot, tracking.clone(), group.critical()),
+        None => start(
+            out,
+            &store,
+            Some(&snapshot),
+            tracking.clone(),
+            group.critical(),
+        ),
     };
     // Even when one query was denied, show the evidence we do have. Do
     // not substitute the two newest groups or reload the supplied file.

@@ -113,7 +113,14 @@ fn a_service_can_stop_without_appearing_in_either_failed_list() {
         ORIGINAL,
         json!([["api.service", "running"], ["removed.service", "running"]]),
     );
-    save(&s, &data);
+    let before = save(&s, &data);
+    let missing = terminal(&s, &["plan", "verify", "--recovery", "1"], "yes\n");
+    assert!(
+        missing.contains("pikanix plan check nixos.system-generations@1 systemd.failed-services@1 systemd.critical-services@1")
+            && missing.contains("pikanix plan diff 1 NEW"),
+        "{missing}"
+    );
+    assert_eq!(before, fs::read(s.file()).unwrap());
     let live = terminal(&s, &["plan", "verify", "--live", "1"], "yes\n");
     assert!(live.contains(CRITICAL), "{live}");
     data = state(&s);
@@ -134,6 +141,16 @@ fn a_service_can_stop_without_appearing_in_either_failed_list() {
         assert!(status.contains(part), "{status}");
     }
     assert!(!status.contains("api.service") && !status.contains("new.service"));
+    let text = s.ok(&["plan", "report", "--last", "--json"]);
+    let json: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(json["tracking"], json!({"phase":"live","baseline":1}));
+    assert_eq!(
+        json["steps"][2]["finding"],
+        json!({"kind":"critical_services", "counts":{"inactive":1,"missing":1}})
+    );
+    for private in [".service", CANDIDATE, PREVIOUS_BOOT, "/nix/store/"] {
+        assert!(!text.contains(private), "{text}");
+    }
     let result = terminal(&s, &["plan", "verify", "1"], "");
     assert!(
         result.contains("No failed services in either list."),

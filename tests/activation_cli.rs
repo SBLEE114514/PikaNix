@@ -6,6 +6,32 @@ const INSTANCE: &str = "0123456789abcdef0123456789abcdef";
 const CANDIDATE: &str = "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-nixos-system-trial";
 
 #[test]
+fn recovery_is_read_only_and_never_accepts_an_approval_or_new_candidate() {
+    let s = State::new();
+    let help = s.ok(&["activation", "recovery", "--help"]);
+    assert!(
+        help.contains("without saving") && help.contains("rollback"),
+        "{help}"
+    );
+    for args in [
+        &[INSTANCE][..],
+        &["--candidate", CANDIDATE],
+        &["--owner", "1000"],
+        &["--action", "restore"],
+        &["--apply"],
+    ] {
+        let out = s
+            .cli(&["activation", "recovery"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2), "{out:?}");
+        assert!(out.stdout.is_empty());
+    }
+    assert!(!s.file().exists());
+}
+
+#[test]
 fn boot_image_comparison_is_an_explicit_status_check_with_no_caller_supplied_files() {
     let s = State::new();
     assert!(
@@ -81,6 +107,7 @@ fn no_user_authority_or_implicit_elevation_for_host_activation() {
         "build",
         "prepare",
         "show",
+        "recovery",
         "revoke",
         "test",
         "reconcile",
@@ -105,6 +132,7 @@ fn no_user_authority_or_implicit_elevation_for_host_activation() {
     let uid = rustix::process::getuid().as_raw().to_string();
     for args in [
         &["build", "--owner", &uid][..],
+        &["recovery"],
         &[
             "prepare",
             "--owner",

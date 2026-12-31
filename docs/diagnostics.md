@@ -25,7 +25,7 @@ Saved findings for check #1 (observations may be from different times)
 
 ### 先看能做什么
 
-运行 `pikanix status` 回看最近一组检查，找出尚未完成的任务，并核对执行器套接字。首次查看不会创建状态目录。已有记录会按正常规则校验，遇到损坏、缺失且留有备份或目录繁忙时停止。历史进度只说明当时记录了什么。上一次启动漏掉的观测无法补采，跨重启时用原基线组号 `pikanix plan verify GROUP` 进行新的核验。
+运行 `pikanix status` 回看最近一组检查，找出尚未完成的任务，并核对执行器套接字。首次查看不会创建状态目录。查看 `plan history`、任务、会话、工作流和规则列表也不会初始化状态。首次使用 `plan check --reuse` 或 `plan track`，在确认保存前退出不会留下目录。若确认期间另一个终端已创建状态目录，先重新查看历史，再决定是否继续。这些行为只针对 CLI 本身。启用执行器的用户服务后，systemd 可能已为它创建状态目录。读取已有记录会照常校验，遇到损坏或只剩备份的任务记录时停止。`status`、`plan history`、`plan check --reuse` 和 `plan track` 在初次读取时若遇到写锁会提示稍后重试，普通列表命令会等待写入结束。历史进度只说明当时记录了什么。上一次启动漏掉的观测无法补采，跨重启时用原基线组号 `pikanix plan verify GROUP` 进行新的核验。
 
 - `pikanix status --all` 按能力列出已注册版本、当前 NixOS 对本用户的许可、手工操作采用的长期规则和相应模块选项。表中 `ask`、`allow`、`deny` 只反映手工任务。要核对某项任务的归属、批准和基线，使用 `pikanix policy explain TASK NAME --version VERSION`。
 - `pikanix status --ping` 主动向同一用户的本机执行器发送一次固定探测，不传任务、规则或文件内容。执行器忙、版本不匹配或没有响应时返回非零。执行器停止后套接字可能仍在，默认命令仅检查文件类型和所有者。排查时可运行 `systemctl --user status pikanix-executor.service`。
@@ -52,6 +52,35 @@ Saved findings for check #1 (observations may be from different times)
 只有尚未开始、仍由用户手工管理的任务可以继续。暂停、交给 Agent、已有手工操作或结果未决的任务不会自动执行。其他独立检查可以继续。若最近一组只有阻塞项，命令会提示核对，不会自动改跑更早的一组。已取消和已结束的任务不会重新打开。
 
 历史和报告无需执行器。旧任务没有分组时，继续用 `pikanix plan report 1 2 3`，替换为实际任务编号。没有受管核验结果的任务显示 `Unknown`，旧文字报告标为 `Legacy`。用输出中的 `action show` 命令展开原始证据。
+
+常用的普通检查可以[保存为工作流](./workflows.md#保存一次常用检查)。用 `pikanix workflow register 巡检@1 --from-check 3` 保存第 3 组选定的步骤，再用 `pikanix workflow check 巡检@1` 复用。保存步骤不会复制原组的任务、批准或结果。
+
+### 本地脚本读取检查摘要
+
+`pikanix plan report --last --json` 读取最近创建的一组，包括未完成的组。也可用 `--check 2` 指定组号。命令只读本地记录，无需执行器或推理后端。以下示例在已有 jq 的终端中列出尚未核验的任务。
+
+```sh
+pikanix plan report --last --json |
+  jq -e 'select(.kind == "saved_check" and .schema == 1) |
+         [.steps[] | select(.progress != "verified") | {task, capability, progress}]'
+```
+
+退出码 0 表示报告读取成功。判断是否有问题要检查各项 `finding`。同组观测可能来自不同时间，已核验的检查也可能发现故障。没有记录、指定组不存在或校验失败时返回非零，不输出报告。脚本应检查命令退出码并拒绝未知版本。任务号列表和跨组变更报告不接受 `--json`。
+
+- 格式 `saved_check` 版本 1 独立于存储格式。顶层 `check` 是组号，`tracking` 在普通组为 `null`，跟踪组记录基线组号 `baseline` 和阶段 `phase`（`baseline`、`live`、`after_reboot` 或 `recovery`）。
+- `progress` 汇总四种进度。按原顺序排列的 `steps` 含任务号、能力名、版本、进度和结果摘要。`verified` 有受管核验证据，`pending` 是未启动的手工任务，`blocked` 需要核对，`closed_without_verification` 已关闭且缺少核验。进度不授予派发资格。
+- `mixed_running_systems` 只比较已核验且符合系统输出格式的运行路径。旧记录中的任意标签不参加比较。少于两条有效路径时为 `null`，出现不同路径时为 `true`。字段中的 `null` 始终表示未知或不适用，不能按零或正常处理。
+
+| `finding.kind` | 可据此判断的内容 |
+| --- | --- |
+| `unverified`、`legacy_text` | 分别缺乏核验、仅有历史文字。两者都不能推出具体诊断结果。 |
+| `running_system` | 当时的运行系统路径已核验。 |
+| `boot_targets` | `booted_matches_running`、`profile_matches_running` 分别把启动时系统和配置档与运行系统比较。可见的 `candidate` 给出来源 `efi_one_shot` 或 `loader_default` 以及 `matches_running`，实际下次启动仍待核验。 |
+| `failed_services` | 首次观测的失败总数 `total` 及未能逐项列出的数量 `unlisted`。 |
+| `critical_services` | `counts` 仅列出观测到的状态及数量，键为 `running`、`exited`、`inactive`、`failed`、`missing`、`masked`、`changing`、`unknown`。应用健康仍需单独检查。 |
+| `space` | `root_below_ten_percent` 与 `store_below_ten_percent` 指出对应文件系统的可用空间是否低于 10%。 |
+
+成功时，标准输出的摘要省略单元名、系统路径、启动标识、自由文本和批准记录，仍含本地编号、操作类型与诊断信息。标准错误可能包含本地路径或原始错误字段，脚本应分开处理。输出只供本地读取，分享前需另行审阅和授权。不能把报告交回系统作为计划、授权或完成证明。
 
 ### 采纳只读建议
 

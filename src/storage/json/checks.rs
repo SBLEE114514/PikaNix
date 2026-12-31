@@ -12,7 +12,7 @@ use crate::{
     },
     nixos::boot_id,
 };
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, os::unix::fs::MetadataExt};
 
@@ -108,7 +108,16 @@ impl Store {
         caps: &[Capability],
         reviewed: Option<&PlanningSnapshot>,
     ) -> Result<(u64, Vec<Task>)> {
-        self.new_group(caps, reviewed, None)
+        self.new_group(caps, reviewed, None, None)
+    }
+
+    pub(crate) fn insert_workflow_check(
+        &self,
+        id: &str,
+        caps: &[Capability],
+        reviewed: &PlanningSnapshot,
+    ) -> Result<(u64, Vec<Task>)> {
+        self.new_group(caps, Some(reviewed), None, Some(id))
     }
 
     pub(crate) fn insert_tracked(
@@ -117,7 +126,12 @@ impl Store {
         tracked: Tracking,
         critical: bool,
     ) -> Result<(u64, Vec<Task>)> {
-        self.new_group(tracking::steps(critical), Some(reviewed), Some(tracked))
+        self.new_group(
+            tracking::steps(critical),
+            Some(reviewed),
+            Some(tracked),
+            None,
+        )
     }
 
     fn new_group(
@@ -125,8 +139,14 @@ impl Store {
         caps: &[Capability],
         reviewed: Option<&PlanningSnapshot>,
         tracking: Option<Tracking>,
+        workflow: Option<&str>,
     ) -> Result<(u64, Vec<Task>)> {
-        let dir = self.lock()?;
+        let dir = if reviewed.is_some() {
+            self.lock_existing()?
+                .context("reviewed state directory disappeared")?
+        } else {
+            self.lock()?
+        };
         let mut state = self.load(&dir)?;
         // A second terminal may have created a matching group while the
         // first was waiting for confirmation. Never silently switch groups.
@@ -148,11 +168,20 @@ impl Store {
         if let Some(tracked) = &tracking {
             tracked.check_boot(&boot_id()?)?;
         }
+        // Re-resolve under the same lock as allocation. A changed catalog
+        // must never redirect an earlier confirmation to different tasks.
+        let requests = if let Some(id) = workflow {
+            let (current, requests) = self.workflow_at(&dir, id)?.expand()?;
+            ensure!(current == caps, "workflow changed during review");
+            requests
+        } else {
+            caps.iter().copied().map(plan::request).collect()
+        };
         let id = state.checks.len() as u64 + 1;
         let start = state.tasks.len();
         let mut steps = Vec::new();
-        for &cap in caps {
-            let task = state.append_task(self.owner, plan::request(cap), Default::default())?;
+        for (&cap, request) in caps.iter().zip(requests) {
+            let task = state.append_task(self.owner, request, Default::default())?;
             steps.push((task, cap));
         }
         state.push_check(CheckGroup {

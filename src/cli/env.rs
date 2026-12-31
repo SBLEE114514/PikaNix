@@ -136,7 +136,7 @@ fn show(out: &mut impl Write, snapshot: &PlanningSnapshot, id: u64) -> Result<()
         )?;
         writeln!(
             out,
-            "If still available, use temporarily in your own shell (ordinary local access to files and network):\nnix shell --offline '{}'",
+            "If still available, use temporarily in your own shell (ordinary local access to files and network):\nnix --extra-experimental-features 'nix-command flakes' shell --offline '{}'",
             trial.output
         )?;
         writeln!(
@@ -172,7 +172,7 @@ fn run_trial(
             out,
             "Saving a local trial task. No package installation or configuration change."
         )?;
-        let identity = store.identity()?;
+        let identity = store.initialize()?;
         let t = store.insert(plan::request(cap), TaskContext::default())?;
         (identity, t, cap)
     };

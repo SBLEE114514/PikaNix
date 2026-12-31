@@ -10,7 +10,7 @@ use crate::{
     cli::report::{service_result, source_name},
     domain::{
         capability::Capability,
-        evidence::{CriticalState, Facts, system_path},
+        evidence::{CriticalState, Facts, system_output},
         task::Task,
     },
     nixos::{
@@ -396,14 +396,13 @@ fn compare_check(
         Capability::FailedServices | Capability::CriticalServices
     ) {
         for group in [first, second] {
-            if mixed_systems(group, tasks, cap) {
-                writeln!(
-                    out,
-                    "Unknown (Check #{} observed different running systems for generations and services)",
-                    group.id
-                )?;
-                mixed = true;
-            }
+            let reason = match mixed_systems(group, tasks, cap) {
+                Ok(false) => continue,
+                Ok(true) => "observed different running systems for generations and services",
+                Err(_) => "has an invalid running system path",
+            };
+            writeln!(out, "Unknown (Check #{} {reason})", group.id)?;
+            mixed = true;
         }
     }
     match (
@@ -447,7 +446,7 @@ fn compare_check(
 
 pub(super) fn path_match(expected: Option<&str>, observed: Option<&str>) -> &'static str {
     match (expected, observed) {
-        (Some(x), Some(y)) if system_path(x).is_ok() && system_path(y).is_ok() => {
+        (Some(x), Some(y)) if system_output(x).is_ok() && system_output(y).is_ok() => {
             if x == y {
                 "match"
             } else {
@@ -503,23 +502,25 @@ pub(super) fn candidate_paths(task: Option<&Task>, root: &str) -> Option<[&'stat
     )
 }
 
-pub(super) fn mixed_systems(group: &CheckGroup, tasks: &[Task], cap: Capability) -> bool {
+pub(super) fn mixed_systems(group: &CheckGroup, tasks: &[Task], cap: Capability) -> Result<bool> {
     let running = |cap| {
         let (path, _) = observation(group.task(tasks, cap)?, cap)?;
         Some(path)
     };
-    matches!(
-        (running(Capability::Generations), running(cap)),
-        (Some(a), Some(b)) if a != b
-    )
+    let (Some(a), Some(b)) = (running(Capability::Generations), running(cap)) else {
+        return Ok(false);
+    };
+    system_output(a)?;
+    system_output(b)?;
+    Ok(a != b)
 }
 
 fn running(out: &mut impl Write, before: &str, after: &str) -> Result<()> {
     field(
         out,
         "Running",
-        system_path(before).ok().map(|_| before),
-        system_path(after).ok().map(|_| after),
+        system_output(before).ok().map(|_| before),
+        system_output(after).ok().map(|_| after),
     )
 }
 

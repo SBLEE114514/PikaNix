@@ -384,6 +384,9 @@ pub fn command() -> Command {
         .subcommand(
             Command::new("report")
                 .about("Review saved read-only checks together without issuing new requests")
+                .arg(Arg::new("json").long("json").action(clap::ArgAction::SetTrue)
+                    .conflicts_with_all(["task", "change", "from-store"])
+                    .help("Local summary of --check or --last, without paths, service names or free text"))
                 .arg(super::positive("task").required(false).num_args(1..=MAX_TASKS))
                 .arg(super::positive("check").required(false).long("check").value_name("GROUP"))
                 .arg(Arg::new("last").long("last").action(clap::ArgAction::SetTrue))
@@ -484,7 +487,11 @@ pub fn run(args: &ArgMatches) -> Result<()> {
             return change::report(&mut out, id, m.get_flag("from-store"));
         }
         if !m.contains_id("task") {
-            return history::report(&mut out, m.get_one::<u64>("check").copied());
+            return history::report(
+                &mut out,
+                m.get_one::<u64>("check").copied(),
+                m.get_flag("json"),
+            );
         }
         return check::report(&mut out, m);
     }

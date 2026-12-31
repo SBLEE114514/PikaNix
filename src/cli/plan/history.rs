@@ -4,15 +4,41 @@ use super::check;
 use crate::{
     application::plan,
     application::plan::tracking::{Phase, Tracking},
+    cli::report::Finding,
     domain::{
         action::Step,
         capability::Capability,
+        evidence::system_output,
         task::{Status, Task},
     },
     storage::json::{CheckGroup, PlanningSnapshot, Store},
 };
 use anyhow::{Context, Result, ensure};
+use serde::Serialize;
+use serde_json::json;
 use std::io::Write;
+
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Progress {
+    Verified,
+    Pending,
+    Blocked,
+    ClosedWithoutVerification,
+}
+
+impl Progress {
+    fn read(task: &Task, cap: Capability) -> Self {
+        if plan::check_action(task, cap).is_some_and(|action| action.latest() == Step::Verified) {
+            return Self::Verified;
+        }
+        match task.status() {
+            Status::Created if task.context.agent.is_none() => Self::Pending,
+            Status::Cancelled | Status::Completed => Self::ClosedWithoutVerification,
+            _ => Self::Blocked,
+        }
+    }
+}
 
 struct Check<'a> {
     id: u64,
@@ -42,17 +68,11 @@ impl<'a> Check<'a> {
                 .get(id as usize - 1)
                 .context("missing check task")?;
             check.rows.push((task, cap));
-            if plan::check_action(task, cap).is_some_and(|action| action.latest() == Step::Verified)
-            {
-                check.verified += 1;
-            } else {
-                match task.status() {
-                    Status::Created if task.context.agent.is_none() => {
-                        check.pending.push((task, cap))
-                    }
-                    Status::Cancelled | Status::Completed => check.closed += 1,
-                    _ => check.blocked += 1,
-                }
+            match Progress::read(task, cap) {
+                Progress::Verified => check.verified += 1,
+                Progress::Pending => check.pending.push((task, cap)),
+                Progress::ClosedWithoutVerification => check.closed += 1,
+                Progress::Blocked => check.blocked += 1,
             }
         }
         Ok(check)
@@ -106,30 +126,85 @@ impl<'a> Check<'a> {
         check::show_saved(out, &self.rows)
     }
 
+    fn observations(&self) -> (Vec<Finding>, Option<bool>) {
+        let mut running = None;
+        let mut mixed = None;
+        let mut findings = Vec::with_capacity(self.rows.len());
+        for &(task, cap) in &self.rows {
+            let observed = plan::tracking::observation(task, cap);
+            if let Some((system, _)) = observed
+                && system_output(system).is_ok()
+                && let Some(previous) = running.replace(system)
+            {
+                *mixed.get_or_insert(false) |= previous != system;
+            }
+            findings.push(Finding::read(cap, observed));
+        }
+        (findings, mixed)
+    }
+
     fn findings(&self, out: &mut impl Write) -> Result<()> {
         writeln!(
             out,
             "Saved findings for check #{} (observations may be from different times)",
             self.id
         )?;
-        let mut running = None;
-        let mut mixed = false;
-        for &(task, cap) in &self.rows {
-            let observed = plan::tracking::observation(task, cap);
-            if let Some((system, _)) = observed {
-                mixed |= running
-                    .replace(system)
-                    .is_some_and(|previous| previous != system);
-            }
-            writeln!(out, "  {}", crate::cli::report::finding(cap, observed))?;
+        let (findings, mixed) = self.observations();
+        for (&(_, cap), finding) in self.rows.iter().zip(findings) {
+            writeln!(out, "  {}", finding.text(cap))?;
         }
-        if mixed {
+        if mixed == Some(true) {
             writeln!(
                 out,
                 "  Different running systems across observations. Inspect individual baselines."
             )?;
         }
         Ok(())
+    }
+
+    // This is a one-way report. No action input, disclosure permission,
+    // serialized storage record or task text belongs in the public format.
+    fn json(&self, out: &mut impl Write) -> Result<()> {
+        let tracking = self.tracking.map(|t| {
+            let (phase, baseline) = match &t.phase {
+                Phase::Before(_) => ("baseline", self.id),
+                Phase::Live(id) => ("live", *id),
+                Phase::After(id) => ("after_reboot", *id),
+                Phase::Recovery(id) => ("recovery", *id),
+            };
+            json!({"phase": phase, "baseline": baseline})
+        });
+        let (findings, mixed) = self.observations();
+        let steps = self
+            .rows
+            .iter()
+            .zip(findings)
+            .map(|(&(task, cap), finding)| {
+                json!({
+                    "task": task.id,
+                    "capability": cap.name(),
+                    "version": cap.version(),
+                    "progress": Progress::read(task, cap),
+                    "finding": finding,
+                })
+            })
+            .collect::<Vec<_>>();
+        let report = json!({
+            "kind": "saved_check",
+            "schema": 1,
+            "check": self.id,
+            "tracking": tracking,
+            "mixed_running_systems": mixed,
+            "progress": {
+                "verified": self.verified,
+                "pending": self.pending.len(),
+                "blocked": self.blocked,
+                "closed_without_verification": self.closed,
+            },
+            "steps": steps,
+        });
+        serde_json::to_writer(&mut *out, &report)?;
+        Ok(writeln!(out)?)
     }
 }
 
@@ -219,11 +294,11 @@ pub(in crate::cli) fn overview(
 }
 
 pub(super) fn list(out: &mut impl Write) -> Result<()> {
-    let snapshot = Store::local()?.planning_snapshot()?;
-    if snapshot.checks.is_empty() {
+    let saved = Store::local()?.existing_snapshot()?;
+    let Some(snapshot) = saved.filter(|s| !s.checks.is_empty()) else {
         writeln!(out, "No saved checks. Start one with pikanix plan check.")?;
         return Ok(());
-    }
+    };
     for group in snapshot.checks.iter().rev() {
         let check = Check::read(&snapshot, group)?;
         check.summary(out)?;
@@ -261,9 +336,14 @@ fn select(snapshot: &PlanningSnapshot, id: Option<u64>, unfinished: bool) -> Res
     }
 }
 
-pub(super) fn report(out: &mut impl Write, id: Option<u64>) -> Result<()> {
+pub(super) fn report(out: &mut impl Write, id: Option<u64>, as_json: bool) -> Result<()> {
     let snapshot = Store::local()?.planning_snapshot()?;
-    select(&snapshot, id, false)?.report(out)
+    let saved = select(&snapshot, id, false)?;
+    if as_json {
+        saved.json(out)
+    } else {
+        saved.report(out)
+    }
 }
 
 pub(super) fn resume(out: &mut impl Write, id: Option<u64>) -> Result<()> {

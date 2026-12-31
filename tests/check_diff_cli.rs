@@ -118,6 +118,54 @@ fn verified_groups(s: &State) -> Value {
 }
 
 #[test]
+fn json_reports_are_versioned_local_summaries_with_no_raw_data() {
+    let s = State::new();
+    let request = ["plan", "report", "--last", "--json"];
+    let empty = s.cli(&request).output().unwrap();
+    assert!(!empty.status.success() && empty.stdout.is_empty());
+    assert!(!s.file().parent().unwrap().exists());
+    let mut data = verified_groups(&s);
+    let failure = &mut data["tasks"][3]["progress"]["actions"][0];
+    failure["execution"]["facts"]["v1"]["failed-services"]["total"] = 3.into();
+    let bytes = save(&s, &data);
+    let text = s.ok(&request);
+    assert_eq!(text, s.ok(&["plan", "report", "--check", "2", "--json"]));
+    assert_eq!(
+        serde_json::from_str::<Value>(&text).unwrap(),
+        json!({
+            "kind":"saved_check", "schema":1, "check":2, "tracking":null,
+            "progress":{"verified":2,"pending":0,"blocked":0,"closed_without_verification":0},
+            "mixed_running_systems":false,
+            "steps":[
+                {"task":4, "capability":"systemd.failed-services","version":"1","progress":"verified",
+                 "finding":{"kind":"failed_services","total":3,"unlisted":2}},
+                {"task":5, "capability":"nixos.system-generations","version":"1","progress":"verified",
+                 "finding":{"kind":"boot_targets","booted_matches_running":true,
+                            "profile_matches_running":true,"candidate":null}}
+            ]
+        })
+    );
+    for args in [
+        &["1", "--json"][..],
+        &["--json", "--change", "1"],
+        &["--json", "--last", "--from-store"],
+        &["--json", "--check", "3"],
+    ] {
+        let out = s.cli(&["plan", "report"]).args(args).output().unwrap();
+        assert!(
+            !out.status.success() && out.stdout.is_empty(),
+            "{args:?} {out:?}"
+        );
+    }
+    assert_eq!(bytes, fs::read(s.file()).unwrap());
+    data["checks"][1]["steps"][0]["task"] = 999.into();
+    let corrupt = save(&s, &data);
+    let out = s.cli(&request).output().unwrap();
+    assert!(!out.status.success() && out.stdout.is_empty());
+    assert_eq!(corrupt, fs::read(s.file()).unwrap());
+}
+
+#[test]
 fn group_findings_show_typed_observations_before_details_without_live_queries() {
     let s = State::new();
     let mut data = verified_groups(&s);
@@ -171,6 +219,12 @@ fn group_findings_do_not_round_up_low_capacity_or_claim_cleanup_savings() {
     data["checks"][1]["steps"][1]["capability"] = "nix.store-space".into();
     let bytes = save(&s, &data);
     let text = s.ok(&["status"]);
+    let summary: Value =
+        serde_json::from_str(&s.ok(&["plan", "report", "--json", "--last"])).unwrap();
+    assert_eq!(
+        summary["steps"][1]["finding"],
+        json!({"kind":"space","root_below_ten_percent":true,"store_below_ten_percent":false})
+    );
     assert!(
         text.contains("Space available: / below 10%, /nix/store at least 10%"),
         "{text}"
@@ -180,6 +234,49 @@ fn group_findings_do_not_round_up_low_capacity_or_claim_cleanup_savings() {
         "{text}"
     );
     assert_eq!(bytes, fs::read(s.file()).unwrap());
+}
+
+#[test]
+fn historical_baselines_must_name_system_outputs_to_support_comparisons() {
+    let s = State::new();
+    let original = verified_groups(&s);
+    for invalid in [
+        "old",
+        "/nix/store/11111111111111111111111111111111-nixos-system-test.drv",
+    ] {
+        for i in [3, 4] {
+            let mut data = original.clone();
+            let progress = &mut data["tasks"][i]["progress"];
+            let reference = format!("pikanix:report:v1:{}/inspect | {invalid}", i + 1);
+            progress["actions"][0]["baseline"] = invalid.into();
+            progress["actions"][0]["attempts"][0]["verification"]["evidence"] =
+                reference.clone().into();
+            progress["artifacts"][0]["reference"] = reference.into();
+            let saved = save(&s, &data);
+            let report = s.ok(&["plan", "report", "--last"]);
+            let json: Value =
+                serde_json::from_str(&s.ok(&["plan", "report", "--last", "--json"])).unwrap();
+            assert_eq!(json["mixed_running_systems"], Value::Null);
+            assert_eq!(json["progress"]["verified"], 2);
+            assert_eq!(json["steps"][0]["finding"]["total"], 1);
+            assert!(!report.contains("Different running systems"), "{report}");
+            let diff = s.ok(&["plan", "diff", "--last"]);
+            assert!(diff.contains("invalid running system path"), "{diff}");
+            assert!(
+                !diff.contains("observed different running systems"),
+                "{diff}"
+            );
+            if i == 4 {
+                assert!(json["steps"][1]["finding"]["booted_matches_running"].is_null());
+                assert!(
+                    !report.contains("differs from running")
+                        && !report.contains("System versions differ"),
+                    "{report}"
+                );
+            }
+            assert_eq!(saved, fs::read(s.file()).unwrap());
+        }
+    }
 }
 
 #[test]
@@ -198,6 +295,17 @@ fn saved_findings_distinguish_mixed_systems_and_incomplete_targets() {
     progress["artifacts"][0]["reference"] = reference.into();
     let bytes = save(&s, &data);
     let status = s.ok(&["status"]);
+    let summary: Value =
+        serde_json::from_str(&s.ok(&["plan", "report", "--last", "--json"])).unwrap();
+    assert_eq!(summary["mixed_running_systems"], true);
+    assert_eq!(
+        summary["steps"][1]["finding"]["profile_matches_running"],
+        Value::Null
+    );
+    assert_eq!(
+        summary["steps"][1]["finding"]["booted_matches_running"],
+        false
+    );
     for part in [
         "Different running systems across observations",
         "Booted differs from running, profile unknown, candidate unknown",
@@ -372,6 +480,13 @@ fn candidate_uses_only_second_groups_verified_generation_and_separates_boot_from
     facts["generation"] = Value::Null;
     facts["candidate"] = json!(["one-shot", candidate]);
     let saved = save(&s, &data);
+    let local = s.ok(&["plan", "report", "--last", "--json"]);
+    let summary: Value = serde_json::from_str(&local).unwrap();
+    assert_eq!(
+        summary["steps"][1]["finding"]["candidate"],
+        json!({"source":"efi_one_shot","matches_running":false})
+    );
+    assert!(!local.contains(candidate));
     let text = s.ok(&args);
     for expected in [
         candidate,

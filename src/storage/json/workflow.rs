@@ -96,13 +96,36 @@ impl Store {
     }
 
     pub(crate) fn workflows(&self) -> Result<Vec<Workflow>> {
-        Ok(self.catalog(&self.lock()?)?.0)
+        let Some(dir) = self.shared_directory()? else {
+            return Ok(vec![]);
+        };
+        Ok(self.catalog(&dir)?.0)
     }
 
     pub(crate) fn register_workflow(&self, record: Workflow) -> Result<()> {
+        self.register_at(&self.lock()?, record)
+    }
+
+    pub(crate) fn register_from_check(&self, id: String, group: u64) -> Result<()> {
+        const UNKNOWN: &str = "unknown check; inspect pikanix plan history";
+        let dir = self.lock_existing()?.context(UNKNOWN)?;
+        let state = self.load(&dir)?;
+        let selected = state
+            .checks
+            .iter()
+            .find(|g| g.id == group)
+            .context(UNKNOWN)?;
+        ensure!(
+            selected.tracking.is_none(),
+            "use an ordinary check; tracked changes must retain their baseline and boot"
+        );
+        let caps = selected.steps.iter().map(|step| step.1).collect::<Vec<_>>();
+        self.register_at(&dir, Workflow::new(id, &caps)?)
+    }
+
+    fn register_at(&self, dir: &File, record: Workflow) -> Result<()> {
         record.validate()?;
-        let dir = self.lock()?;
-        let (mut catalog, original) = self.catalog(&dir)?;
+        let (mut catalog, original) = self.catalog(dir)?;
         if let Some(old) = catalog.iter().find(|w| w.id == record.id) {
             ensure!(
                 old == &record,
@@ -117,11 +140,19 @@ impl Store {
             workflows: catalog.into_iter().map(WorkflowRecord::from).collect(),
         };
         self.replace(
-            &dir,
+            dir,
             &serde_json::to_vec_pretty(&catalog)?,
             original.as_deref(),
             FILE,
         )
+    }
+
+    pub(super) fn workflow_at(&self, dir: &File, id: &str) -> Result<Workflow> {
+        self.catalog(dir)?
+            .0
+            .into_iter()
+            .find(|w| w.id == id)
+            .context("workflow revision not found")
     }
 
     // Read the exact revision, resolve all pins and allocate its tasks
@@ -131,13 +162,10 @@ impl Store {
         id: &str,
         context: TaskContext,
     ) -> Result<(Vec<Task>, Vec<Capability>)> {
-        let dir = self.lock()?;
-        let workflow = self
-            .catalog(&dir)?
-            .0
-            .into_iter()
-            .find(|w| w.id == id)
+        let dir = self
+            .lock_existing()?
             .context("workflow revision not found")?;
+        let workflow = self.workflow_at(&dir, id)?;
         let (caps, requests) = workflow.expand()?;
         let tasks = self.insert_locked(&dir, requests, context)?;
         Ok((tasks, caps))

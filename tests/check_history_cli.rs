@@ -91,6 +91,95 @@ fn status_reports_a_busy_directory_instead_of_treating_it_as_empty() {
 }
 
 #[test]
+fn empty_history_and_unavailable_records_never_initialize_private_storage() {
+    for args in [
+        &["task", "list"][..],
+        &["session", "list"],
+        &["policy", "list"],
+        &["policy", "remove", "nixos.current-system", "--version", "1"],
+        &["plan", "history"],
+        &["workflow", "list"],
+    ] {
+        let s = State::new();
+        s.ok(args);
+        assert!(!s.file().parent().unwrap().exists(), "{args:?}");
+    }
+    for args in [
+        &["task", "show", "1"][..],
+        &["session", "show", "1"],
+        &["session", "close", "1"],
+        &["task", "cancel", "1"],
+        &[
+            "policy",
+            "explain",
+            "1",
+            "nixos.current-system",
+            "--version",
+            "1",
+        ],
+        &["action", "show", "1", "before"],
+        &["plan", "report", "1"],
+        &["plan", "report", "--last"],
+        &["plan", "report", "--check", "1"],
+        &["plan", "diff", "--last"],
+        &["plan", "export", "1"],
+    ] {
+        let s = State::new();
+        let result = s.cli(args).output().unwrap();
+        assert_eq!(result.status.code(), Some(1), "{args:?} {result:?}");
+        assert!(!s.file().parent().unwrap().exists(), "{args:?}");
+    }
+}
+
+#[test]
+fn referring_to_a_missing_session_never_creates_a_new_store() {
+    let s = State::new();
+    let mut create = common::CREATE.to_vec();
+    create.extend(["--session", "1"]);
+    for args in [
+        create.as_slice(),
+        &["plan", "create", "nixos.current-system@1", "--session", "1"],
+    ] {
+        let result = s.cli(args).output().unwrap();
+        assert_eq!(result.status.code(), Some(1), "{args:?} {result:?}");
+        assert!(String::from_utf8_lossy(&result.stderr).contains("session not found"));
+        assert!(!s.file().parent().unwrap().exists(), "{args:?}");
+    }
+}
+
+#[test]
+fn listing_saved_state_cannot_ignore_a_backup_or_an_untrusted_directory() {
+    use std::os::unix::fs::PermissionsExt;
+    let s = State::new();
+    let dir = s.0.join("pikanix");
+    fs::create_dir(&dir).unwrap();
+    let backup = dir.join("tasks.v1.json.bak");
+    fs::write(&backup, b"preserve this backup").unwrap();
+    fs::set_permissions(&backup, fs::Permissions::from_mode(0o600)).unwrap();
+    for mode in [0o700, 0o755] {
+        fs::set_permissions(&dir, fs::Permissions::from_mode(mode)).unwrap();
+        for args in [
+            ["task", "list"],
+            ["session", "list"],
+            ["policy", "list"],
+            ["plan", "history"],
+        ] {
+            let result = s.cli(&args).output().unwrap();
+            assert_eq!(result.status.code(), Some(1), "{args:?}");
+            let message = String::from_utf8_lossy(&result.stderr);
+            let reason = if mode == 0o700 {
+                "backup exists"
+            } else {
+                "private state directory"
+            };
+            assert!(message.contains(reason), "{args:?} {message}");
+        }
+    }
+    assert!(!s.file().exists());
+    assert_eq!(fs::read(backup).unwrap(), b"preserve this backup");
+}
+
+#[test]
 fn empty_history_does_not_infer_checks_from_unrelated_tasks() {
     let s = State::new();
     assert!(s.ok(&["plan", "history"]).contains("No saved checks"));
@@ -103,6 +192,30 @@ fn empty_history_does_not_infer_checks_from_unrelated_tasks() {
     s.fails(&["plan", "report", "--check", "1"]);
     assert!(s.ok(&["plan", "report", "2"]).contains("nix.store-space"));
     assert_eq!(before, fs::read(s.file()).unwrap());
+}
+
+#[test]
+fn first_review_stops_before_saving_when_the_executor_or_state_changes() {
+    let args = ["plan", "check", "--reuse", "nix.store-space@1"];
+    let prompt = "Create a new check as owner?";
+    let s = State::new();
+    let socket = local_socket(&s);
+    let (status, text) = terminal::respond(&s, &args, prompt, "yes\n", || {
+        drop(socket);
+        fs::remove_file(s.0.join("pikanix-executor.sock")).unwrap();
+    });
+    assert_eq!(status.code(), Some(1), "{text}");
+    assert!(text.contains("executor socket unavailable"), "{text}");
+    assert!(!s.file().parent().unwrap().exists());
+
+    let _socket = local_socket(&s);
+    let (status, text) = terminal::respond(&s, &args, prompt, "yes\n", || {
+        s.ok(common::CREATE);
+    });
+    assert_eq!(status.code(), Some(1), "{text}");
+    assert!(text.contains("inspect pikanix plan history"), "{text}");
+    assert_eq!(s.ok(&["task", "list"]).lines().count(), 1);
+    assert!(s.ok(&["plan", "history"]).contains("No saved checks"));
 }
 
 #[test]
@@ -121,7 +234,7 @@ fn reuse_previews_new_scope_and_only_continues_the_exact_unfinished_check() {
             && preview.contains("No tasks created"),
         "{preview}"
     );
-    assert!(!s.file().exists());
+    assert!(!s.file().parent().unwrap().exists());
     let created = terminal(&s, &args, "yes\n");
     assert!(created.contains("Check #1 saved"), "{created}");
     terminal(&s, &["plan", "check", failed, space], "");
@@ -252,12 +365,23 @@ fn resume_requires_explicit_terminal_confirmation_and_keeps_the_original_tasks()
     assert_eq!(before, fs::read(s.file()).unwrap());
 
     s.ok(&["task", "revoke", "2", "--after", "0"]);
+    let summary = || -> serde_json::Value {
+        serde_json::from_str(&s.ok(&["plan", "report", "--json", "--check", "2"])).unwrap()
+    };
+    assert_eq!(summary()["steps"][0]["progress"], "blocked");
+    assert_eq!(summary()["progress"]["blocked"], 1);
     let paused = terminal(&s, &["plan", "resume"], "yes\n");
     assert!(
         paused.contains("Paused") && !paused.contains("Resuming"),
         "{paused}"
     );
     s.ok(&["task", "cancel", "2"]);
+    assert_eq!(
+        summary()["steps"][0]["progress"],
+        "closed_without_verification"
+    );
+    assert_eq!(summary()["progress"]["closed_without_verification"], 1);
+    assert_eq!(summary()["steps"][0]["finding"]["kind"], "unverified");
     let skipped = terminal(&s, &["plan", "resume"], "");
     assert!(skipped.contains("Resume check #1"), "{skipped}");
     assert!(s.ok(&["plan", "report", "--last"]).contains("Check #2"));
@@ -311,6 +435,14 @@ fn verified_evidence_is_reused_when_resuming_a_partially_finished_check() {
     let bytes = serde_json::to_vec(&data).unwrap();
     fs::write(s.file(), &bytes).unwrap();
     assert!(s.ok(&["plan", "report", "1"]).contains("generation 42"));
+    let local = s.ok(&["plan", "report", "--last", "--json"]);
+    let json: serde_json::Value = serde_json::from_str(&local).unwrap();
+    assert_eq!(json["mixed_running_systems"], serde_json::Value::Null);
+    assert_eq!(json["steps"][0]["progress"], "verified");
+    assert_eq!(json["steps"][0]["finding"]["kind"], "legacy_text");
+    assert_eq!(json["steps"][1]["progress"], "pending");
+    assert_eq!(json["steps"][1]["finding"]["kind"], "unverified");
+    assert!(!local.contains("generation 42") && !local.contains("/nix/store/"));
     let report = s.ok(&["plan", "report", "--last"]);
     assert!(
         report.contains("generation 42") && report.contains("Unknown"),

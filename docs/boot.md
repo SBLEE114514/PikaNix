@@ -66,6 +66,8 @@ pikanix activation boot-status --verify-images
 
 ## 单独批准恢复
 
+忘记原实例编号时，先用管理员命令 [`pikanix activation recovery`](./activation.md#查找回退目标)。它会分别核对运行系统与启动目标，给出可以进一步预览的回退选项。
+
 只允许恢复最近一次未撤销的启动变更，且其结果必须已核实、仍与现场一致。之后的临时试用不会取代这条启动记录。主机有待决定或待核实的操作时，先处理该操作。任务交接后，回退使用日志中最新的交接序号和新的审批实例。用原 `INSTANCE` 准备，核对新的 `RESTORE_INSTANCE` 和旧配置档路径 `OLD_SYSTEM`，再决定是否批准。
 
 先运行 `pikanix activation prepare-boot-rollback INSTANCE --action restore --preview` 可查看将恢复到哪个系统、哪些 Store 路径变化。预览同样要求目标和原操作的记录匹配。核对无误后，重新申请并单独批准。

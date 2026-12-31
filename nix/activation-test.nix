@@ -100,6 +100,7 @@
         assert f"Store comparison base: {baseline}" in report and "Added Store paths:" in report, report
         assert "Instance:" not in report and "Approve and activate" not in report and "Expires at" not in report, report
         assert machine.succeed(preview) == report
+        assert "No recorded rollback source" in machine.succeed(f"{cli} recovery")
         assert before == machine.succeed(f"ls -lA {directory}")
         machine.succeed(f"test ! -e {directory}/journal.json")
         assert boot_targets() == targets and machine.succeed("readlink -e /run/current-system").strip() == baseline
@@ -107,6 +108,8 @@
     with subtest("one outstanding review, exact candidate and revocable instance"):
         machine.fail(as_alice(prepare(17)))
         first = review()
+        pending = machine.fail(f"{cli} recovery 2>&1")
+        assert "activation show" in pending and "--preview" not in pending, pending
         machine.fail(prepare(18) + " --preview")
         machine.fail(f"{cli} review {first} --declarations")
         machine.fail(prepare(18))
@@ -135,6 +138,22 @@
         machine.fail(activate)
         assert "Phase: Succeeded" in machine.succeed(f"{cli} show")
         ready()
+        machine.fail(as_alice(f"{cli} recovery"))
+        before_recovery = machine.succeed(f"sha256sum {directory}/journal.json")
+        options = machine.succeed(f"{cli} recovery")
+        assert f"Runtime rollback of: {second}" in options and f"Recovery target: {baseline}" in options, options
+        assert f"pikanix activation prepare-rollback {second} --action " in options and "--preview" in options, options
+        assert "Approve and activate" not in options and "Instance:" not in options, options
+        (proposed,) = re.findall(r"Review differences: (pikanix activation prepare-rollback [0-9a-f]{32} --action restore-runtime-[0-9]+ --preview)", options)
+        assert "Preview only" in machine.succeed(proposed)
+        assert machine.succeed(f"sha256sum {directory}/journal.json") == before_recovery
+        # A revoked request is still a record. The next suggested action
+        # name should be distinct and point to the same original trial.
+        prepared = machine.succeed(f"{cli} prepare-rollback {second} --action restore-runtime-1")
+        (withdraw,) = re.findall(r"Instance: ([a-f0-9]{32})\b", prepared)
+        machine.succeed(f"{cli} revoke {withdraw}")
+        next_options = machine.succeed(f"{cli} recovery")
+        assert f"prepare-rollback {second} --action restore-runtime-2 --preview" in next_options, next_options
         live = checks("verify --live 1")
         assert "Running: match" in live and "Running vs baseline: different" in live, live
 
@@ -166,6 +185,7 @@
         assert code == 1 and "Check #3 Recovery check" in incomplete and "System declarations unknown" in incomplete, incomplete
         assert "Running vs baseline: match" in restored, restored
         assert "Running: different" in restored, restored
+        assert "No recorded rollback source" in machine.succeed(f"{cli} recovery")
 
     with subtest("lost exit after a real runtime change cannot cause a replay"):
         # Suspend only the parent CLI after it has forked the activation
@@ -179,6 +199,8 @@
         machine.wait_until_succeeds(f"test $(readlink /run/current-system) = {output}")
         machine.succeed("kill -KILL $(cat /run/activation-pid)")
         machine.wait_until_succeeds(f"{cli} show")
+        blocked = machine.fail(f"{cli} recovery 2>&1")
+        assert "activation show" in blocked and "Do not replay" in blocked and "--preview" not in blocked, blocked
         assert "Exit unknown" in machine.succeed(f"{cli} reconcile {lost}")
         machine.fail(run)
         machine.fail(prepare(19))
@@ -197,6 +219,8 @@
         assert f"Running when checked: {baseline}" in evidence and before.strip() in evidence
         acknowledged = machine.succeed(f"{cli} acknowledge {lost} --running {baseline}")
         assert "Exit unknown" in acknowledged and "acknowledged" in acknowledged, acknowledged
+        uncertain = machine.fail(f"{cli} recovery 2>&1")
+        assert lost in uncertain and "Prior outcome remains unverified" in uncertain and "--preview" not in uncertain, uncertain
         machine.fail(run)
         machine.fail(prepare(18))
         after = checks("verify 1")

@@ -37,7 +37,7 @@ cargo build --locked
 ./target/debug/pikanix capability show nixos.system-generations
 ```
 
-`status` shows saved progress, system permissions for your account and the local executor socket. Use `status --all` to see individual permissions and manual preferences. Read `Scope`, `Effect` and `Authorization` in `capability show` to see what the generation check covers. **These commands leave your records unchanged and run no system checks.**
+`status` shows saved progress, system permissions for your account and the local executor socket. Use `status --all` to see individual permissions and manual preferences. Read `Scope`, `Effect` and `Authorization` in `capability show` to see what the generation check covers. **These commands leave your records unchanged and run no system checks.** You can also run `plan history`, `task list` and `policy list` on a fresh account without creating a state directory.
 
 | What you want to do | Where to start |
 | --- | --- |
@@ -111,7 +111,9 @@ Read **Saved findings** for the selected checks. The lines compare boot targets 
 > [!NOTE]
 > By default, `plan check` saves a new group of tasks, approvals and results locally. Add `--reuse` to look for an unfinished group with the same steps in the same order. The checks leave services, boot settings and files in the Nix Store unchanged.
 
-After an interruption, use **`pikanix plan resume`** to continue the latest unfinished group. Once you confirm, only unstarted owner-managed tasks are eligible. Each still needs authorization. Verified results stay as recorded. Use `pikanix plan history` to find other groups or `pikanix plan report --last` to view the latest group offline.
+After an interruption, use **`pikanix plan resume`** to continue the latest unfinished group. Once you confirm, only unstarted owner-managed tasks are eligible. Each still needs authorization. Verified results stay as recorded. Use `pikanix plan history` to find other groups or `pikanix plan report --last` to view the latest group offline. Local tools can use [`pikanix plan report --last --json`](./docs/diagnostics.md#本地脚本读取检查摘要) to read progress and findings without service names, paths or receipt text.
+
+To [save a routine](./docs/workflows.md#保存一次常用检查), run `pikanix workflow register daily@1 --from-check 3` with the number of an ordinary check. Next time, use `pikanix workflow check daily@1` to review a matching unfinished group or confirm a new one. The workflow stores only the ordered steps and dependencies.
 
 ### Compare system changes
 
@@ -120,14 +122,14 @@ After an interruption, use **`pikanix plan resume`** to continue the latest unfi
 - **From local builds** · If both systems [publish declarations](./docs/diagnostics.md#从本机系统产物读取声明), run `pikanix plan preview --from-store OLD_SYSTEM NEW_SYSTEM` with the full Store paths. After verification, `pikanix plan diff 1 2 --from-store` compares declared revisions, lock digests and relevant service changes for those check groups.
 - **After a change** · Run a fresh `pikanix plan check`, then use `pikanix plan diff --last` to compare the latest two groups. Add `--candidate candidate.json` to see whether the booted and running systems match the candidate.
 
-To resume after a reboot, save a baseline with `pikanix plan track candidate.json`, then run `pikanix plan verify` on the next boot. Use `plan verify --live` after a temporary switch and `plan verify --recovery` after restoring it. The [tracking guide](./docs/tracked-checks.md) explains how to read the boot, runtime and service evidence.
+To resume after a reboot, save a baseline with `pikanix plan track candidate.json`, then run `pikanix plan verify` on the next boot. Use `plan verify --live` after a temporary switch. If you completed verification before restoring the system on the same boot, run `plan verify --recovery`. After an emergency rollback with missing observations, follow the instructions for a separate check. The [tracking guide](./docs/tracked-checks.md) explains how to read the boot, runtime and service evidence.
 
 A service can stop without appearing on the failed list. With [critical services configured](./docs/diagnostics.md#检查指定的关键服务), use `pikanix plan track --critical candidate.json` to include them in every verification. `running -> inactive` describes what systemd observed. Application health still needs a separate check.
 
-> [!WARNING]
 To review one change across runtime tests, reboots and recovery checks, run `pikanix plan report --change 1`. Replace `1` with the baseline check number. Add `--from-store` to relate the recorded observations to declarations still available locally. This runs no new checks.
 
-> Administrator actions default to off. Add `--preview` to any `activation prepare` or rollback preparation command to see the impact before saving a request. [Runtime activation](./docs/activation.md) changes the running system immediately. [Changing the boot default](./docs/boot.md) writes the system profile and EFI partition on supported systemd-boot machines. It never requests a reboot. Both can run privileged scripts. Each change and rollback requires separate approval.
+> [!WARNING]
+> Administrator actions default to off. Add `--preview` to any `activation prepare` or rollback preparation command to see the impact before saving a request. [Runtime activation](./docs/activation.md) changes the running system immediately. [Changing the boot default](./docs/boot.md) writes the system profile and EFI partition on supported systemd-boot machines. It never requests a reboot. Both can run privileged scripts. Each change and rollback requires separate approval. Administrators can run [`pikanix activation recovery`](./docs/activation.md#查找回退目标) to check the latest runtime and boot recovery options without saving a request.
 
 ### Try a tool
 

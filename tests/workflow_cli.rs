@@ -1,4 +1,6 @@
 mod common;
+#[path = "common/terminal.rs"]
+mod terminal;
 use common::{CREATE, State, success};
 use serde_json::{Value, json};
 use std::{
@@ -6,6 +8,7 @@ use std::{
     os::unix::fs::{PermissionsExt, symlink},
     process::Stdio,
 };
+use terminal::{local_socket, terminal};
 
 const READ: &str = "nixos.current-system@1";
 const BUILD: &str = "nix.build-probe@1";
@@ -14,6 +17,128 @@ const BOTH: &[&str] = &["workflow", "register", "check@2", BUILD, READ];
 
 fn catalog(s: &State) -> std::path::PathBuf {
     s.0.join("pikanix/workflows.json")
+}
+
+#[test]
+fn missing_workflows_and_check_sources_do_not_initialize_storage() {
+    let s = State::new();
+    let commands: &[&[&str]] = &[
+        &["workflow", "check", "missing@1"],
+        &["workflow", "show", "missing@1"],
+        &["workflow", "start", "missing@1"],
+        &["workflow", "register", "missing@1", "--from-check", "1"],
+    ];
+    for args in commands {
+        s.fails(args);
+        assert!(!s.file().parent().unwrap().exists(), "{args:?}");
+    }
+    s.ok(&["workflow", "list"]);
+    assert!(!s.file().parent().unwrap().exists());
+}
+
+#[test]
+fn register_from_a_manual_check_keeps_only_ordered_pins_then_reuses_the_exact_group() {
+    let s = State::new();
+    let _socket = local_socket(&s);
+    let space = "nix.store-space@1";
+    let failed = "systemd.failed-services@1";
+    terminal(&s, &["plan", "check", space, failed], "");
+    let original = fs::read(s.file()).unwrap();
+    let register = ["workflow", "register", "巡检@1", "--from-check", "1"];
+    s.ok(&register);
+    s.ok(&register);
+    let json: Value = serde_json::from_slice(&fs::read(catalog(&s)).unwrap()).unwrap();
+    assert_eq!(json["schema"], 1);
+    assert_eq!(
+        json["workflows"],
+        json!([{"id":"巡检@1","steps":[
+            {"capability":"nix.store-space","version":"1","resource":"nix:store-space"},
+            {"capability":"systemd.failed-services","version":"1","resource":"systemd:failed-services"}
+        ]}])
+    );
+    let show = s.ok(&["workflow", "show", "巡检@1"]);
+    assert!(show.contains("pikanix workflow check 巡检@1"), "{show}");
+    s.fails(&["workflow", "register", "巡检@1", failed, space]);
+    s.fails(&["workflow", "register", "巡检@2", "--from-check", "1", space]);
+    s.fails(&["workflow", "register", "巡检@2", "--from-check", "2"]);
+    let check = ["workflow", "check", "巡检@1"];
+    s.fails(&check);
+    let skipped = terminal(&s, &check, "\n");
+    assert!(
+        skipped.contains("Resume check #1") && skipped.contains("Check unchanged"),
+        "{skipped}"
+    );
+    let attempt = terminal(&s, &check, "yes\n");
+    assert!(
+        attempt.contains("Resuming check #1") && !attempt.contains("Check #2 saved"),
+        "{attempt}"
+    );
+    assert_eq!(fs::read(s.file()).unwrap(), original);
+    terminal(&s, &["plan", "check", failed, space], "");
+    let saved = fs::read(s.file()).unwrap();
+    assert!(terminal(&s, &check, "\n").contains("Resume check #1"));
+    assert_eq!(fs::read(s.file()).unwrap(), saved);
+}
+
+#[test]
+fn workflow_check_previews_before_creating_owner_tasks_and_preserves_each_revision() {
+    let s = State::new();
+    let _socket = local_socket(&s);
+    s.ok(FIRST);
+    s.ok(BOTH);
+    let cmd = ["workflow", "check", "check@1"];
+    for (op, expected) in [
+        ("check@2", "read-only capabilities only"),
+        ("check", "workflow revision not found"),
+        ("unknown@1", "workflow revision not found"),
+    ] {
+        let (status, text) = terminal::run(&s, &["workflow", "check", op], "yes\n");
+        assert_eq!(status.code(), Some(1), "{text}");
+        assert!(
+            text.contains(expected)
+                && !text.contains("Create a new check")
+                && !text.contains("saved"),
+            "{text}"
+        );
+    }
+    assert!(
+        !s.ok(&["workflow", "show", "check@2"])
+            .contains("workflow check check@2")
+    );
+    let preview = terminal(&s, &cmd, "\n");
+    assert!(
+        preview.contains("check@1")
+            && preview.contains(READ)
+            && preview.contains("No tasks created"),
+        "{preview}"
+    );
+    assert!(!s.file().exists());
+    let created = terminal(&s, &cmd, "yes\n");
+    assert!(
+        created.contains("Check #1 saved") && created.contains("Saved findings for check #1"),
+        "{created}"
+    );
+    let task = s.ok(&["task", "show", "1"]);
+    for text in [
+        "check@1 [1/1]",
+        "Agent: none",
+        "Permissions: none",
+        "Session: none",
+    ] {
+        assert!(task.contains(text), "{task}");
+    }
+    assert!(!s.ok(&["plan", "history"]).contains(BUILD));
+    let before = fs::read(s.file()).unwrap();
+    let mut bad: Value = serde_json::from_slice(&fs::read(catalog(&s)).unwrap()).unwrap();
+    bad["workflows"][0]["steps"][0]["version"] = "99".into();
+    fs::write(catalog(&s), serde_json::to_vec(&bad).unwrap()).unwrap();
+    let disabled = terminal(&s, &cmd, "yes\n");
+    assert!(
+        disabled.contains("disabled") && !disabled.contains("Resume check"),
+        "{disabled}"
+    );
+    assert_eq!(before, fs::read(s.file()).unwrap());
+    assert!(terminal(&s, &["plan", "resume", "1"], "\n").contains("Resume check #1"));
 }
 
 #[test]
@@ -116,6 +241,7 @@ fn starting_a_v1_workflow_preserves_unfinished_tasks_and_their_original_planners
         (include_str!("fixtures/tasks-v4.json"), "pika"),
     ] {
         let s = State::new();
+        let _socket = local_socket(&s);
         s.ok(FIRST);
         s.ok(CREATE);
         fs::write(catalog(&s), &legacy).unwrap();
@@ -124,6 +250,12 @@ fn starting_a_v1_workflow_preserves_unfinished_tasks_and_their_original_planners
         let draft = s.ok(&["plan", "export", "1"]);
         let old = s.ok(&["task", "show", "1"]);
         assert!(old.contains(&format!("Agent: {agent}")) && old.contains("NeedsReview"));
+        let (status, preview) = terminal::run(&s, &["workflow", "check", "old@1"], "\n");
+        assert!(
+            status.success() && preview.contains("No tasks created"),
+            "{preview}"
+        );
+        assert_eq!(fs::read_to_string(catalog(&s)).unwrap(), legacy);
         assert_eq!(fs::read_to_string(s.file()).unwrap(), original);
 
         s.ok(&["workflow", "start", "old@1"]);
