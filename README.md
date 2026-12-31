@@ -265,7 +265,16 @@ cargo check --workspace --locked
 cargo test --workspace --locked
 ```
 
-Run `nix flake check` for the package, CLI, module and probe. The separate [NixOS VM test](./nix/vm-test.nix) covers per-user isolation and reboot recovery. Run `nix build .#vm-test --no-link -L` on a builder with `kvm` and `nixos-test`. Use `nix build .#activation-test --no-link -L` for runtime activation and rollback in a separate guest. Use `nix build .#boot-test --no-link -L` for persistent changes and recovery through real UEFI guest boots. Run `nix build .#environment-test --no-link -L` for tool trials and declaration recovery.
+Run `nix flake check` for the [six checks](./nix/checks.nix) covering the package, CLI, module, build probe, configuration previews and tool declarations. This command does not boot a VM.
+
+Run the relevant guest tests separately on a builder with `kvm` and `nixos-test`. Add `--rebuild` to rerun a cached test.
+
+| What to verify | Command |
+| --- | --- |
+| [User isolation, permissions and resumption after reboot](./nix/vm-test.nix) | `nix build .#vm-test --no-link -L` |
+| [Temporary activation, rollback and interrupted checks](./nix/activation-test.nix) | `nix build .#activation-test --no-link -L` |
+| [Initial system closure, UEFI boots and recovery](./nix/boot-test.nix) | `nix build .#boot-test --no-link -L` |
+| [Tool trials, declarations and recovery](./nix/environment-test.nix) | `nix build .#environment-test --no-link -L` |
 
 ## License
 

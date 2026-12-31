@@ -19,7 +19,7 @@ nix run .# -- capability list
 nix flake check
 ```
 
-`nix flake check` 构建 Rust 包并运行测试，还会检查 CLI、模块配置和固定探针。它不启动虚拟机，也不会把模块激活到当前主机。仅查看注册表不需要执行器。
+`nix flake check` 构建 Rust 包并运行测试，还会检查 CLI、模块配置、固定探针、配置预览和工具声明。它不启动虚拟机，也不会把模块激活到当前主机。仅查看注册表不需要执行器。
 
 ## 模块配置
 

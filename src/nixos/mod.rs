@@ -46,7 +46,7 @@ pub(crate) enum Job {
     InspectOutput,
 }
 
-fn current_system() -> Result<String> {
+pub(crate) fn current_system() -> Result<String> {
     let path = fs::read_link("/run/current-system")?;
     let path = path.to_str().context("non-UTF8 NixOS store path")?;
     system_path(path)?;

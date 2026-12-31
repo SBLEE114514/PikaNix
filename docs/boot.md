@@ -111,3 +111,5 @@ pikanix activation acknowledge INSTANCE --running RUNNING_SYSTEM --profile PROFI
 ## 隔离验证
 
 在支持 KVM 和 `nixos-test` 的构建机运行 `nix build .#boot-test --no-link -L`。[独立测试](../nix/boot-test.nix)使用真实虚拟 EFI 分区、systemd-boot 和持久来宾磁盘，覆盖审批失效、启动、回退和丢失回执。构建测试盘也需要 KVM。普通 `nix flake check` 不启动来宾。
+
+首次启动来宾后，测试先确认运行系统与构建目标一致，再将来宾登记的依赖路径与构建时的 Nix 闭包逐项比较，用 `nix-store --verify-path` 核对这些路径的文件内容。检查范围仅限初始系统闭包。EFI 分区上的默认项和镜像另行核对。

@@ -259,7 +259,16 @@ cargo check --workspace --locked
 cargo test --workspace --locked
 ```
 
-用 `nix flake check` 检查软件包、CLI、模块和构建探针。[NixOS 虚拟机测试](./nix/vm-test.nix)另行验证用户间隔离和重启恢复。构建机具备 `kvm` 与 `nixos-test` 特性时，可运行 `nix build .#vm-test --no-link -L`。用 `nix build .#activation-test --no-link -L` 单独测试来宾内的临时切换与回退。用 `nix build .#boot-test --no-link -L` 在 UEFI 来宾中实际重启并核验启动变更与恢复。用 `nix build .#environment-test --no-link -L` 验证工具试用与声明恢复。
+用 `nix flake check` 运行[六项检查](./nix/checks.nix)，覆盖软件包、CLI、模块、构建探针、配置预览和工具声明。该命令不会启动虚拟机。
+
+请在具备 `kvm` 和 `nixos-test` 特性的构建机上单独运行相关虚拟机测试。已有缓存时，加 `--rebuild` 可重新执行。
+
+| 验证场景 | 命令 |
+| --- | --- |
+| [用户间隔离、权限和重启接续](./nix/vm-test.nix) | `nix build .#vm-test --no-link -L` |
+| [临时激活、回退和中断的检查](./nix/activation-test.nix) | `nix build .#activation-test --no-link -L` |
+| [初始系统闭包、UEFI 启动和恢复](./nix/boot-test.nix) | `nix build .#boot-test --no-link -L` |
+| [工具试用、声明和恢复](./nix/environment-test.nix) | `nix build .#environment-test --no-link -L` |
 
 ## 许可证
 

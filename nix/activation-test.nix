@@ -173,6 +173,11 @@
             assert "different running system" in exported and "Next:" not in exported and "--confirm" not in exported, exported
             stopped = machine.fail(as_alice(f"pikanix plan run pending.json {confirm} 2>&1"))
             assert "different running system" in stopped, stopped
+            for op in ("resume", "verify"):
+                command = shlex.quote(f"pikanix plan {op} 2")
+                stale = machine.fail(as_alice(f"echo no | timeout 30 script -qec {command} /dev/null"))
+                assert "different running system" in stale and "plan report --check 2" in stale, stale
+                assert "Resume check" not in stale and "Type yes" not in stale, stale
             done = machine.succeed(as_alice("pikanix plan run done.json --confirm 3@0=nixos.system-generations@1"))
             assert "Already verified" in done, done
             if decision == "ask":
@@ -223,6 +228,8 @@
         assert f"Approve: {approve}" in machine.succeed(explain)
         assert confirm in machine.succeed(show)
         saved = machine.succeed(state_hash)
+        again = machine.succeed(as_alice("echo no | timeout 30 script -qec 'pikanix plan verify 2' /dev/null"))
+        assert "Resume check #2?" in again and "Check unchanged." in again, again
         assert "different running system" in machine.fail(as_alice(f"{unused} 2>&1"))
         assert machine.succeed(state_hash) == saved
         assert boot_targets() == targets

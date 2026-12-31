@@ -24,7 +24,9 @@
         activation-test = pkgs.testers.runNixOSTest (
           import ./nix/activation-test.nix { inherit module candidate; }
         );
-        boot-test = pkgs.testers.runNixOSTest (import ./nix/boot-test.nix { inherit module candidate; });
+        boot-test = pkgs.testers.runNixOSTest (
+          import ./nix/boot-test.nix { inherit module candidate pkgs; }
+        );
         environment-test = pkgs.testers.runNixOSTest (
           import ./nix/environment-test.nix { inherit module pkgs; }
         );

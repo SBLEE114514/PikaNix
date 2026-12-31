@@ -3,7 +3,7 @@
 use super::check;
 use crate::{
     application::plan,
-    application::plan::tracking::{Phase, Tracking},
+    application::plan::tracking::Phase,
     cli::report::Finding,
     domain::{
         action::Step,
@@ -41,8 +41,7 @@ impl Progress {
 }
 
 pub(super) struct Check<'a> {
-    id: u64,
-    tracking: Option<&'a Tracking>,
+    group: &'a CheckGroup,
     rows: Vec<(&'a Task, Capability)>,
     pending: Vec<(&'a Task, Capability)>,
     pub(super) verified: usize,
@@ -53,8 +52,7 @@ pub(super) struct Check<'a> {
 impl<'a> Check<'a> {
     pub(super) fn read(snapshot: &'a PlanningSnapshot, group: &'a CheckGroup) -> Result<Self> {
         let mut check = Self {
-            id: group.id,
-            tracking: group.tracking.as_ref(),
+            group,
             rows: Vec::new(),
             pending: Vec::new(),
             verified: 0,
@@ -82,7 +80,7 @@ impl<'a> Check<'a> {
         write!(
             out,
             "Check #{}   {}/{} verified   {} pending   {} blocked",
-            self.id,
+            self.group.id,
             self.verified,
             self.rows.len(),
             self.pending.len(),
@@ -97,7 +95,7 @@ impl<'a> Check<'a> {
 
     fn summary(&self, out: &mut impl Write) -> Result<()> {
         self.progress(out)?;
-        if let Some(tracking) = self.tracking {
+        if let Some(tracking) = self.group.tracking.as_ref() {
             match &tracking.phase {
                 Phase::Before(root) => writeln!(out, "  Baseline for unverified candidate {root}")?,
                 Phase::Live(before) => writeln!(
@@ -147,7 +145,7 @@ impl<'a> Check<'a> {
         writeln!(
             out,
             "Saved findings for check #{} (observations may be from different times)",
-            self.id
+            self.group.id
         )?;
         let (findings, mixed) = self.observations();
         for (&(_, cap), finding) in self.rows.iter().zip(findings) {
@@ -165,9 +163,9 @@ impl<'a> Check<'a> {
     // This is a one-way report. No action input, disclosure permission,
     // serialized storage record or task text belongs in the public format.
     pub(super) fn summary_json(&self) -> serde_json::Value {
-        let tracking = self.tracking.map(|t| {
+        let tracking = self.group.tracking.as_ref().map(|t| {
             let (phase, baseline) = match &t.phase {
-                Phase::Before(_) => ("baseline", self.id),
+                Phase::Before(_) => ("baseline", self.group.id),
                 Phase::Live(id) => ("live", *id),
                 Phase::After(id) => ("after_reboot", *id),
                 Phase::Recovery(id) => ("recovery", *id),
@@ -192,7 +190,7 @@ impl<'a> Check<'a> {
         json!({
             "kind": "saved_check",
             "schema": 1,
-            "check": self.id,
+            "check": self.group.id,
             "tracking": tracking,
             "mixed_running_systems": mixed,
             "progress": {
@@ -226,7 +224,7 @@ pub(super) fn show_result(
     let check = select(&snapshot, Some(id), false)?;
     ensure!(
         snapshot.identity == identity
-            && check.tracking.is_none()
+            && check.group.tracking.is_none()
             && check
                 .rows
                 .iter()
@@ -258,12 +256,14 @@ pub(in crate::cli) fn overview(
         // A later check can observe the current boot. It can never fill
         // the holes in an older boot's baseline or verification.
         let older = saved
+            .group
             .tracking
+            .as_ref()
             .is_some_and(|t| boot.as_ref().is_some_and(|now| now != &t.boot));
         if index > 0 && (older || !saved.unfinished()) {
             continue;
         }
-        let all_denied = saved.tracking.is_none()
+        let all_denied = saved.group.tracking.is_none()
             && !saved.pending.is_empty()
             && saved.pending.iter().all(|(_, cap)| denied(*cap));
         if index > 0 && all_denied && saved.blocked == 0 {
@@ -273,13 +273,17 @@ pub(in crate::cli) fn overview(
         if index == 0 {
             saved.findings(out)?;
         }
-        writeln!(out, "  View with pikanix plan report --check {}", saved.id)?;
-        if let Some(t) = saved.tracking {
+        writeln!(
+            out,
+            "  View with pikanix plan report --check {}",
+            saved.group.id
+        )?;
+        if let Some(t) = saved.group.tracking.as_ref() {
             if older && saved.unfinished() {
                 writeln!(out, "  Earlier boot. Missing observations remain unknown.")?;
             }
             let baseline = match t.phase {
-                Phase::Before(_) => saved.id,
+                Phase::Before(_) => saved.group.id,
                 Phase::Live(id) | Phase::After(id) | Phase::Recovery(id) => id,
             };
             writeln!(
@@ -313,7 +317,7 @@ pub(in crate::cli) fn overview(
             writeln!(
                 out,
                 "  Review pending steps with pikanix plan resume {}",
-                saved.id
+                saved.group.id
             )?;
         }
         if !older && saved.unfinished() {
@@ -438,7 +442,7 @@ pub(super) fn preview_check(
         writeln!(
             out,
             "Only pending owner steps can run. See pikanix plan report --check {}",
-            check.id
+            check.group.id
         )?;
     } else {
         writeln!(
@@ -487,9 +491,9 @@ pub(super) fn resume_saved(
     saved: Check<'_>,
 ) -> Result<()> {
     saved.report(out)?;
-    if let Some(t) = saved.tracking {
+    if let Some(t) = saved.group.tracking.as_ref() {
         let baseline = match t.phase {
-            Phase::Before(_) => saved.id,
+            Phase::Before(_) => saved.group.id,
             Phase::Live(id) | Phase::After(id) | Phase::Recovery(id) => id,
         };
         t.check_boot(&crate::nixos::boot_id()?)
@@ -502,6 +506,22 @@ pub(super) fn resume_saved(
         );
         writeln!(out, "Nothing to resume.")?;
         return Ok(());
+    }
+    // Only a managed intent binds the group. A prior approval alone
+    // must not prevent starting on this boot's new running system.
+    if saved.group.tracking.is_some()
+        && saved
+            .rows
+            .iter()
+            .any(|&(task, cap)| plan::check_action(task, cap).is_some())
+    {
+        let current = crate::nixos::current_system().with_context(|| {
+            format!(
+                "cannot verify the running system; inspect pikanix plan report --check {}",
+                saved.group.id
+            )
+        })?;
+        saved.group.check_system(&snapshot.tasks, Some(&current))?;
     }
     check::require_executor()?;
     writeln!(
@@ -521,16 +541,16 @@ pub(super) fn resume_saved(
     write!(
         out,
         "Resume check #{}? Type yes to continue [no] ",
-        saved.id
+        saved.group.id
     )?;
     if !check::confirm(out)? {
         writeln!(out, "Check unchanged.")?;
         return Ok(());
     }
-    writeln!(out, "Resuming check #{}", saved.id)?;
+    writeln!(out, "Resuming check #{}", saved.group.id)?;
     let result = check::execute(out, store, snapshot.identity, saved.pending.into_iter());
-    if saved.tracking.is_none() {
-        show_result(out, store, snapshot.identity, saved.id, &saved.rows)?;
+    if saved.group.tracking.is_none() {
+        show_result(out, store, snapshot.identity, saved.group.id, &saved.rows)?;
     }
     result?;
     ensure!(

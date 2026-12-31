@@ -8,11 +8,11 @@
   system,
 }:
 let
-  evaluate =
-    settings: extra:
+  evaluateWith =
+    platform: settings: extra:
     (nixpkgs.lib.nixosSystem {
-      inherit system;
       modules = [
+        platform
         module
         {
           system.stateVersion = "26.11";
@@ -21,6 +21,11 @@ let
         extra
       ];
     }).config;
+  # The policy cases vary module settings, never the package set.
+  evaluate = evaluateWith {
+    imports = [ nixpkgs.nixosModules.readOnlyPkgs ];
+    nixpkgs.pkgs = pkgs;
+  };
   off = evaluate { } { };
   empty = evaluate { enable = true; } { };
   settings = {
@@ -86,9 +91,10 @@ in
     inherit
       pkgs
       package
-      evaluate
       preview
       ;
+    # Preview complete systems with NixOS's own package defaults.
+    evaluate = evaluateWith { nixpkgs.hostPlatform = system; };
   };
   probe = pkgs.runCommand "pikanix-probe-check" { } ''
     printf 'PikaNix build probe v1\n' | cmp - ${probe}

@@ -1,4 +1,11 @@
-{ module, candidate }:
+{
+  module,
+  candidate,
+  pkgs,
+}:
+let
+  systemClosure = node: pkgs.closureInfo { rootPaths = [ node.system.build.toplevel ]; };
+in
 {
   name = "pikanix-boot";
   nodes.machine =
@@ -59,11 +66,12 @@
       '';
     };
 
-  testScript = ''
+  testScript = { nodes, ... }: ''
     import json
     import re
     import shlex
     from datetime import timedelta
+    from pathlib import Path
 
     directory = "/var/lib/pikanix-activation"
     pin = f"{directory}/candidate"
@@ -110,6 +118,18 @@
     machine.start(allow_reboot=True)
     ready()
     base = read("/run/current-system")
+    with subtest("the initial guest matches the built system and its entire registered closure"):
+        assert base == "${nodes.machine.system.build.toplevel}", base
+        expected = set(Path("${systemClosure nodes.machine}/store-paths").read_text().splitlines())
+        machine.succeed(f"nix-store -qR {shlex.quote(base)} > /run/pikanix-closure")
+        registered = set(machine.succeed("cat /run/pikanix-closure").splitlines())
+        assert base in expected and registered == expected, (len(expected), len(registered), sorted(expected ^ registered)[:5])
+        machine.succeed(
+            "xargs -r -n 48 nix-store --verify-path < /run/pikanix-closure > /run/pikanix-integrity 2>&1 "
+            "|| { tail -n 30 /run/pikanix-integrity; exit 1; }"
+        )
+        print(f"Verified registered contents of {len(registered)} Nix paths")
+
     with subtest("an administrator can inspect the real ESP and build a pinned guest system"):
         machine.fail(as_alice(f"{cli} boot-status"))
         original = status(base, base, base)

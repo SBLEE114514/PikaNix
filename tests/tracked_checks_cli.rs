@@ -542,6 +542,48 @@ fn complete_baseline(s: &State) -> Value {
 }
 
 #[test]
+fn a_partial_tracked_group_checks_the_running_system_before_asking_to_resume() {
+    let s = State::new();
+    let _socket = local_socket(&s);
+    track(&s);
+    let mut data = state(&s);
+    observe_step(
+        &mut data,
+        0,
+        1,
+        ORIGINAL,
+        json!({"failed-services":{"total":0,"units":[]}}),
+    );
+    for lost in [false, true] {
+        let progress = if lost {
+            // An intent without a receipt binds the same running system.
+            let t = &mut data["tasks"][1];
+            t["status"] = "NeedsReview".into();
+            t["progress"]["artifacts"] = json!([]);
+            let action = &mut t["progress"]["actions"][0];
+            action["attempts"][0] = json!({"number":1,"receipt":null,"verification":null});
+            action["execution"]["checked"] = Value::Null;
+            action["execution"].as_object_mut().unwrap().remove("facts");
+            t["executor"] = action["execution"]["started"]["instance"].clone();
+            "0/2 verified   1 pending   1 blocked"
+        } else {
+            "1/2 verified   1 pending   0 blocked"
+        };
+        let saved = save(&s, &data);
+        for op in ["resume", "verify"] {
+            let (status, text) = terminal::run(&s, &["plan", op, "1"], "no\n");
+            assert!(text.contains(progress), "{text}");
+            assert!(
+                !text.contains("Resume check #1?") && !status.success(),
+                "{text}"
+            );
+            assert!(text.contains("plan report --check 1"), "{text}");
+            assert_eq!(saved, fs::read(s.file()).unwrap());
+        }
+    }
+}
+
+#[test]
 fn live_verification_is_explicit_distinct_and_resumable_without_a_reboot_claim() {
     let s = State::new();
     let _socket = local_socket(&s);
