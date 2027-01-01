@@ -138,7 +138,7 @@ pub fn run(args: &ArgMatches, store: Store) -> Result<()> {
         }
         "explain" => {
             let snapshot = store.existing_snapshot()?.context("missing task store")?;
-            explain(&mut out, &snapshot, number(m, "task"), cap)?;
+            explain(&mut out, &snapshot, number(m, "task"), cap, false)?;
         }
         _ => unreachable!(),
     }
@@ -177,6 +177,7 @@ pub(super) fn explain(
     snapshot: &PlanningSnapshot,
     id: u64,
     cap: Capability,
+    compact: bool,
 ) -> Result<()> {
     let t = find(snapshot, id)?;
     let rules = &snapshot.rules;
@@ -190,8 +191,9 @@ pub(super) fn explain(
         t.context.agent.map_or("none", Agent::id),
         t.request.scope
     )?;
+    let mut details = Vec::new();
     writeln!(
-        out,
+        details,
         "Requested scope: {}@{} on {} for task {}, handoff {}\nEffect: {}",
         cap.name(),
         cap.version(),
@@ -200,23 +202,42 @@ pub(super) fn explain(
         t.handoff,
         cap.description()
     )?;
-    super::request_details(out, t)?;
+    super::request_details(&mut details, t)?;
     let mut matched = false;
     for r in rules.iter().filter(|r| r.matches(t, cap)) {
-        writeln!(out, "Match: {}", describe(r))?;
+        writeln!(details, "Match: {}", describe(r))?;
         matched = true;
     }
     if !matched {
-        writeln!(out, "Match: default ask")?;
+        writeln!(details, "Match: default ask")?;
     }
     let decision = decide(rules, t, cap);
-    writeln!(out, "User decision: {}", decision.name())?;
+    writeln!(details, "User decision: {}", decision.name())?;
     let rule = system_rule(&NixOS, t.owner, cap);
     if cap == Capability::CriticalServices
         && decision != Decision::Deny
         && let Ok(r) = &rule
     {
-        writeln!(out, "Configured system services: {}", r.critical.join(", "))?;
+        writeln!(
+            details,
+            "Configured system services: {}",
+            r.critical.join(", ")
+        )?;
+    }
+    if compact {
+        for line in std::str::from_utf8(&details)?.lines() {
+            let mut safe = String::new();
+            for ch in line.chars() {
+                if ch.is_ascii() {
+                    safe.push(ch);
+                } else {
+                    safe.extend(ch.escape_debug());
+                }
+            }
+            super::prose(out, &safe)?;
+        }
+    } else {
+        out.write_all(&details)?;
     }
     let mut target = String::new();
     if let Ok(r) = &rule

@@ -1,7 +1,7 @@
 use super::{change, check, history, verify};
 use crate::{
     application::plan::{self, Next, tracking::Phase},
-    cli::capability::REGISTRY,
+    cli::{capability::REGISTRY, prose},
     domain::{
         action::Outcome,
         capability::Capability,
@@ -155,29 +155,35 @@ fn entries<'a>(out: &mut impl Write, snapshot: &'a PlanningSnapshot) -> Result<V
         result.push(entry);
     }
     for task in snapshot.tasks.iter().rev() {
-        writeln!(
+        prose(
             out,
-            "{}. Task #{}   {}   {:?}",
-            result.len() + 1,
-            task.id,
-            check::status(task),
-            task.request.goal
+            &format!(
+                "{}. Task #{}   {}   {:?}",
+                result.len() + 1,
+                task.id,
+                check::status(task),
+                task.request.goal
+            ),
         )?;
         if task.status() == Status::NeedsReview {
-            if task
-                .actions
-                .last()
-                .and_then(|action| action.attempts.last())
-                .and_then(|attempt| attempt.receipt.as_ref())
-                .is_some_and(|receipt| receipt.outcome == Outcome::Unknown)
-            {
-                writeln!(out, "  Receipt: Unknown")?;
-            }
-            crate::cli::task::review_hint(out, task)?;
+            review_hint(out, task)?;
         }
         result.push(Entry::Task(task));
     }
     Ok(result)
+}
+
+fn review_hint(out: &mut impl Write, task: &Task) -> Result<()> {
+    if task
+        .actions
+        .last()
+        .and_then(|action| action.attempts.last())
+        .and_then(|attempt| attempt.receipt.as_ref())
+        .is_some_and(|receipt| receipt.outcome == Outcome::Unknown)
+    {
+        writeln!(out, "  Receipt: Unknown")?;
+    }
+    crate::cli::task::review_hint(out, task)
 }
 
 fn review_task(
@@ -185,25 +191,20 @@ fn review_task(
     snapshot: &PlanningSnapshot,
     task: &Task,
 ) -> Result<Option<Capability>> {
-    writeln!(
-        out,
-        "Task #{}   {:?}\nGoal: {:?}\nScope: {:?}\nAcceptance: {:?}",
-        task.id,
-        task.status(),
-        task.request.goal,
-        task.request.scope,
-        task.request.acceptance,
-    )?;
+    writeln!(out, "Task #{}   {:?}", task.id, task.status())?;
+    prose(out, &format!("Goal: {:?}", task.request.goal))?;
+    prose(out, &format!("Scope: {:?}", task.request.scope))?;
+    prose(out, &format!("Acceptance: {:?}", task.request.acceptance))?;
     // A group must keep its original boot, baseline and review path.
     let grouped = history::group_review(out, snapshot, task)?;
     if task.status() == Status::NeedsReview {
-        crate::cli::task::review_hint(out, task)?;
+        review_hint(out, task)?;
     } else if !grouped
         && matches!(plan::next(task), Next::Run)
         && task.context.agent.is_none()
         && let Ok(cap) = plan::resolve_scope(task)
     {
-        crate::cli::policy::explain(out, snapshot, task.id, cap)?;
+        crate::cli::policy::explain(out, snapshot, task.id, cap, true)?;
         return Ok(Some(cap));
     }
     Ok(None)

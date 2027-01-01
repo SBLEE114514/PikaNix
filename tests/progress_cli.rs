@@ -118,12 +118,16 @@ fn task_needs_both_verification_and_explicit_acceptance() {
 fn tui_keeps_an_unknown_manual_receipt_and_the_original_review_instruction() {
     let state = start();
     state.ok(&observation("receipt", "1", "unknown", "timeout"));
-    let frame = state.ok(&["tui", "--once", "--plain"]);
-    assert!(frame.contains("Task #1   NeedsReview"), "{frame}");
-    assert!(frame.contains("Receipt: Unknown"), "{frame}");
     let detail = state.ok(TASK);
-    assert!(frame.contains(detail.lines().last().unwrap()), "{frame}");
-    assert!(!frame.contains("capability reconcile"), "{frame}");
+    for frame in [
+        state.ok(&["tui", "--once", "--plain"]),
+        state.ok(&["tui", "--once", "--review", "1"]),
+    ] {
+        assert!(frame.contains("Task #1   NeedsReview"), "{frame}");
+        assert!(frame.contains("Receipt: Unknown"), "{frame}");
+        assert!(frame.contains(detail.lines().last().unwrap()), "{frame}");
+        assert!(!frame.contains("capability reconcile"), "{frame}");
+    }
 }
 
 #[test]

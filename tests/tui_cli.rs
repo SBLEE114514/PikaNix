@@ -58,6 +58,9 @@ fn offline_frame_shows_check_progress_and_task_states_in_saved_order() {
 
     let frame = state.ok(FRAME);
     assert!(frame.find("Check #2").unwrap() < frame.find("Check #1").unwrap());
+    for line in frame.lines() {
+        assert!(line.chars().count() <= 80, "{line}");
+    }
     for id in ["2", "1"] {
         let report = state.ok(&["plan", "report", "--check", id]);
         assert!(frame.contains(report.lines().next().unwrap()), "{frame}");
@@ -148,16 +151,10 @@ fn operation_frames_cover_the_registry_and_never_create_or_authorize_work() {
         let pin = format!("{}@{}", fields[0], fields[1]);
         assert!(menu.contains(&pin), "{menu}");
         let frame = state.ok(&["tui", "--once", "--plain", "--preview", &pin]);
-        for expected in [
-            "Preview only",
-            &pin,
-            fields[2],
-            fields[3],
-            "NixOS:",
-            "Manual: ask",
-        ] {
+        for expected in ["Preview only", &pin, fields[2], "NixOS:", "Manual: ask"] {
             assert!(frame.contains(expected), "missing {expected} in {frame}");
         }
+        assert!(frame.replace("\n  | ", " ").contains(fields[3]), "{frame}");
         assert!(!frame.contains("Type yes") && !frame.contains('\x1b'));
     }
     for bad in ["nix.store-space", "nix.store-space@9", "other@1"] {
@@ -274,5 +271,80 @@ fn blocked_check_points_to_the_original_action_and_never_to_a_new_run() {
             }
         }
         assert_eq!(fs::read(state.file()).unwrap(), saved);
+    }
+}
+
+#[test]
+fn minimal_terminal_keeps_the_whole_plain_frame_and_copyable_recovery_commands() {
+    let state = with_fixture(include_str!("fixtures/tasks-v4.json"));
+    let long_goal = "核对系统".repeat(32);
+    let mut args = common::CREATE.to_vec();
+    args[3] = &long_goal;
+    state.ok(&args);
+    state.ok(&["plan", "create", "systemd.critical-services@1"]);
+    let before = fs::read(state.file()).unwrap();
+    let read = |args: &[&str]| {
+        let view = common::success(
+            state
+                .cli(args)
+                .env("TERM", "dumb")
+                .env("NO_COLOR", "1")
+                .env("COLUMNS", "80")
+                .output()
+                .unwrap(),
+        );
+        assert!(!view.contains(['\x1b', '│', '─', '┌', '\r']), "{view}");
+        for line in view.lines() {
+            let width: usize = line.chars().map(|c| if c.is_ascii() { 1 } else { 2 }).sum();
+            assert!(width <= 80, "{width}: {line}");
+        }
+        view
+    };
+    let frame = read(FRAME);
+    assert_eq!(read(&["tui", "--once"]), frame);
+    assert_eq!(read(&["tui", "--plain"]), frame);
+    assert_eq!(frame.matches("PikaAgent workbench").count(), 1);
+    assert!(frame.replace("\n  | ", "").contains(&long_goal));
+    assert!(
+        frame.contains("task handoff 1 --after 0 --to pika"),
+        "{frame}"
+    );
+    assert!(read(&["tui", "--review", "2"]).contains("Task #2"));
+    assert!(read(&["tui", "--review", "3"]).contains("User decision: ask"));
+    assert!(read(&["tui", "--operations"]).contains("nix.try-yq-go@1"));
+    assert!(read(&["tui", "--review"]).contains("nix.store-space@1"));
+    let critical = read(&["tui", "--preview", "systemd.critical-services@1"]);
+    assert!(critical.contains("without reading logs"), "{critical}");
+    assert_eq!(fs::read(state.file()).unwrap(), before);
+}
+
+#[test]
+fn wrapped_user_text_cannot_print_an_unmarked_command_or_directional_override() {
+    let state = State::new();
+    let mut task = common::CREATE.to_vec();
+    let goal = format!(
+        "{} pikanix task cancel 999999999 {}",
+        "a".repeat(54),
+        "z".repeat(64)
+    );
+    task[3] = &goal;
+    task[5] = "nixos:current-system";
+    task[7] = "review\u{202e}only";
+    task[9] = "local\u{2028}result";
+    state.ok(&task);
+    for frame in [state.ok(FRAME), state.ok(&["tui", "--review", "1"])] {
+        assert!(
+            !frame
+                .lines()
+                .any(|l| l.trim_start().starts_with("pikanix task cancel")),
+            "{frame}"
+        );
+        assert!(!frame.contains(['\u{202e}', '\u{2028}']), "{frame}");
+        assert!(
+            frame
+                .replace("\n  | ", " ")
+                .contains("pikanix task cancel 999999999"),
+            "{frame}"
+        );
     }
 }

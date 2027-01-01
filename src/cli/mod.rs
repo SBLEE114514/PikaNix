@@ -17,6 +17,26 @@ use anyhow::Context;
 use clap::{Arg, ArgMatches, Command, value_parser};
 use std::io::{self, Write};
 
+// Wrap descriptive text only. Commands keep their original bytes for copying.
+pub(super) fn prose(out: &mut impl Write, mut text: &str) -> io::Result<()> {
+    const WIDTH: usize = 80;
+    let mut prefix = "";
+    while prefix.len() + text.len() > WIDTH {
+        // A UTF-8 byte budget also fits wide glyphs, without slicing a character.
+        let mut end = WIDTH - prefix.len();
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        if let Some(space) = text[..end].rfind(' ').filter(|&i| i >= WIDTH / 3) {
+            end = space;
+        }
+        writeln!(out, "{prefix}{}", &text[..end])?;
+        prefix = "  | ";
+        text = text[end..].strip_prefix(' ').unwrap_or(&text[end..]);
+    }
+    writeln!(out, "{prefix}{text}")
+}
+
 fn read_only() -> Arg {
     Arg::new("read-only")
         .long("read-only")

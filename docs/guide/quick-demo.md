@@ -29,6 +29,8 @@ In both results the boot match is relative to the candidate. The running baselin
 
 Run `pikanix tui --once --plain` to print saved checks and tasks, newest first. Either flag also works alone. This view needs no terminal, model or executor. On first use it suggests `pikanix plan check --preview` without creating a state directory.
 
+The workbench uses plain text without color or box drawing. On an 80-column terminal, `|` marks a continuation of descriptive text. Copy a recovery command as one line, even if the terminal wraps it visually.
+
 To browse registered operations, press `o` in the workbench and choose a number. For a single frame use `pikanix tui --operations` or `pikanix tui --preview nix.store-space@1`. The preview shows the scope, effect, NixOS access and manual preference. It grants no permission and runs no operation.
 
 Run `pikanix tui` in an interactive terminal with PikaNix on the PATH. Select a task, check group or tracked change by its menu number. The workbench shows the saved observations and can open the existing review to continue the selected group. Review and approval still use the current policy. Press Enter at the main menu to exit. The underlying records remain available to the CLI.

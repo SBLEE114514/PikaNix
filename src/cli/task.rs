@@ -108,20 +108,20 @@ pub(super) fn review_hint(out: &mut impl Write, t: &Task) -> Result<()> {
         ) {
             writeln!(
                 out,
-                "Next: trial outcome unknown. Inspect action show {} {}. Do not replay.",
+                "Next: trial outcome unknown. Do not replay.\nInspect action show {} {}.",
                 t.id, action.intent.id
             )?;
         } else {
             writeln!(
                 out,
-                "Next: restart outcome unknown. Inspect action show {} {} and service state. Do not replay. Cancel the record if it cannot be resolved.",
+                "Next: restart outcome unknown. Do not replay.\nInspect action show {} {} and service state.\nCancel the record if it cannot be resolved.",
                 t.id, action.intent.id
             )?;
         }
     } else if t.executor.is_some() {
         writeln!(
             out,
-            "Next: inspect the original job. If the executor is gone, fence it with task handoff {} --after {}{} before reconciliation.",
+            "Next: inspect the original job.\nIf the executor is gone, fence it before reconciliation with\npikanix task handoff {} --after {}{}",
             t.id,
             t.handoff,
             t.context
@@ -133,12 +133,12 @@ pub(super) fn review_hint(out: &mut impl Write, t: &Task) -> Result<()> {
         let intent = &action.intent;
         writeln!(
             out,
-            "Next: review current permission and any required approval with pikanix policy explain {} {} --version {}",
+            "Next: review current permission and any required approval with\npikanix policy explain {} {} --version {}",
             t.id, intent.capability, intent.capability_version
         )?;
         writeln!(
             out,
-            "If authorized, inspect without replay using pikanix capability reconcile {} {} {} --version {} --handoff {}",
+            "If authorized, inspect without replay using\npikanix capability reconcile {} {} {} --version {} --handoff {}",
             t.id, intent.id, intent.capability, intent.capability_version, t.handoff
         )?;
     }

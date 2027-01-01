@@ -4,7 +4,7 @@ use super::check;
 use crate::{
     application::plan,
     application::plan::tracking::Phase,
-    cli::report::Finding,
+    cli::{prose, report::Finding},
     domain::{
         action::Step,
         capability::Capability,
@@ -74,7 +74,13 @@ impl<'a> Progress<'a> {
 
 fn direction(out: &mut impl Write, group: u64, task: &Task, cap: Capability) -> Result<()> {
     let command = Progress::read(task, cap).command(group, task, cap);
-    writeln!(out, "  Next for task #{}   {command}", task.id)?;
+    let label = format!("  Next for task #{}", task.id);
+    let separator = if label.len() + 3 + command.len() > 80 {
+        "\n"
+    } else {
+        "   "
+    };
+    writeln!(out, "{label}{separator}{command}")?;
     Ok(())
 }
 
@@ -140,7 +146,7 @@ impl<'a> Check<'a> {
             self.blocked,
         )?;
         if self.closed != 0 {
-            write!(out, "   {} closed without verification", self.closed)?;
+            write!(out, "\n  {} closed without verification", self.closed)?;
         }
         writeln!(out)?;
         Ok(())
@@ -150,7 +156,9 @@ impl<'a> Check<'a> {
         self.progress(out)?;
         if let Some(tracking) = self.group.tracking.as_ref() {
             match &tracking.phase {
-                Phase::Before(root) => writeln!(out, "  Baseline for unverified candidate {root}")?,
+                Phase::Before(root) => {
+                    writeln!(out, "  Baseline for unverified candidate\n{root}")?
+                }
                 Phase::Live(before) => writeln!(
                     out,
                     "  Same boot as baseline check #{before} (live verification)"
@@ -237,7 +245,11 @@ impl<'a> Check<'a> {
                     continue;
                 }
             }
-            writeln!(out, "  {}", finding.text(cap))?;
+            if show_steps {
+                prose(out, &format!("  {}", finding.text(cap)))?;
+            } else {
+                writeln!(out, "  {}", finding.text(cap))?;
+            }
         }
         if mixed == Some(true) {
             writeln!(
@@ -588,18 +600,12 @@ pub(super) fn preview_check(
     }
     writeln!(
         out,
-        "Read-only. Results would be saved locally. Access and approval are checked again at execution."
+        "Read-only. Results would be saved locally.\nAccess and approval are checked again at execution."
     )?;
     let access = crate::nixos::permitted_capabilities().ok();
     for (index, &cap) in caps.iter().enumerate() {
-        writeln!(
-            out,
-            "{}@{}   {}\n  {}",
-            cap.name(),
-            cap.version(),
-            cap.resource(),
-            cap.description()
-        )?;
+        writeln!(out, "{}@{}   {}", cap.name(), cap.version(), cap.resource())?;
+        prose(out, &format!("  {}", cap.description()))?;
         if let Some(check) = &saved {
             let (task, _) = check.rows[index];
             writeln!(out, "  Task {}   {}", task.id, check::status(task))?;

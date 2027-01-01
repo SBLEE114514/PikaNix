@@ -128,15 +128,15 @@ pub(super) fn preview(out: &mut impl Write, caps: &[Capability]) -> Result<()> {
         let request = plan::request(cap);
         writeln!(
             out,
-            "{}. {}@{}  {}\n   {}\n   {}\n   Acceptance: {}",
+            "{}. {}@{}  {}",
             i + 1,
             cap.name(),
             cap.version(),
             request.scope,
-            request.goal,
-            request.constraints.join(", "),
-            request.acceptance
         )?;
+        super::prose(out, &format!("   {}", request.goal))?;
+        writeln!(out, "   {}", request.constraints.join(", "))?;
+        super::prose(out, &format!("   Acceptance: {}", request.acceptance))?;
     }
     Ok(())
 }
