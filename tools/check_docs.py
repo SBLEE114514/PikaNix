@@ -19,25 +19,31 @@ QUICK = [
 PINS = ["nixos.system-generations@1", "systemd.failed-services@1", "nix.store-space@1"]
 
 
+def markdown(path):
+    # Examples are not live links or registry rows. Preserve source line numbers.
+    return re.sub(
+        r"(?ms)^ {0,3}(`{3,}|~{3,})[^\n]*\n.*?^ {0,3}\1[ \t]*$",
+        lambda m: "\n" * m[0].count("\n"),
+        path.read_text(encoding="utf-8"),
+    )
+
+
 def check_links():
-    # The repository uses inline Markdown links, HTML navigation and ATX headings.
     pages = {}
     anchors = {}
     for path in [*ROOT.glob("*.md"), *(ROOT / "docs").rglob("*.md")]:
-        body = re.sub(
-            r"(?ms)^```.*?^```[ \t]*$",
-            lambda m: "\n" * m[0].count("\n"),
-            path.read_text(encoding="utf-8"),
-        )
-        pages[path] = body
-        anchors[path] = set(re.findall(r'<a (?:name|id)="([^"]+)"', body))
+        body = markdown(path)
+        pages[path] = re.sub(r"(`+)[^`\n]*\1", "", body)
+        anchors[path] = set(re.findall(r"""<a (?:name|id)=["']([^"']+)["']""", pages[path]))
         for heading in re.findall(r"(?m)^#{1,6} (.+)$", body):
             anchors[path].add(re.sub(r"[^\w -]", "", heading.lower().strip()).replace(" ", "-"))
 
     count = 0
     for page, body in pages.items():
         for line, text in enumerate(body.splitlines(), 1):
-            for link in re.findall(r'(?:\]\(|(?:href|src)=")([^)"]+)', text):
+            links = re.findall(r"(?:\]\(|^ {0,3}\[[^]]+\]:)\s*<?([^\s)>]+)", text)
+            links += re.findall(r"""(?:href|src)=["']([^"']+)["']""", text)
+            for link in links:
                 url = urlsplit(link)
                 if url.scheme or url.netloc:
                     continue
@@ -67,8 +73,28 @@ def check_regressions():
 
 def check_capabilities(registry):
     page = "docs/reference/capabilities.md"
-    text = (ROOT / page).read_text(encoding="utf-8")
-    rows = re.findall(r"(?m)^\| `([^`]+@[^`]+)` \| `([^`]+)` \|", text)
+    # Count every row in the capability tables, even if a pin is malformed.
+    # The separate administrator table does not register user capabilities.
+    entries = []
+    for block in re.split(r"\n[ \t]*\n", markdown(ROOT / page)):
+        lines = block.strip().splitlines()
+        if not lines or not re.match(r"\|?\s*能力与版本\s*\|\s*任务范围\s*\|", lines[0]):
+            continue
+        columns = lines[0].strip().strip("|").split("|")
+        separators = lines[1].strip().strip("|").split("|") if len(lines) > 1 else []
+        if len(columns) != len(separators) or not all(
+            re.fullmatch(r":?-+:?", cell.strip()) for cell in separators
+        ):
+            sys.exit(f"{page} invalid capability table header: {lines[0]}")
+        entries.extend(lines[2:])
+    if len(entries) != len(registry):
+        sys.exit(f"{page} has {len(entries)} capability rows, CLI lists {len(registry)}")
+    rows = []
+    for entry in entries:
+        match = re.match(r"\s*\|?\s*`([^`]+@[^`]+)`\s*\|\s*`([^`]+)`\s*\|", entry)
+        if not match:
+            sys.exit(f"{page} invalid capability row: {entry}")
+        rows.append(match.groups())
     if sorted(rows) != sorted(registry):
         sys.exit(f"{page} capability table differs from the CLI: {set(rows) ^ set(registry)}")
 

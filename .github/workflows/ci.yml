@@ -28,4 +28,5 @@ jobs:
       - run: cargo +stable test --workspace --locked
       - run: cargo +stable clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo +stable build --locked
+      - run: python3 -B tools/test_check_docs.py -v
       - run: python3 tools/check_docs.py ./target/debug/pikanix
