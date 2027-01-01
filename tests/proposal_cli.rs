@@ -227,9 +227,188 @@ fn reviewing_never_needs_a_working_store_or_opens_the_executor_socket() {
     let payload = json!({"protocol":1,"operations":[READ]}).to_string();
     let preview = success(review(&s, &[], payload.as_bytes()));
     assert!(!preview.contains("private-line"));
+    json_review(
+        review(&s, &["--json"], payload.as_bytes()),
+        true,
+        "within_selection",
+        json!([{"capability":"nixos.current-system","version":"1"}]),
+    );
     assert_eq!(fs::read(s.file()).unwrap(), b"private-line");
     assert_eq!(
         listener.accept().unwrap_err().kind(),
         std::io::ErrorKind::WouldBlock
     );
+}
+
+fn json_review(out: Output, accepted: bool, reason: &str, capabilities: Value) {
+    assert_eq!(
+        out.status.code(),
+        Some(if accepted { 0 } else { 1 }),
+        "{out:?}"
+    );
+    assert!(out.stderr.is_empty(), "{out:?}");
+    assert_eq!(
+        serde_json::from_slice::<Value>(&out.stdout).unwrap(),
+        json!({
+            "kind": "proposal_review",
+            "schema": 1,
+            "accepted": accepted,
+            "reason": reason,
+            "capabilities": capabilities,
+        })
+    );
+}
+
+#[test]
+fn proposal_review_json_schema_preserves_order_and_does_not_grant_access() {
+    let s = State::new();
+    let full = json!({"protocol":1,"operations":[
+        "systemd.failed-services@1", BUILD, READ, "nix.store-space@1", "nixos.system-generations@1"
+    ]});
+    let args = [
+        "--only",
+        READ,
+        BUILD,
+        "nix.store-space@1",
+        "nixos.system-generations@1",
+        "systemd.failed-services@1",
+        "--json",
+    ];
+    json_review(
+        review(&s, &args, full.to_string().as_bytes()),
+        true,
+        "within_selection",
+        json!([
+            {"capability":"systemd.failed-services","version":"1"},
+            {"capability":"nix.build-probe","version":"1"},
+            {"capability":"nixos.current-system","version":"1"},
+            {"capability":"nix.store-space","version":"1"},
+            {"capability":"nixos.system-generations","version":"1"}
+        ]),
+    );
+    let mut padded = json!({"protocol":1,"operations":[READ]})
+        .to_string()
+        .into_bytes();
+    padded.resize(4096, b' ');
+    json_review(
+        review(&s, &["--json"], &padded),
+        true,
+        "within_selection",
+        json!([{"capability":"nixos.current-system","version":"1"}]),
+    );
+    padded.push(b' ');
+    json_review(
+        review(&s, &["--json"], &padded),
+        false,
+        "too_large",
+        json!([]),
+    );
+    assert!(!s.file().parent().unwrap().exists());
+}
+
+#[test]
+fn proposal_review_json_rejects_in_full_without_echo_or_partial_matches() {
+    let s = State::new();
+    let sensitive = "/home/private-line/98112/example.service";
+    for (reason, input) in [
+        ("invalid_object", json!([1, [READ]])),
+        (
+            "invalid_object",
+            json!({"protocol":1,"operations":[READ],"task":98112}),
+        ),
+        (
+            "invalid_object",
+            json!({"protocol":1,"operations":[READ],"receipt":sensitive}),
+        ),
+        (
+            "unsupported_protocol",
+            json!({"protocol":2,"operations":[READ]}),
+        ),
+        ("invalid_operations", json!({"protocol":1,"operations":[]})),
+        (
+            "invalid_operations",
+            json!({"protocol":1,"operations":[READ,READ]}),
+        ),
+        (
+            "invalid_operations",
+            json!({"protocol":1,"operations":[READ,sensitive]}),
+        ),
+        (
+            "invalid_operations",
+            json!({"protocol":1,"operations":[READ,"nix.store-space@2"]}),
+        ),
+        (
+            "invalid_operations",
+            json!({"protocol":1,"operations":["systemd.critical-services@1"]}),
+        ),
+        (
+            "outside_selection",
+            json!({"protocol":1,"operations":[READ,BUILD]}),
+        ),
+    ] {
+        json_review(
+            review(&s, &["--json"], input.to_string().as_bytes()),
+            false,
+            reason,
+            json!([]),
+        );
+    }
+    for bytes in [
+        b"\xff".as_slice(),
+        br#"{"protocol":1,"protocol":1,"operations":["nixos.current-system@1"]}"#,
+        br#"{"protocol":1,"operations":["nixos.current-system@1"]}{}"#,
+    ] {
+        json_review(
+            review(&s, &["--json"], bytes),
+            false,
+            "invalid_object",
+            json!([]),
+        );
+    }
+    for flags in [
+        vec!["--json", "--only", sensitive],
+        vec!["--json", "--only", READ, READ],
+    ] {
+        json_review(
+            review(&s, &flags, b"\xff"),
+            false,
+            "invalid_selection",
+            json!([]),
+        );
+    }
+    assert!(!s.file().parent().unwrap().exists());
+}
+
+#[test]
+fn proposal_review_json_read_error_never_prints_a_path_or_backtrace() {
+    let s = State::new();
+    // A directory fd is valid stdin, but Linux rejects the first read with EISDIR.
+    let out = s
+        .cli(&["proposal", "review", "--json"])
+        .env("RUST_BACKTRACE", "full")
+        .stdin(fs::File::open(&s.0).unwrap())
+        .output()
+        .unwrap();
+    json_review(out, false, "read_failed", json!([]));
+    assert!(!s.file().parent().unwrap().exists());
+}
+
+#[test]
+fn json_usage_errors_do_not_echo_arguments_or_claim_a_review() {
+    let s = State::new();
+    let secret = "/home/private-line/98112/example.service";
+    for args in [
+        vec!["--json", "--only", READ, BUILD, READ, BUILD, READ, secret],
+        vec![secret, "--json"],
+        vec!["--json=/home/private-line/98112/example.service"],
+    ] {
+        let out = review(&s, &args, b"");
+        assert_eq!(out.status.code(), Some(2));
+        assert!(out.stdout.is_empty());
+        assert_eq!(
+            String::from_utf8(out.stderr).unwrap(),
+            "error: invalid arguments for proposal review --json\n"
+        );
+    }
+    assert!(!s.file().parent().unwrap().exists());
 }

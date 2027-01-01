@@ -15,6 +15,7 @@ mod workflow;
 use crate::{application::task::Tasks, storage::json::Store};
 use anyhow::Context;
 use clap::{Arg, ArgMatches, Command, value_parser};
+pub use proposal::ProposalRejected;
 use std::io::{self, Write};
 
 // Wrap descriptive text only. Commands keep their original bytes for copying.
@@ -109,7 +110,22 @@ pub fn run() -> anyhow::Result<()> {
         .subcommand(task::command())
         .subcommand(action::command())
         .subcommand(artifact::command())
-        .get_matches();
+        .try_get_matches()
+        .unwrap_or_else(|error| {
+            // No ArgMatches exist on a syntax error. Clap would echo excess --only values.
+            let mut args = std::env::args_os().skip(1);
+            if error.use_stderr()
+                && args.by_ref().take(2).eq(["proposal", "review"])
+                && args.any(|arg| arg == "--json" || arg.as_encoded_bytes().starts_with(b"--json="))
+            {
+                clap::Error::raw(
+                    error.kind(),
+                    "invalid arguments for proposal review --json\n",
+                )
+                .exit();
+            }
+            error.exit()
+        });
     if let Some(args) = args.subcommand_matches("tui") {
         return plan::workbench::run(&mut io::stdout().lock(), args);
     }

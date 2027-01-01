@@ -20,7 +20,7 @@
 | 程序位置与闭包引用链 | 本地已实现。`env which` 查看当前 PATH 的首个可执行文件，`plan why` 解释已有闭包导出中的一条最短引用链。 | [程序位置](./guide/environments.md#先看终端里的程序来自哪里) · [闭包引用链](./system/changes.md#解释为什么包含某个输出) |
 | PikaAgent 终端工作台 | `pikanix tui --once --plain` 离线显示检查组、逐项进度和任务状态。首次查看不创建状态目录。`--once` 或 `--plain` 单独使用也只输出一帧，80 列可读，无颜色和图形边框。`tui --operations` 列出能力，`tui --preview 能力名@版本` 只预览目标、范围、效果与许可。`tui --review [任务号]` 只读审阅。看板和任务详情沿用 `plan report` 的逐项恢复命令。交互式 `pikanix tui` 可查看变更、逐项批准与接续检查、审阅并执行独立的手工计划任务或确认暂停。 | [快速演示](./guide/quick-demo.md#reopen-the-work) |
 | 本地计划与工作流 | 已实现。计划文件、`workflow register/show/start/check`，工作流格式 1。启动需手动执行命令，没有定时触发。 | [本地计划与工作流](./guide/plans.md) |
-| 第三方 JSON 提案审阅 | 已实现，仅限手工交换数据。没有受管接入、安装或隔离第三方客户端。 | [审阅第三方 Agent 的建议](./guide/proposals.md) |
+| 第三方 JSON 提案审阅 | 已实现。可供人阅读，也可用 `proposal review --json` 读取接受或拒绝结论。审阅不授权，仍限手工交换数据。 | [审阅第三方 Agent 的建议](./guide/proposals.md) · [脚本输出](./guide/proposals.md#用脚本读取审阅结论) |
 | 可选本地模型建议 | 已实现，须显式指定本地 GGUF。只预览建议或调整只读步骤顺序，不创建任务、不授予权限。 | [可选的本地模型排序](./guide/plans.md#可选的本地模型排序) |
 | 变更前预览与变更后对比 | 已实现三种离线路径：`lib.preview` 声明导出、`nix path-info` 闭包清单、本机系统产物中的已发布声明（默认关闭）。 | [预览与跟踪 NixOS 变更](./system/changes.md) |
 | 跨重启跟踪与核验 | 已实现。`plan track`、`plan verify`（含 `--live`、`--recovery`）、`plan report --change` 与 `saved_change` JSON。 | [变更后](./system/changes.md#变更后) |

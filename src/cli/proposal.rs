@@ -2,9 +2,9 @@
 //! executable discovery, credentials, policy lookup or gateway calls.
 use super::plan::{preview_proposal, selection};
 use crate::domain::capability::Capability;
-use anyhow::{Result, ensure};
+use anyhow::{Result, anyhow};
 use clap::{Arg, ArgMatches, Command};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::io::{self, Read, Write};
 
@@ -25,6 +25,27 @@ struct Proposal {
     protocol: u32,
     operations: Vec<String>,
 }
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProposalRejected {
+    InvalidSelection,
+    ReadFailed,
+    TooLarge,
+    InvalidObject,
+    UnsupportedProtocol,
+    InvalidOperations,
+    OutsideSelection,
+}
+
+impl std::fmt::Display for ProposalRejected {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("proposal rejected")
+    }
+}
+
+// Keep the existing CLI diagnostic separate from the fixed public reason.
+type Review = Result<Vec<Capability>, (ProposalRejected, anyhow::Error)>;
 
 pub(super) fn command() -> Command {
     Command::new("proposal")
@@ -50,6 +71,12 @@ pub(super) fn command() -> Command {
             Command::new("review")
                 .about(
                     "Read one JSON proposal from stdin (up to 4096 bytes) and preview its effects",
+                )
+                .arg(
+                    Arg::new("json")
+                        .long("json")
+                        .action(clap::ArgAction::SetTrue)
+                        .help("Write a proposal_review result, including on rejection (exit 1)"),
                 )
                 .arg(
                     Arg::new("only")
@@ -92,16 +119,11 @@ pub(super) fn run(args: &ArgMatches) -> Result<()> {
             writeln!(out)?;
         }
         Some(("review", m)) => {
-            let only = m
-                .get_many::<String>("only")
-                .map(|pins| selection(pins, &PUBLIC))
-                .transpose()?
-                .unwrap_or_else(|| vec![Capability::CurrentSystem]);
-            let caps = read(io::stdin().lock())?;
-            ensure!(
-                caps.iter().all(|cap| only.contains(cap)),
-                "proposal exceeds the --only selection. Diagnostics and the developer probe require explicit --only pins"
-            );
+            let result = review(m, io::stdin().lock());
+            if m.get_flag("json") {
+                return write_review(&mut out, result);
+            }
+            let caps = result.map_err(|(_, error)| error)?;
             writeln!(
                 out,
                 "Untrusted external proposal. No tasks created or permissions granted."
@@ -113,21 +135,68 @@ pub(super) fn run(args: &ArgMatches) -> Result<()> {
     Ok(())
 }
 
-fn read(input: impl Read) -> Result<Vec<Capability>> {
+fn review(args: &ArgMatches, input: impl Read) -> Review {
+    use ProposalRejected::*;
+    let only = args
+        .get_many::<String>("only")
+        .map(|pins| selection(pins, &PUBLIC))
+        .transpose()
+        .map_err(|error| (InvalidSelection, error))?
+        .unwrap_or_else(|| vec![Capability::CurrentSystem]);
     let mut bytes = vec![];
-    input.take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
-    ensure!(bytes.len() as u64 <= MAX_BYTES, "proposal too large");
+    input
+        .take(MAX_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| (ReadFailed, error.into()))?;
+    if bytes.len() as u64 > MAX_BYTES {
+        return Err((TooLarge, anyhow!("proposal too large")));
+    }
     // Serde also accepts a positional array for a struct. Only the named
     // object is part of this protocol. Never echo untrusted parser text.
-    ensure!(
-        bytes.trim_ascii_start().starts_with(b"{"),
-        "expected a proposal object"
-    );
-    let proposal: Proposal =
-        serde_json::from_slice(&bytes).map_err(|_| anyhow::anyhow!("invalid proposal object"))?;
-    ensure!(
-        proposal.protocol == PROTOCOL,
-        "unsupported proposal protocol"
-    );
-    selection(&proposal.operations, &PUBLIC)
+    if !bytes.trim_ascii_start().starts_with(b"{") {
+        return Err((InvalidObject, anyhow!("expected a proposal object")));
+    }
+    let proposal: Proposal = serde_json::from_slice(&bytes)
+        .map_err(|_| (InvalidObject, anyhow!("invalid proposal object")))?;
+    if proposal.protocol != PROTOCOL {
+        return Err((
+            UnsupportedProtocol,
+            anyhow!("unsupported proposal protocol"),
+        ));
+    }
+    let caps =
+        selection(&proposal.operations, &PUBLIC).map_err(|error| (InvalidOperations, error))?;
+    if !caps.iter().all(|cap| only.contains(cap)) {
+        return Err((
+            OutsideSelection,
+            anyhow!(
+                "proposal exceeds the --only selection. Diagnostics and the developer probe require explicit --only pins"
+            ),
+        ));
+    }
+    Ok(caps)
+}
+
+fn write_review(out: &mut impl Write, result: Review) -> Result<()> {
+    // Reject the entire proposal. Never serialize input text or a partial selection.
+    let (reason, caps) = match &result {
+        Ok(caps) => (json!("within_selection"), caps.as_slice()),
+        Err((code, _)) => (json!(code), &[][..]),
+    };
+    let capabilities: Vec<_> = caps
+        .iter()
+        .map(|cap| json!({"capability": cap.name(), "version": cap.version()}))
+        .collect();
+    serde_json::to_writer(
+        &mut *out,
+        &json!({
+            "kind": "proposal_review",
+            "schema": 1,
+            "accepted": result.is_ok(),
+            "reason": reason,
+            "capabilities": capabilities,
+        }),
+    )?;
+    writeln!(out)?;
+    result.map(|_| ()).map_err(|(code, _)| anyhow!(code))
 }

@@ -26,10 +26,11 @@
 - P4 C2 五份旧任务夹具和十二种合法手工回执、核验组合直升 v10 → `cargo test --locked --test migration_cli` 比较完整语义和备份原字节，断言非法输入读写均失败。
 - P4 C3 写到备份、操作意图、回执各自一半时注入 `SIGKILL` → `cargo test --locked --lib sigkill_mid_write` 核对临时文件、重开进度、两次重试和原字节备份。
 - P4 C4 在 CI 核对相对链接、锚点、能力表行数及每项版本和范围 → `python3 -B tools/test_check_docs.py -v` 验证断链和登记错误会被拒绝，构建后用 `python3 tools/check_docs.py ./target/debug/pikanix` 核对仓库。
+- P5 I1 用 `proposal review --json` 读取整份提案的接受或拒绝结论 → `cargo test --locked --test proposal_cli` 核对完整对象、退出码、隐私边界和原有人读行为。
 
 ## 下一步
 
-- P5 I1 为 `proposal review --json` 增加固定的脱敏审阅结论和契约测试。
+- P5 I2 对照既有检查报告和变更报告，整理一页外部输出与脱敏规范。
 
 ## 未决问题
 
@@ -37,7 +38,7 @@
 
 ## 本轮验证
 
-C4 保留真实 CLI 和双语示例核对，增加临时目录负例。下表仅记录 P13–P17 的验证结果。
+I1 在同一审阅路径测试人读和 JSON 输出，不读取任务库、不连接执行器。下表仅记录 P13–P17 的验证结果。
 
 | 检查 | 当前工作区结果 |
 | --- | --- |

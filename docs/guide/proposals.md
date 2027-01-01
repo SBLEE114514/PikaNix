@@ -22,6 +22,38 @@ printf '%s\n' '{"protocol":1,"operations":["nixos.current-system@1","nix.build-p
 
 `--only` 由本地用户指定，限定本次审阅可接受的能力和版本，允许子集。省略时仅接受当前系统路径核对。开发探针只在 `proposal catalog --include-probe` 中列出。审阅旧提案时须显式用 `--only` 列出 `nix.build-probe@1` 和其他允许的版本。该参数不会修改长期规则或批准任务，也不会限制外部程序自身的权限。
 
+## 用脚本读取审阅结论
+
+在 `proposal review` 后加 `--json`，仍按同一个 `--only` 范围审阅整份提案。下面的命令使用默认范围。
+
+```sh
+printf '%s\n' '{"protocol":1,"operations":["nixos.current-system@1"]}' |
+  pikanix proposal review --json
+```
+
+```json
+{"accepted":true,"capabilities":[{"capability":"nixos.current-system","version":"1"}],"kind":"proposal_review","reason":"within_selection","schema":1}
+```
+
+审阅接受时退出码为 0。拒绝时退出码为 1，标准输出仍有一个对象。例如在上例中追加 `nix.build-probe@1`，就会得到以下结论。
+
+```json
+{"accepted":false,"capabilities":[],"kind":"proposal_review","reason":"outside_selection","schema":1}
+```
+
+脚本应先核对 [`kind` 和 `schema`](../reference/compat.md#当前格式与协议)，再读布尔值 `accepted` 和原因码。参数语法错误时退出码为 2，不输出审阅对象。输出失败或缺少完整对象时也没有可用结论。接受只表明提案符合本次审阅条件，不创建任务、不批准、不执行。
+
+| `reason` | 含义 |
+| --- | --- |
+| `within_selection` | 整份接受。`capabilities` 按提案顺序列出本机匹配的 `capability` 和字符串 `version`。 |
+| `invalid_selection` | 本机指定的 `--only` 列表无效，在读取提案前拒绝。 |
+| `read_failed`、`too_large` | 标准输入读取失败或超过字节上限。 |
+| `invalid_object`、`unsupported_protocol` | 对象格式不合要求，或协议版本不受支持。 |
+| `invalid_operations` | 列表为空、重复、缺少版本或不匹配公开目录。 |
+| `outside_selection` | 提案中有公开操作超出本次审阅范围。 |
+
+拒绝时 `capabilities` 始终为空，不返回部分匹配项。结论不回显提案原文、解析错误、任务编号、路径、服务名或回执正文。
+
 ## 允许建议只读诊断
 
 可用 `pikanix proposal catalog --include-diagnostics` 向客户端列出系统代际、失败的系统服务和磁盘空间。默认目录和默认审阅范围仍只有当前系统路径。下面只允许两项诊断。
@@ -31,7 +63,7 @@ printf '%s\n' '{"protocol":1,"operations":["nixos.system-generations@1","nix.sto
   pikanix proposal review --only nixos.system-generations@1 nix.store-space@1
 ```
 
-纯只读提案通过审阅后，CLI 按建议顺序用本机定义生成 `pikanix plan check --reuse` 命令。只有手动运行这条命令时才会查找[匹配的未完成检查](./diagnostics.md#采纳只读建议)。无匹配时先确认是否新建，执行前仍逐项核对授权。旧客户端请按其目录选择版本。
+纯只读提案通过审阅后，人读模式按建议顺序用本机定义生成 `pikanix plan check --reuse` 命令。只有手动运行这条命令时才会查找[匹配的未完成检查](./diagnostics.md#采纳只读建议)。无匹配时先确认是否新建，执行前仍逐项核对授权。旧客户端请按其目录选择版本。
 
 ## 为客户端生成提案
 
