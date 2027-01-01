@@ -17,26 +17,28 @@ use anyhow::{Context, Result, ensure};
 use serde_json::json;
 use std::io::Write;
 
-enum Progress {
-    Verified,
+enum Progress<'a> {
+    Verified(&'a str),
     Pending,
     Blocked,
     ClosedWithoutVerification,
 }
 
-impl Progress {
+impl<'a> Progress<'a> {
     fn name(&self) -> &'static str {
         match self {
-            Self::Verified => "verified",
+            Self::Verified(_) => "verified",
             Self::Pending => "pending",
             Self::Blocked => "blocked",
             Self::ClosedWithoutVerification => "closed_without_verification",
         }
     }
 
-    fn read(task: &Task, cap: Capability) -> Self {
-        if plan::check_action(task, cap).is_some_and(|action| action.latest() == Step::Verified) {
-            return Self::Verified;
+    fn read(task: &'a Task, cap: Capability) -> Self {
+        if let Some(action) = plan::check_action(task, cap)
+            && action.latest() == Step::Verified
+        {
+            return Self::Verified(&action.intent.id);
         }
         match task.status() {
             Status::Created if task.context.agent.is_none() => Self::Pending,
@@ -44,6 +46,51 @@ impl Progress {
             _ => Self::Blocked,
         }
     }
+
+    fn command(&self, group: u64, task: &Task, cap: Capability) -> String {
+        use plan::Next;
+        let id = task.id;
+        match self {
+            Self::Verified(action) => format!("pikanix action show {id} {action}"),
+            Self::Pending => format!("pikanix plan resume {group}"),
+            Self::ClosedWithoutVerification => format!("pikanix task show {id}"),
+            Self::Blocked => match plan::next(task) {
+                Next::Inspect(action) | Next::Review(action) => {
+                    format!("pikanix action show {id} {action}")
+                }
+                Next::Reconcile(_) => format!(
+                    "pikanix policy explain {id} {} --version {}",
+                    cap.name(),
+                    cap.version()
+                ),
+                Next::Stopped if task.paused => {
+                    format!("pikanix task resume {id} --after {}", task.handoff)
+                }
+                Next::Run | Next::Manual | Next::Stopped => format!("pikanix task show {id}"),
+            },
+        }
+    }
+}
+
+fn direction(out: &mut impl Write, group: u64, task: &Task, cap: Capability) -> Result<()> {
+    let command = Progress::read(task, cap).command(group, task, cap);
+    writeln!(out, "  Next for task #{}   {command}", task.id)?;
+    Ok(())
+}
+
+pub(super) fn group_review(
+    out: &mut impl Write,
+    snapshot: &PlanningSnapshot,
+    task: &Task,
+) -> Result<bool> {
+    for group in &snapshot.checks {
+        if let Some(&(_, cap)) = group.steps.iter().find(|step| step.0 == task.id) {
+            direction(out, group.id, task, cap)?;
+            writeln!(out, "Review with pikanix plan report --check {}", group.id)?;
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 pub(super) struct Check<'a> {
@@ -73,7 +120,7 @@ impl<'a> Check<'a> {
                 .context("missing check task")?;
             check.rows.push((task, cap));
             match Progress::read(task, cap) {
-                Progress::Verified => check.verified += 1,
+                Progress::Verified(_) => check.verified += 1,
                 Progress::Pending => check.pending.push((task, cap)),
                 Progress::ClosedWithoutVerification => check.closed += 1,
                 Progress::Blocked => check.blocked += 1,
@@ -127,7 +174,15 @@ impl<'a> Check<'a> {
     fn report(&self, out: &mut impl Write) -> Result<()> {
         self.summary(out)?;
         self.findings(out)?;
-        check::show_saved(out, &self.rows)
+        check::show_saved(out, &self.rows)?;
+        self.directions(out)
+    }
+
+    fn directions(&self, out: &mut impl Write) -> Result<()> {
+        for &(task, cap) in &self.rows {
+            direction(out, self.group.id, task, cap)?;
+        }
+        Ok(())
     }
 
     fn observations(&self) -> (Vec<Finding>, Option<bool>) {
@@ -159,6 +214,7 @@ impl<'a> Check<'a> {
     pub(super) fn dashboard(&self, out: &mut impl Write) -> Result<()> {
         self.summary(out)?;
         self.write_observations(out, true)?;
+        self.directions(out)?;
         let id = self.group.id;
         writeln!(out, "  View with pikanix plan report --check {id}")?;
         Ok(())
@@ -516,6 +572,7 @@ pub(super) fn preview_check(
     )?;
     if let Some(check) = &saved {
         check.progress(out)?;
+        check.directions(out)?;
         writeln!(
             out,
             "Only pending owner steps can run. See pikanix plan report --check {}",

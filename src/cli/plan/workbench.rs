@@ -194,16 +194,12 @@ fn review_task(
         task.request.scope,
         task.request.acceptance,
     )?;
+    // A group must keep its original boot, baseline and review path.
+    let grouped = history::group_review(out, snapshot, task)?;
     if task.status() == Status::NeedsReview {
         crate::cli::task::review_hint(out, task)?;
-    } else if let Some(group) = snapshot
-        .checks
-        .iter()
-        .find(|g| g.steps.iter().any(|s| s.0 == task.id))
-    {
-        // A group must keep its original boot, baseline and review path.
-        writeln!(out, "Review with pikanix plan report --check {}", group.id)?;
-    } else if matches!(plan::next(task), Next::Run)
+    } else if !grouped
+        && matches!(plan::next(task), Next::Run)
         && task.context.agent.is_none()
         && let Ok(cap) = plan::resolve_scope(task)
     {

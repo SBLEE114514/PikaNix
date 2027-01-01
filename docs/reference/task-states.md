@@ -44,6 +44,8 @@
 
 所以「blocked」不是"出错了"，而是"系统拒绝替你决定"。`plan resume` 遇到 blocked 时不会改跑更早的一组（`src/cli/plan/history.rs:402-411`、`:548-554`）。
 
+工作台和 `plan report` 在 `Next for task` 行给出同一条命令。已核验项查看原操作，尚未开始的项按原组接续，未核验就封存的项只查历史。阻塞项沿用下方的 `Next`，例如暂停后按当前交接序号恢复，丢失回执时先查原作业，完成交接后先核对当前许可。
+
 ## 规划视角的下一步（`Next`，`src/application/plan.rs:28-50`）
 
 `Run`（可直接执行）· `Manual`（需要人写记录）· `Review`（可验收）· `Reconcile`（交接后只读核对）· `Inspect`（先查原作业）· `Stopped`（已暂停/结束）。计划预览和 `plan run` 的阻塞提示都来自这一处，不是另写的规则。

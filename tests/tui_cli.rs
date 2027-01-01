@@ -87,6 +87,21 @@ fn offline_frame_shows_check_progress_and_task_states_in_saved_order() {
     let blocked = "Unknown (no verified executor result). Inspect pikanix task show 3.";
     assert!(state.ok(&["plan", "report", "--last"]).contains(blocked));
     assert!(frame.contains(blocked), "{frame}");
+    for (group, task, command) in [
+        ("1", 1, "pikanix action show 1 inspect"),
+        ("2", 2, "pikanix plan resume 2"),
+        ("2", 3, "pikanix task resume 3 --after 1"),
+        ("2", 4, "pikanix task show 4"),
+    ] {
+        let next = format!("Next for task #{task}   {command}");
+        let report = state.ok(&["plan", "report", "--check", group]);
+        let selected = state.ok(&["tui", "--review", &task.to_string()]);
+        assert!(selected.contains(&next), "{selected}");
+        assert!(
+            report.contains(&next) && frame.contains(&next),
+            "{report}\n{frame}"
+        );
+    }
     assert!(!frame.contains("Choose a number") && !frame.contains('\x1b'));
     assert_eq!(fs::read(state.file()).unwrap(), saved);
 }
@@ -212,6 +227,52 @@ fn unresolved_review_keeps_the_original_action_and_never_offers_dispatch() {
             !frame.contains("capability run") && !frame.contains("Approve:"),
             "{frame}"
         );
+        assert_eq!(fs::read(state.file()).unwrap(), saved);
+    }
+}
+
+#[test]
+fn blocked_check_points_to_the_original_action_and_never_to_a_new_run() {
+    let state = with_fixture(include_str!("fixtures/tasks-v5-diagnostic.json"));
+    let mut data: Value = serde_json::from_slice(&fs::read(state.file()).unwrap()).unwrap();
+    let original: Value = serde_json::from_str(include_str!("fixtures/tasks-v3.json")).unwrap();
+    data["version"] = json!(6);
+    for key in ["scope", "progress", "status", "executor"] {
+        data["tasks"][0][key] = original["tasks"][0][key].clone();
+    }
+    data["tasks"][0]["authority"] = json!({"revision":0,"approval":null});
+    data["checks"] = json!([{"id":1,"steps":[
+        {"task":1,"capability":"nixos.current-system","version":"1"}
+    ]}]);
+    fs::write(state.file(), data.to_string()).unwrap();
+
+    for (after, command) in [
+        (false, "pikanix action show 1 before"),
+        (
+            true,
+            "pikanix policy explain 1 nixos.current-system --version 1",
+        ),
+    ] {
+        if after {
+            state.ok(&["task", "handoff", "1", "--after", "0"]);
+        }
+        let saved = fs::read(state.file()).unwrap();
+        let next = format!("Next for task #1   {command}");
+        let report = state.ok(&["plan", "report", "--last"]);
+        let frame = state.ok(FRAME);
+        let preview = state.ok(&["tui", "--preview", "nixos.current-system@1"]);
+        let selected = state.ok(&["tui", "--review", "1"]);
+        assert!(selected.contains(&next), "{selected}");
+        for view in [&report, &frame, &preview] {
+            assert!(view.contains("1 blocked") && view.contains(&next), "{view}");
+            assert!(
+                !view.contains("capability run") && !view.contains("plan resume"),
+                "{view}"
+            );
+            if after {
+                assert!(view.contains("capability reconcile 1 before"), "{view}");
+            }
+        }
         assert_eq!(fs::read(state.file()).unwrap(), saved);
     }
 }

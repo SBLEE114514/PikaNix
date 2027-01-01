@@ -17,7 +17,7 @@
 | 默认三项系统检查与检查组历史 | 已实现。`plan check`、`plan history`、`plan report`、`plan resume`、`plan diff`，含离线 `--json` 摘要。 | [用 PikaNix 检查系统](./guide/diagnostics.md) |
 | 单项检查与同范围历史对比 | 本地已实现。用 `plan check --pick` 选择一项并接续匹配的未完成单项组，用 `plan diff --previous [GROUP]` 离线选择最近的同范围普通组。 | [系统检查](./guide/diagnostics.md) |
 | 程序位置与闭包引用链 | 本地已实现。`env which` 查看当前 PATH 的首个可执行文件，`plan why` 解释已有闭包导出中的一条最短引用链。 | [程序位置](./guide/environments.md#先看终端里的程序来自哪里) · [闭包引用链](./system/changes.md#解释为什么包含某个输出) |
-| PikaAgent 终端工作台 | `pikanix tui --once --plain` 离线显示检查组、逐项进度和任务状态。首次查看不创建状态目录。`tui --operations` 列出能力，`tui --preview 能力名@版本` 只预览目标、范围、效果与许可。`tui --review [任务号]` 只读审阅。交互式 `pikanix tui` 可查看变更、逐项批准与接续检查、审阅并执行独立的手工计划任务或确认暂停。 | [快速演示](./guide/quick-demo.md#reopen-the-work) |
+| PikaAgent 终端工作台 | `pikanix tui --once --plain` 离线显示检查组、逐项进度和任务状态。首次查看不创建状态目录。`tui --operations` 列出能力，`tui --preview 能力名@版本` 只预览目标、范围、效果与许可。`tui --review [任务号]` 只读审阅。看板和任务详情沿用 `plan report` 的逐项恢复命令。交互式 `pikanix tui` 可查看变更、逐项批准与接续检查、审阅并执行独立的手工计划任务或确认暂停。 | [快速演示](./guide/quick-demo.md#reopen-the-work) |
 | 本地计划与工作流 | 已实现。计划文件、`workflow register/show/start/check`，工作流格式 1。启动需手动执行命令，没有定时触发。 | [本地计划与工作流](./guide/plans.md) |
 | 第三方 JSON 提案审阅 | 已实现，仅限手工交换数据。没有受管接入、安装或隔离第三方客户端。 | [审阅第三方 Agent 的建议](./guide/proposals.md) |
 | 可选本地模型建议 | 已实现，须显式指定本地 GGUF。只预览建议或调整只读步骤顺序，不创建任务、不授予权限。 | [可选的本地模型排序](./guide/plans.md#可选的本地模型排序) |
