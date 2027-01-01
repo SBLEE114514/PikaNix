@@ -186,6 +186,27 @@ pub(super) fn sources(out: &mut impl Write, [first, second]: &[Installed; 2]) ->
     Ok(())
 }
 
+#[test]
+fn matching_declarations_do_not_verify_effective_build_inputs() {
+    let outputs = ["first", "second"].map(|name| Installed {
+        config: serde_json::from_value(serde_json::json!({
+            "schema": 1,
+            "system": format!("/nix/store/11111111111111111111111111111111-nixos-system-{name}"),
+            "packages": [], "services": {},
+            "boot": {"kernel": "/nix/store/22222222222222222222222222222222-kernel",
+                     "initrd": null, "loader": "other"}
+        }))
+        .unwrap(),
+        revision: Some("a".repeat(40)),
+        lock: Some("1".repeat(64)),
+    });
+    let mut out = Vec::new();
+    sources(&mut out, &outputs).unwrap();
+    let text = String::from_utf8(out).unwrap();
+    assert!(text.contains("Revision: match. Lock digest: match."));
+    assert!(text.contains("Current checkout and effective build inputs: unverified."));
+}
+
 pub(super) fn installed(
     out: &mut impl Write,
     before: &Path,

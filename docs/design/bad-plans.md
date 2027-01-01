@@ -6,6 +6,8 @@
 
 每条都来自代码、测试或已归档的真实走查。**没有来源的案例不写在这里。** 状态只有两种：已被规则拦住、未被拦住（待补规则）。
 
+运行 `cargo test --locked --test bad_plans` 复现[八个编号案例](../../tests/bad_plans.rs)。单独核对一条时，在命令末尾加对应编号，如 `bad_plan_0005`。0001 和 0008 的测试只覆盖可以强制的边界。
+
 ---
 
 ## 0001 · 用自由文本写"禁止构建"
@@ -47,7 +49,7 @@
 ## 0005 · 用旧交接序号提交结果
 
 - **输入**：任务已 `task handoff 1 --after 0`（序号变 1），旧的执行实例仍带 `--handoff 0` 提交。
-- **实际输出**：`stale handoff sequence`，写入被拒。
+- 用旧序号批准或再次交接，CLI 报 `stale handoff sequence`。执行器内部拒绝旧序号核对请求的原因是 `owner, task or handoff mismatch`。两种请求都不能写入。
 - **期望行为**：新执行者重新核对并要求新批准，旧实例的迟到写入永远进不来。
 - **来源**：`src/domain/task.rs:204`、`src/application/execution.rs:317`、`tests/authority_cli.rs:42-70`。
 - **状态**：已被规则拦住。
@@ -65,20 +67,20 @@
 ## 0007 · 未决操作上换一个新编号重试
 
 - **输入**：受管操作已派发但回执缺失（`NeedsReview`），用户新建操作名再跑一次同样的能力。
-- **实际输出**：`unresolved action requires handoff and reconciliation`，或计划预览直接给出原操作编号并拒绝重放。
+- 交接前，新旧两个编号在执行器内部都被 `outstanding operation; inspect before handoff` 拦住。交接后尝试派发，新编号触发 `not eligible to begin work`，原编号触发 `unresolved action requires handoff and reconciliation`。网关把这些内部错误统一为 `Denied`。计划预览保留原操作编号。
 - **期望行为**：先 `task handoff --after N` 冻结旧实例，再 `capability reconcile` 只读核对；真正的重试要先证明上次未执行。
-- **来源**：`src/application/execution.rs:434`、`gateway.rs:218`（"Do not replay."）、`tests/plan_cli.rs:147`。
+- 见 `src/domain/policy.rs:117`、`src/application/execution.rs:430-447` 和[执行器测试](../../src/application/execution/tests.rs)中的 `lost_result_needs_explicit_fencing_and_readonly_reconciliation`。
 - **状态**：已被规则拦住。
 - **复现**：`cargo test --test plan_cli unresolved_managed_work_keeps_its_original_action_and_never_suggests_replay`
 
 ## 0008 · 拿声明里的提交号断言"构建可复现"
 
-- **输入**：读到 `pikanix-declarations.json` 的 `configurationRevision=g…` 与 `lockSha256=h…`，据此认为运行系统就是这份源码构建的。
+- 读到 `pikanix-declarations.json` 的 `configurationRevision=a…` 与 `lockSha256=1…`，据此认为运行系统就是这份源码构建的。
 - **实际输出**：这两个值只是**构建时写进去的声明**。工作树有未提交改动、输入被覆盖或构建参数不同，结论就是错的，而且看不出错。
 - **期望行为**：目前**没有拦截**。声明只能证明声明内容；要复查来源需独立核对主机仓库、锁文件和实际构建参数。
 - **来源**：`docs/system/changes.md`（"从本机系统产物读取声明"一节）、`nix/module.nix:138-146`。
 - **状态**：**未被拦住（待补规则）**——属于"证据的证明力"问题，不是校验器能解决的。
-- **复现**：无自动化用例；只能在启用 `declarations.enable` 的主机上手工核对。
+- `bad_plan_0008` 验证本地声明副本不能作为 `--from-store` 的系统产物。运行 `cargo test --locked --lib matching_declarations_do_not_verify_effective_build_inputs`，核对两个标识相同时仍显示实际构建输入未经核实。构建来源仍需独立核对。
 
 ---
 

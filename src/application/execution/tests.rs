@@ -503,7 +503,13 @@ fn lost_result_needs_explicit_fencing_and_readonly_reconciliation() {
     host.lost.set(true);
     assert!(f.run(&host).is_err());
     assert_eq!(f.task().status(), Status::NeedsReview);
-    assert!(f.run(&host).is_err());
+    for name in ["renamed", "inspect"] {
+        f.call.action = name.into();
+        assert_eq!(
+            f.run(&host).unwrap_err().to_string(),
+            "outstanding operation; inspect before handoff"
+        );
+    }
     host.lost.set(false);
     f.call.mode = Mode::Reconcile;
     assert!(f.run(&host).is_err());
@@ -516,8 +522,24 @@ fn lost_result_needs_explicit_fencing_and_readonly_reconciliation() {
             },
         )
         .unwrap();
-    assert!(f.run(&host).is_err());
+    assert_eq!(
+        f.run(&host).unwrap_err().to_string(),
+        "owner, task or handoff mismatch"
+    );
     f.call.handoff = 1;
+    f.call.mode = Mode::Run;
+    f.call.action = "renamed".into();
+    assert_eq!(
+        f.run(&host).unwrap_err().to_string(),
+        "not eligible to begin work"
+    );
+    f.call.action = "inspect".into();
+    assert_eq!(
+        f.run(&host).unwrap_err().to_string(),
+        "unresolved action requires handoff and reconciliation"
+    );
+    assert_eq!(host.calls.get(), 1);
+    f.call.mode = Mode::Reconcile;
     assert_eq!(f.run(&host).unwrap(), "Reconciled");
     assert_eq!(host.calls.get(), 1);
     assert_eq!(host.checks.get(), 1);

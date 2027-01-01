@@ -22,10 +22,11 @@
 - P2 A1 `status --next` 与 `task show` 共用下一步命令 → `cargo test --locked --test status_cli` 逐字核对六种 `Next`、首次查看和已核对仍未知的回执。
 - P2 A2 `status` 首三行区分有问题、无问题和含未知结果的步骤 → `cargo test --locked --test check_diff_cli status_` 核对空记录、全核验及混合缺口的快照。
 - P2 A3 通过单项 `plan check --reuse` 直接读到运行系统路径，无需传递计划文件和编号 → `cargo test --locked --test compare_cli seven_manual_steps_collapse_to_three` 核对离线结果，再用 `vm-test` 同名场景比对七步手工路径和三次调用。
+- P4 C1 八个坏计划按文档编号核对实际拒绝和证据限制 → `cargo test --locked --test bad_plans`，另用执行器测试核对交接前后均未重放。
 
 ## 下一步
 
-- P3 未点名，按顺序进入 P4 C1，为八个已记录的坏计划补拒绝或证据边界测试。
+- P4 C2 对旧任务夹具做读写往返和非法字段、类型、跨版本值的拒绝测试。
 
 ## 未决问题
 
@@ -33,7 +34,7 @@
 
 ## 本轮验证
 
-A3 对照受管操作的核验证据和最近一组的 `Result` 行。带有相同基线却缺回执时，报告保留未知。下表仅记录 P13–P17 的验证结果。
+C1 覆盖八例。0001 只读限制必须显式选择，0008 的声明标识不能证明实际构建输入。下表仅记录 P13–P17 的验证结果。
 
 | 检查 | 当前工作区结果 |
 | --- | --- |
