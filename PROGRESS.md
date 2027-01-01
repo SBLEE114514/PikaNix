@@ -23,10 +23,11 @@
 - P2 A2 `status` 首三行区分有问题、无问题和含未知结果的步骤 → `cargo test --locked --test check_diff_cli status_` 核对空记录、全核验及混合缺口的快照。
 - P2 A3 通过单项 `plan check --reuse` 直接读到运行系统路径，无需传递计划文件和编号 → `cargo test --locked --test compare_cli seven_manual_steps_collapse_to_three` 核对离线结果，再用 `vm-test` 同名场景比对七步手工路径和三次调用。
 - P4 C1 八个坏计划按文档编号核对实际拒绝和证据限制 → `cargo test --locked --test bad_plans`，另用执行器测试核对交接前后均未重放。
+- P4 C2 五份旧任务夹具和十二种合法手工回执、核验组合直升 v10 → `cargo test --locked --test migration_cli` 比较完整语义和备份原字节，断言非法输入读写均失败。
 
 ## 下一步
 
-- P4 C2 对旧任务夹具做读写往返和非法字段、类型、跨版本值的拒绝测试。
+- P4 C3 在真实写入中途发送 `SIGKILL`，核对重开、去重和备份。
 
 ## 未决问题
 
@@ -34,7 +35,7 @@
 
 ## 本轮验证
 
-C1 覆盖八例。0001 只读限制必须显式选择，0008 的声明标识不能证明实际构建输入。下表仅记录 P13–P17 的验证结果。
+C2 在独立临时目录核对 v1–v5 的往返性质和跨版本拒绝条件，无新依赖或格式变更。下表仅记录 P13–P17 的验证结果。
 
 | 检查 | 当前工作区结果 |
 | --- | --- |
