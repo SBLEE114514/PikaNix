@@ -249,7 +249,7 @@ Longer-term goals include desktop integration, managed third-party clients, serv
 
 ## Documentation
 
-The [documentation index](./docs/README.md) maps which page is authoritative for which question and organizes the Chinese guides by role. The guides themselves are written in Chinese.
+Start with the English [capability registry](./docs/reference/capabilities.en.md), [task states and next steps](./docs/reference/task-states.en.md) or [minimal checks](./docs/design/minimal-checks.en.md). The [documentation index](./docs/README.md) identifies the authoritative pages and organizes the Chinese guides by role.
 
 - **What works today** · [Implementation status](./docs/status.md) · [Capability registry](./docs/reference/capabilities.md) · [Versions and compatibility](./docs/reference/compat.md)
 - **Daily use** · [Diagnostics](./docs/guide/diagnostics.md) · [Plans and workflows](./docs/guide/plans.md) · [Tool trials](./docs/guide/environments.md)

@@ -13,17 +13,17 @@ p=./target/debug/pikanix
 "$p" status                    # 读进度与执行器状态，首次运行不创建状态目录
 ```
 
-预览显示 `System: blocked or unavailable` 时，先检查本账号的模块配置和系统许可。没有配置模块也可以查看检查范围。
+预览显示 `NixOS: unknown` 时，先检查本账号的模块配置和系统许可。没有配置模块也可以查看检查范围。
 
 ## 每项看哪个字段
 
 | 跑什么 | 看什么 | 什么叫通过 | 什么叫 blocked / 未知 |
 | --- | --- | --- | --- |
-| `plan check --preview` | 三个检查的名称、`Scope`、`Effect`、当前许可 | 三项都能列出范围与许可 | 显示 `unknown` 表示无法核实权限，不代表检查失败 |
+| `plan check --preview` | 三个检查的名称、范围、效果、`NixOS` 和 `Manual` | 三项都能列出范围与许可 | 显示 `unknown` 表示无法核实权限，尚未运行检查 |
 | `status` | 最近一组检查的进度、执行器套接字 | 空白账号显示 `No saved checks`，有历史时可回看上次结果 | `blocked` 表示需要人工核对 |
-| `plan report --last --json` | `progress.{verified,pending,blocked}` | 有出口码 0 且能解析 | 没有记录时返回非零且不输出报告 |
+| `plan report --last --json` | `progress.{verified,pending,blocked,closed_without_verification}` | 退出码为 0 且能解析 | 没有记录时返回非零且不输出报告 |
 | `task show N` | `Status`、`Handoff`、`Attempt` 行 | `Status` 与[状态表](../reference/task-states.md)对得上 | `NeedsReview` 表示结果未知，禁止重放 |
-| `action show N 操作名` | `Receipt:`、`Verification:`、`Source` | 核验行引用同一次尝试的回执 | `Receipt: Unknown` 且无核验行 = 待核实 |
+| `action show N 操作名` | `Receipt:`、`Verification:`、`Source` | 核验行引用同一次尝试的回执 | `Receipt: Unknown` 且 `Verification: none` 表示待核实 |
 
 ## 一段可复制的状态机回路
 
@@ -32,7 +32,8 @@ p=./target/debug/pikanix
 ```sh
 (
   set -eu
-  export XDG_STATE_HOME=$(mktemp -d)
+  XDG_STATE_HOME=$(mktemp -d)
+  export XDG_STATE_HOME
   p=./target/debug/pikanix
   id=$("$p" task create --goal 验证状态机 --scope ./ --constraint 仅本机 --acceptance 走完四态)
   "$p" action begin "$id" build --capability project.build --capability-version 1 --baseline rev-1

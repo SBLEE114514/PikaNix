@@ -28,10 +28,11 @@
 - P4 C4 在 CI 核对相对链接、锚点、能力表行数及每项版本和范围 → `python3 -B tools/test_check_docs.py -v` 验证断链和登记错误会被拒绝，构建后用 `python3 tools/check_docs.py ./target/debug/pikanix` 核对仓库。
 - P5 I1 用 `proposal review --json` 读取整份提案的接受或拒绝结论 → `cargo test --locked --test proposal_cli` 核对完整对象、退出码、隐私边界和原有人读行为。
 - P5 I2 逐项说明[JSON 输出与披露范围](./docs/reference/json-output.md) → `cargo test --locked --test proposal_cli --test check_diff_cli --test tracked_checks_cli` 核对结论、摘要和嵌套报告的实际字段。
+- P6 E1 英文 README 链接[能力表](./docs/reference/capabilities.en.md)、[任务状态](./docs/reference/task-states.en.md)和[最小验证清单](./docs/design/minimal-checks.en.md) → 比对 `capability list` 的版本与范围，并在临时目录复现四态及 `missing receipt` 拒绝。
 
 ## 下一步
 
-- P6 E1 补齐能力登记、任务状态和最小验证清单的英文版，并从英文 README 链接。
+- P6 E2 在英文 README 首屏展示可直接运行的只读预览和实测输出。
 
 ## 未决问题
 
@@ -39,7 +40,7 @@
 
 ## 本轮验证
 
-I2 对照序列化代码和报告测试核对可见字段，只更新文档。下表仅记录 P13–P17 的验证结果。
+E1 对照 CLI 实际字段校对双语清单，能力登记仍以中文原页为准。下表仅记录 P13–P17 的验证结果。
 
 | 检查 | 当前工作区结果 |
 | --- | --- |
