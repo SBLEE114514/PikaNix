@@ -382,7 +382,7 @@ fn corrupt_v10_and_newer_versions_are_rejected_without_rewriting() {
         .unwrap()
         .remove("declarations");
     let mut newer = valid.clone();
-    newer["version"] = 11.into();
+    newer["version"] = 12.into();
     for (bad, expected) in [
         (bad_pin, "unsupported capability pin"),
         (wrong_resource, "unsupported capability pin"),
@@ -390,7 +390,7 @@ fn corrupt_v10_and_newer_versions_are_rejected_without_rewriting() {
             missing_declarations,
             "declarations do not match storage version",
         ),
-        (newer, "unsupported task storage version 11"),
+        (newer, "unsupported task storage version 12"),
     ] {
         let bytes = serde_json::to_vec(&bad).unwrap();
         fs::write(store.dir.join(STATE), &bytes).unwrap();

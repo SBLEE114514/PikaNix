@@ -222,7 +222,7 @@ If a receipt is missing, inspect the original job before retrying. Follow [recon
 
 Tasks live in `$XDG_STATE_HOME/pikanix/tasks.json`. If the variable is unset or relative, the directory defaults to `~/.local/state/pikanix/`. Workflows use `workflows.json` there. Save plan files separately. Keep secrets out of arguments and evidence.
 
-Task storage upgrades on demand, up to v10. Saving yq-go rules, approvals, managed trial records or declarations moves the store to v10; older clients cannot open that task store. The [administrator journal](./docs/system/boot.md#日志与兼容) upgrades independently. Update the CLI, module and executor together for execution protocol v2. Before upgrading or rolling back, stop writes and preserve the entire state directory and plans. See the [version and compatibility guide](./docs/reference/compat.md#回退时要知道的事) to inspect backup copies without replaying work.
+Task storage upgrades on demand, up to v11. Saving yq-go rules, approvals, managed trial records or declarations requires v10. Saving a failed service’s restart count or exit time requires v11. Older clients reject unsupported versions. The [administrator journal](./docs/system/boot.md#日志与兼容) upgrades independently. Update the CLI, module and executor together for execution protocol v2. Before upgrading or rolling back, stop writes and preserve the entire state directory and plans. See the [version and compatibility guide](./docs/reference/compat.md#回退时要知道的事) to inspect backup copies without replaying work.
 
 </details>
 

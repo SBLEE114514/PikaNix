@@ -403,11 +403,19 @@
         assert "next boot: unknown" in generations, generations
 
     with subtest("diagnosis names a failed system service without restarting it"):
+        # Leave a v10 store with no change to the diagnostic grants.
+        alice("policy set nix.try-yq-go --version 1 --decision deny")
+        alice("policy remove nix.try-yq-go --version 1")
         machine.fail("systemctl start pikanix-broken.service")
         try:
             machine.succeed("systemctl is-failed --quiet pikanix-broken.service")
             failures = diagnostic("systemd.failed-services")
-            assert "pikanix-broken.service: exit-code" in failures, failures
+            exited = machine.succeed("systemctl show pikanix-broken.service --timestamp=unix -p ExecMainExitTimestamp --value").strip()
+            assert exited.startswith("@") and int(exited[1:]) > 0, exited
+            assert f"pikanix-broken.service: exit-code NRestarts=0 ExecMainExitTimestamp={exited}" in failures, failures
+            assert json.loads(machine.succeed(f"cat {tasks_file}"))["version"] == 11
+            backup = tasks_file.removesuffix(".json") + ".v10.json.bak"
+            assert json.loads(machine.succeed(f"cat {backup}"))["version"] == 10
             assert "pikanix-private-description" not in failures
             machine.succeed("systemctl is-failed --quiet pikanix-broken.service")
         finally:

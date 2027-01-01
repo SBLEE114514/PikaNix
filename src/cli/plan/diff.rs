@@ -709,7 +709,7 @@ mod tests {
             total,
             units: names
                 .iter()
-                .map(|s| (s.to_string(), ServiceResult::Unknown))
+                .map(|s| (s.to_string(), ServiceResult::Unknown.into()))
                 .collect(),
         };
         let full = listed(1, &["a.service"]);

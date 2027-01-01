@@ -32,10 +32,11 @@
 - 修复 [E1 首跑](https://github.com/SBLEE114514/PikaNix/actions/runs/53094857622)中测试目录撞名 → `cargo test --locked --test evidence_cli` 用同一时间戳创建两份隔离状态，核对写入和清理互不影响。
 - P6 E2 英文 README 首屏提供单命令只读演示 → `cargo run --quiet --locked -- plan check --preview` 在无策略的新账号下复核三项操作、许可和原样输出，不创建状态目录。
 - P3 [ADR 0003](./docs/adr/0003-diagnostic-evidence.md) 确定诊断观测的兼容边界 → 核对旧库只读、按需升级、原字节备份、中断恢复和回退条件。
+- P3 N2 本机失败服务详情显示结果、重启次数与主进程退出时间 → `cargo test --locked --test check_diff_cli service_` 核对旧记录、离线详情、脱敏摘要与中断备份。
 
 ## 下一步
 
-- 实施 N2 的失败服务观测，验证 v11 后再做 N1 的 GC 根计数。
+- N2 的 CI 通过后实施 N1，仅统计可核实的持久 GC 根，保持 `reclaimable=unknown`。
 - N3 先提交软件来源查询 ADR，等待作者批准后再实现。禁止进入 P7。
 
 ## 未决问题
@@ -44,7 +45,7 @@
 
 ## 本轮验证
 
-作者已接受 ADR 0003。此次仅登记决定，尚未改变任务记录。下表仅记录 P13–P17 的验证结果。
+N2 用 `cargo test --locked --lib failure_metrics` 核对数值缺失、身份错配和状态变化，在隔离执行器中对照 systemd 并核对 v10 备份。下表仅记录 P13–P17 的验证结果。
 
 | 检查 | 当前工作区结果 |
 | --- | --- |

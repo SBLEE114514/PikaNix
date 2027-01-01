@@ -23,7 +23,7 @@ pub(crate) enum Facts {
     },
     FailedServices {
         total: usize,
-        units: Vec<(String, ServiceResult)>,
+        units: Vec<(String, Failure)>,
     },
     Space {
         root: Option<Capacity>,
@@ -57,6 +57,29 @@ pub(crate) enum CriticalState {
     Masked,
     Changing,
     Unknown,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Failure {
+    pub result: ServiceResult,
+    pub n_restarts: Option<u32>,
+    pub exec_main_exit_unix_s: Option<std::num::NonZeroU64>,
+}
+
+impl Failure {
+    pub(crate) fn has_metrics(self) -> bool {
+        self.n_restarts.is_some() || self.exec_main_exit_unix_s.is_some()
+    }
+}
+
+impl From<ServiceResult> for Failure {
+    fn from(result: ServiceResult) -> Self {
+        Self {
+            result,
+            n_restarts: None,
+            exec_main_exit_unix_s: None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -121,6 +144,10 @@ impl Capacity {
 }
 
 impl Facts {
+    pub(crate) fn has_service_metrics(&self) -> bool {
+        matches!(self, Self::FailedServices { units, .. } if units.iter().any(|(_, f)| f.has_metrics()))
+    }
+
     pub(crate) fn reference(&self, task: u64, intent: &Intent) -> String {
         let mut reference = format!(
             "pikanix:report:v1:{task}/{} | {}",
@@ -185,9 +212,23 @@ impl Facts {
                     && valid_critical_units(units.iter().map(|(name, _)| name.as_str()))
             }
             (Capability::FailedServices, Self::FailedServices { total, units }) => {
+                // Legacy pairs can contain duplicate names. Never attach two
+                // sets of metrics to the same unit in a new observation.
+                let detailed = self.has_service_metrics();
+                let mut seen = std::collections::BTreeSet::new();
                 units.len() <= MAX_FAILED_UNITS
                     && units.len() <= *total
-                    && units.iter().all(|(unit, _)| valid_service(unit))
+                    && units.iter().all(|(unit, failure)| {
+                        valid_service(unit)
+                            && (!detailed || seen.insert(unit))
+                            && (!failure.has_metrics()
+                                || !matches!(
+                                    failure.result,
+                                    ServiceResult::Inactive
+                                        | ServiceResult::Active
+                                        | ServiceResult::Changed
+                                ))
+                    })
             }
             (Capability::Space, Self::Space { root, store, .. }) => root
                 .iter()

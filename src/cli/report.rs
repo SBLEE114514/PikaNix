@@ -124,8 +124,17 @@ fn body(baseline: &str, facts: &Facts) -> String {
                 return "No failed system services".into();
             }
             let mut text = format!("Failed system services at initial check: {total}");
-            for (unit, result) in units {
-                text.push_str(&format!(" | {unit}: {}", service_result(result)));
+            for (unit, failure) in units {
+                let count = failure
+                    .n_restarts
+                    .map_or_else(|| "unknown".into(), |n| n.to_string());
+                let exit = failure
+                    .exec_main_exit_unix_s
+                    .map_or_else(|| "unknown".into(), |t| format!("@{t}"));
+                text.push_str(&format!(
+                    " | {unit}: {} NRestarts={count} ExecMainExitTimestamp={exit}",
+                    service_result(&failure.result)
+                ));
             }
             if units.len() < *total {
                 text.push_str(&format!(
@@ -339,13 +348,13 @@ mod tests {
         let facts = Facts::FailedServices {
             total: 3,
             units: vec![
-                ("a.service".into(), ServiceResult::ExitCode),
-                ("b.service".into(), ServiceResult::Unknown),
+                ("a.service".into(), ServiceResult::ExitCode.into()),
+                ("b.service".into(), ServiceResult::Unknown.into()),
             ],
         };
         assert_eq!(
             detail("a", &facts),
-            "running=a | Failed system services at initial check: 3 | a.service: exit-code | b.service: unknown | 1 omitted (limit or unsupported name)"
+            "running=a | Failed system services at initial check: 3 | a.service: exit-code NRestarts=unknown ExecMainExitTimestamp=unknown | b.service: unknown NRestarts=unknown ExecMainExitTimestamp=unknown | 1 omitted (limit or unsupported name)"
         );
         assert!(summary("a", &facts).contains("Check affected units locally."));
         assert_eq!(

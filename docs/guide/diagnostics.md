@@ -157,7 +157,7 @@ criticalServices = [ "sshd.service" "systemd-journald.service" ];
 | 能力与任务范围 | 重点看什么 | 遇到未知怎么办 |
 | --- | --- | --- |
 | `nixos.system-generations@1` · `nixos:system-generations` | 比较本次启动的系统、当前运行系统和系统配置档。若不同，重启前先核对变更。 | 在操作详情中查看三个路径、能读到的代际编号和启动候选。 |
-| `systemd.failed-services@1` · `systemd:failed-services` | 统计首次查询时失败的系统服务，列出最多十个可安全识别的单元和 systemd 的 `Result`，例如 `exit-code`、`timeout`。 | 列表与详情间状态可能改变。用 `systemctl --system status 单元名` 在本机继续查。诊断不读完整日志，不保留或展示单元描述。 |
+| `systemd.failed-services@1` · `systemd:failed-services` | 统计首次查询时失败的系统服务，列出最多十个可安全识别的单元。`exit-code` 等结果来自 `Result`。`NRestarts=0` 表示读到的重启次数为零，`ExecMainExitTimestamp=@1700000001` 表示主进程最近退出的 Unix 秒数。 | 列表与详情间状态可能改变。旧记录、字段缺失或状态已变化时，相应数值显示 `unknown`。可在本机用 `systemctl --system status 单元名` 继续查。诊断不读日志、配置内容或进程参数，不保留或展示单元描述。 |
 | `systemd.critical-services@1` · `systemd:critical-services` | 逐个查看[指定服务的状态](#检查指定的关键服务)，包括没有出现在失败列表中的服务。 | 核对当前代际的名单和单元全名，必要时单独复查。 |
 | `nix.store-space@1` · `nix:store-space` | 分别显示 `/` 和 `/nix/store` 所在文件系统的总量、普通用户可用量。可用不足 10% 标记 `low-space=yes`。 | 两个路径可能共用文件系统，不能把容量相加。Store 扫描未完成会显示 `unknown`，检查本身不会清理文件。 |
 

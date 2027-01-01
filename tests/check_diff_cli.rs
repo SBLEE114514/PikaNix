@@ -931,3 +931,97 @@ fn status_preserves_gaps_alongside_known_issues_and_skipped_steps() {
     );
     assert_eq!(fs::read(s.file()).unwrap(), bytes);
 }
+
+#[test]
+fn failed_service_details_are_versioned_local_and_preserved_on_edit() {
+    let s = State::new();
+    let mut data = verified_groups(&s);
+    data["version"] = 10.into();
+    data["declarations"] = json!([]);
+    let bytes = save(&s, &data);
+    let action = ["action", "show", "4", "inspect"];
+    let report = ["plan", "report", "--last", "--json"];
+    let public = s.ok(&report);
+    let diff = s.ok(&["plan", "diff", "1", "2"]);
+    assert!(
+        s.ok(&action)
+            .contains("bravo.service: exit-code NRestarts=unknown ExecMainExitTimestamp=unknown")
+    );
+    assert_eq!(bytes, fs::read(s.file()).unwrap());
+
+    let unit = json!({"unit":"bravo.service","result":"exit-code","n_restarts":0,
+                      "exec_main_exit_unix_s":1700000001});
+    data["tasks"][3]["progress"]["actions"][0]["execution"]["facts"] =
+        json!({"v2":{"failed-services":{"total":1,"units":[unit]}}});
+    let forged = save(&s, &data);
+    s.fails(&action);
+    s.fails(common::CREATE);
+    assert_eq!(forged, fs::read(s.file()).unwrap());
+    data["version"] = 11.into();
+    save(&s, &data);
+    let detail = "bravo.service: exit-code NRestarts=0 ExecMainExitTimestamp=@1700000001";
+    assert!(s.ok(&action).contains(detail));
+    assert!(s.ok(&["plan", "report", "--last"]).contains(detail));
+    assert_eq!(public, s.ok(&report));
+    assert_eq!(diff, s.ok(&["plan", "diff", "1", "2"]));
+    s.ok(common::CREATE);
+    let saved: Value = serde_json::from_slice(&fs::read(s.file()).unwrap()).unwrap();
+    assert_eq!(saved["version"], 11);
+    assert_eq!(saved["tasks"][3], data["tasks"][3]);
+    assert_eq!(saved["tasks"][2], data["tasks"][2]);
+
+    let path = "/tasks/3/progress/actions/0/execution/facts/v2/failed-services/units/0";
+    let mut duplicate = data.clone();
+    duplicate["tasks"][3]["progress"]["actions"][0]["execution"]["facts"]["v2"]["failed-services"] =
+        json!({"total":2,"units":[unit,unit]});
+    duplicate.pointer_mut(path).unwrap()["n_restarts"] = 1.into();
+    save(&s, &duplicate);
+    s.fails(&report);
+    s.fails(common::CREATE);
+
+    data.pointer_mut(path).unwrap()["exec_main_exit_unix_s"] = Value::Null;
+    save(&s, &data);
+    assert!(
+        s.ok(&action)
+            .contains("NRestarts=0 ExecMainExitTimestamp=unknown")
+    );
+    for (key, bad) in [
+        ("result", json!("active")),
+        ("extra", json!(42)),
+        ("n_restarts", json!("0")),
+        ("n_restarts", Value::Null),
+        ("exec_main_exit_unix_s", json!(0)),
+        ("n_restarts", json!(-1)),
+    ] {
+        let mut changed = data.clone();
+        changed.pointer_mut(path).unwrap()[key] = bad;
+        let corrupt = save(&s, &changed);
+        s.fails(&action);
+        s.fails(common::CREATE);
+        assert_eq!(corrupt, fs::read(s.file()).unwrap());
+    }
+}
+
+#[test]
+fn interrupted_service_upgrade_reuses_only_a_matching_v10_backup() {
+    let s = State::new();
+    let mut data = verified_groups(&s);
+    data["version"] = 10.into();
+    data["declarations"] = json!([]);
+    let bytes = save(&s, &data);
+    let backup = s.file().with_file_name("tasks.v10.json.bak");
+    fs::copy(s.file(), &backup).unwrap();
+    fs::write(&backup, b"changed").unwrap();
+    s.fails(common::CREATE);
+    assert_eq!(bytes, fs::read(s.file()).unwrap());
+    assert_eq!(b"changed", fs::read(&backup).unwrap().as_slice());
+    fs::write(&backup, &bytes).unwrap();
+    s.ok(common::CREATE);
+    let upgraded: Value = serde_json::from_slice(&fs::read(s.file()).unwrap()).unwrap();
+    assert_eq!(upgraded["version"], 11);
+    assert_eq!(upgraded["tasks"].as_array().unwrap().len(), 6);
+    assert_eq!(bytes, fs::read(&backup).unwrap());
+    fs::remove_file(s.file()).unwrap();
+    s.fails(common::CREATE);
+    assert!(!s.file().exists());
+}

@@ -1,0 +1,5 @@
+Id=bravo.service
+NRestarts=0
+ExecMainExitTimestamp=@1700000001
+Result=exit-code
+ActiveState=failed

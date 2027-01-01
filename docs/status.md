@@ -15,7 +15,7 @@
 | 会话、规划归属与显式移交 | 已实现。`pika` 是唯一内置规划身份，移交不启动推理、不签发授权。 | [会话与任务移交](./guide/tasks.md#会话与任务移交) |
 | 用户长期规则与单次任务批准 | 已实现。`deny` > `ask` > `allow`，无匹配时询问，无法解释的规则拒绝执行。 | [长期规则与任务批准](./system/execution.md#长期规则与任务批准) |
 | 十项受管能力 | 已登记。用户服务重启、关键服务检查和工具试用默认关闭，需管理员在模块中按 UID 开放。 | [能力登记表](./reference/capabilities.md) |
-| 默认三项系统检查与检查组历史 | 已实现。`plan check`、`plan history`、`plan report`、`plan resume`、`plan diff`，含离线 `--json` 摘要。 | [用 PikaNix 检查系统](./guide/diagnostics.md) |
+| 默认三项系统检查与检查组历史 | 已实现。`plan check`、`plan history`、`plan report`、`plan resume`、`plan diff`，含离线 `--json` 摘要。失败服务的本机详情显示结果、重启次数和主进程最近退出时间，缺失值为 `unknown`。 | [用 PikaNix 检查系统](./guide/diagnostics.md) |
 | 单项检查与同范围历史对比 | 本地已实现。用 `plan check --pick` 选择一项并接续匹配的未完成单项组，用 `plan diff --previous [GROUP]` 离线选择最近的同范围普通组。 | [系统检查](./guide/diagnostics.md) |
 | 程序位置与闭包引用链 | 本地已实现。`env which` 查看当前 PATH 的首个可执行文件，`plan why` 解释已有闭包导出中的一条最短引用链。 | [程序位置](./guide/environments.md#先看终端里的程序来自哪里) · [闭包引用链](./system/changes.md#解释为什么包含某个输出) |
 | PikaAgent 终端工作台 | `pikanix tui --once --plain` 离线显示检查组、逐项进度和任务状态。首次查看不创建状态目录。`--once` 或 `--plain` 单独使用也只输出一帧，80 列可读，无颜色和图形边框。`tui --operations` 列出能力，`tui --preview 能力名@版本` 只预览目标、范围、效果与许可。`tui --review [任务号]` 只读审阅。看板和任务详情沿用 `plan report` 的逐项恢复命令。交互式 `pikanix tui` 可查看变更、逐项批准与接续检查、审阅并执行独立的手工计划任务或确认暂停。 | [快速演示](./guide/quick-demo.md#reopen-the-work) |

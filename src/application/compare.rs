@@ -179,7 +179,7 @@ pub(crate) fn difference<'a>(before: &'a Facts, after: &'a Facts) -> Result<Diff
             let units = rows
                 .into_iter()
                 .map(|(name, pair)| {
-                    let presence = match pair {
+                    let presence = match pair.map(|entry| entry.map(|f| f.result)) {
                         [Some(x), Some(y)] => Presence::Both(x, y),
                         [None, Some(y)] if omitted[0] == 0 => Presence::New(y),
                         [None, Some(y)] => Presence::UnknownBefore(y),

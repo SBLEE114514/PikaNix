@@ -1,8 +1,8 @@
 //! Query system failures without reading the journal. Only validated unit
-//! names and a small set of state and result codes leave the adapter.
+//! names, state and result codes, restart counts and exit times leave the adapter.
 use crate::application::execution::Dispatch;
 pub(super) use crate::domain::evidence::valid_service;
-use crate::domain::evidence::{Facts, MAX_FAILED_UNITS, ServiceResult};
+use crate::domain::evidence::{Facts, Failure, MAX_FAILED_UNITS, ServiceResult};
 use anyhow::{Context, Result, ensure};
 use rustix::fs::{OFlags, fcntl_setfl};
 use serde::Deserialize;
@@ -34,7 +34,8 @@ pub(super) fn inspect(system: &str, deadline: Instant, dispatch: &impl Dispatch)
         let args = [
             "--system",
             "show",
-            "--property=Id,ActiveState,Result",
+            "--timestamp=unix",
+            "--property=Id,ActiveState,Result,NRestarts,ExecMainExitTimestamp",
             "--",
             unit,
         ];
@@ -75,20 +76,23 @@ fn summarize(rows: &str, mut lookup: impl FnMut(&str) -> Result<String>) -> Resu
         .take(MAX_FAILED_UNITS)
     {
         let text = lookup(&row.unit)?;
-        let state = detail(&row.unit, &text).unwrap_or(ServiceResult::Unknown);
+        let state = detail(&row.unit, &text).unwrap_or_else(|| ServiceResult::Unknown.into());
         units.push((row.unit, state));
     }
     Ok(Facts::FailedServices { total, units })
 }
 
-fn detail(unit: &str, text: &str) -> Option<ServiceResult> {
+fn detail(unit: &str, text: &str) -> Option<Failure> {
     let (mut id, mut state, mut result) = (None, None, None);
+    let (mut restarts, mut exit) = (None, None);
     for line in text.lines() {
         let (field, value) = line.split_once('=')?;
         let target = match field {
             "Id" => &mut id,
             "ActiveState" => &mut state,
             "Result" => &mut result,
+            "NRestarts" => &mut restarts,
+            "ExecMainExitTimestamp" => &mut exit,
             _ => return None,
         };
         target.replace(value).is_none().then_some(())?;
@@ -96,23 +100,31 @@ fn detail(unit: &str, text: &str) -> Option<ServiceResult> {
     if id? != unit {
         return None;
     }
+    let digits = |value: &&str| value.bytes().all(|c| c.is_ascii_digit());
     match state? {
-        "inactive" => Some(ServiceResult::Inactive),
-        "active" => Some(ServiceResult::Active),
-        "activating" | "deactivating" | "reloading" => Some(ServiceResult::Changed),
-        "failed" => match result? {
-            "resources" => Some(ServiceResult::Resources),
-            "protocol" => Some(ServiceResult::Protocol),
-            "timeout" => Some(ServiceResult::Timeout),
-            "exit-code" => Some(ServiceResult::ExitCode),
-            "signal" => Some(ServiceResult::Signal),
-            "core-dump" => Some(ServiceResult::CoreDump),
-            "watchdog" => Some(ServiceResult::Watchdog),
-            "start-limit-hit" => Some(ServiceResult::StartLimitHit),
-            "oom-kill" => Some(ServiceResult::OomKill),
-            "exec-condition" => Some(ServiceResult::ExecCondition),
-            _ => None,
-        },
+        "inactive" => Some(ServiceResult::Inactive.into()),
+        "active" => Some(ServiceResult::Active.into()),
+        "activating" | "deactivating" | "reloading" => Some(ServiceResult::Changed.into()),
+        "failed" => Some(Failure {
+            result: match result.unwrap_or_default() {
+                "resources" => ServiceResult::Resources,
+                "protocol" => ServiceResult::Protocol,
+                "timeout" => ServiceResult::Timeout,
+                "exit-code" => ServiceResult::ExitCode,
+                "signal" => ServiceResult::Signal,
+                "core-dump" => ServiceResult::CoreDump,
+                "watchdog" => ServiceResult::Watchdog,
+                "start-limit-hit" => ServiceResult::StartLimitHit,
+                "oom-kill" => ServiceResult::OomKill,
+                "exec-condition" => ServiceResult::ExecCondition,
+                _ => ServiceResult::Unknown,
+            },
+            n_restarts: restarts.filter(digits).and_then(|v| v.parse().ok()),
+            exec_main_exit_unix_s: exit
+                .and_then(|v| v.strip_prefix('@'))
+                .filter(digits)
+                .and_then(|v| v.parse().ok()),
+        }),
         _ => None,
     }
 }
@@ -257,13 +269,56 @@ mod tests {
             Facts::FailedServices {
                 total: 5,
                 units: vec![
-                    ("a.service".into(), ServiceResult::ExitCode),
-                    ("b.service".into(), ServiceResult::Active),
-                    ("c.service".into(), ServiceResult::Unknown),
-                    ("d.service".into(), ServiceResult::Unknown),
+                    ("a.service".into(), ServiceResult::ExitCode.into()),
+                    ("b.service".into(), ServiceResult::Active.into()),
+                    ("c.service".into(), ServiceResult::Unknown.into()),
+                    ("d.service".into(), ServiceResult::Unknown.into()),
                 ]
             }
         );
+    }
+
+    #[test]
+    fn failure_metrics_belong_to_the_same_failed_unit_and_are_independently_optional() {
+        let sample = include_str!("../../tests/fixtures/failed-service.show");
+        let parse = |text: &str| detail("bravo.service", text);
+        let failure = parse(sample).unwrap();
+        assert_eq!(failure.result, ServiceResult::ExitCode);
+        assert_eq!(failure.n_restarts, Some(0));
+        assert_eq!(failure.exec_main_exit_unix_s.unwrap().get(), 1700000001);
+        for bad in ["", "-1", "+1", "4294967296"] {
+            let text = sample.replace("NRestarts=0", &format!("NRestarts={bad}"));
+            assert_eq!(
+                parse(&text),
+                Some(Failure {
+                    n_restarts: None,
+                    ..failure
+                })
+            );
+        }
+        for bad in ["", "@0", "1970-01-01", "@+1", "@18446744073709551616"] {
+            let text = sample.replace("@1700000001", bad);
+            assert_eq!(
+                parse(&text),
+                Some(Failure {
+                    exec_main_exit_unix_s: None,
+                    ..failure
+                })
+            );
+        }
+        assert_eq!(
+            parse(&sample.replace("Result=exit-code\n", "")),
+            Some(Failure {
+                result: ServiceResult::Unknown,
+                ..failure
+            })
+        );
+        assert_eq!(
+            parse(&sample.replace("failed", "active")),
+            Some(ServiceResult::Active.into())
+        );
+        assert!(parse(&format!("{sample}NRestarts=5\n")).is_none());
+        assert!(parse(&sample.replace("bravo", "other")).is_none());
     }
 
     #[test]
@@ -303,7 +358,7 @@ mod tests {
         assert!(
             units
                 .iter()
-                .all(|(_, state)| *state == ServiceResult::Unknown)
+                .all(|(_, state)| *state == ServiceResult::Unknown.into())
         );
     }
 

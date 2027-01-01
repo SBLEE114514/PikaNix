@@ -15,6 +15,7 @@ use crate::{
     domain::{
         agent::Agent,
         capability::Capability,
+        evidence::Facts,
         policy::{Decision, Preference},
         session::Session,
         task::{Change, Request, Status, Task, TaskContext},
@@ -44,6 +45,8 @@ const TRACK_VERSION: u32 = 7;
 const ENVIRONMENT_VERSION: u32 = 8;
 const CRITICAL_VERSION: u32 = 9;
 const YQ_VERSION: u32 = 10;
+const SERVICE_METRICS_VERSION: u32 = 11;
+const V10_BACKUP: &str = "tasks.v10.json.bak";
 const V9_BACKUP: &str = "tasks.v9.json.bak";
 const V8_BACKUP: &str = "tasks.v8.json.bak";
 const V7_BACKUP: &str = "tasks.v7.json.bak";
@@ -97,6 +100,13 @@ impl Loaded {
     fn needs_critical(&self) -> bool {
         self.checks.iter().any(CheckGroup::critical)
             || self.uses_managed(|cap| cap == Capability::CriticalServices)
+    }
+
+    fn observations(&self) -> impl Iterator<Item = &Facts> {
+        self.tasks
+            .iter()
+            .flat_map(|t| &t.actions)
+            .filter_map(|a| a.execution.as_ref()?.facts.as_ref())
     }
 
     fn append_task(&mut self, owner: u32, request: Request, context: TaskContext) -> Result<u64> {
@@ -227,7 +237,7 @@ impl Record {
         task.executor = self.executor;
         match (version, self.progress) {
             (1, None) => {}
-            (OWNER_VERSION..=YQ_VERSION, Some(progress)) => {
+            (OWNER_VERSION..=SERVICE_METRICS_VERSION, Some(progress)) => {
                 progress.restore(&mut task, &self.status)?
             }
             _ => anyhow::bail!("progress does not match storage version"),
@@ -557,14 +567,15 @@ impl Store {
                     && self.read_private(dir, V6_BACKUP)?.is_none()
                     && self.read_private(dir, V7_BACKUP)?.is_none()
                     && self.read_private(dir, V8_BACKUP)?.is_none()
-                    && self.read_private(dir, V9_BACKUP)?.is_none(),
+                    && self.read_private(dir, V9_BACKUP)?.is_none()
+                    && self.read_private(dir, V10_BACKUP)?.is_none(),
                 "{STATE} missing but a backup exists; inspect snapshots before continuing"
             );
             return Ok(Loaded::empty());
         };
         let data: Snapshot = serde_json::from_slice(&original).context("invalid tasks.json")?;
         ensure!(
-            (1..=YQ_VERSION).contains(&data.version),
+            (1..=SERVICE_METRICS_VERSION).contains(&data.version),
             "unsupported task storage version {}",
             data.version
         );
@@ -651,6 +662,11 @@ impl Store {
             state.version >= YQ_VERSION || !state.needs_yq(),
             "yq-go trial and declarations require v10"
         );
+        ensure!(
+            state.version >= SERVICE_METRICS_VERSION
+                || !state.observations().any(Facts::has_service_metrics),
+            "failed service metrics require v11"
+        );
         state.validate_declarations()?;
         Ok(state)
     }
@@ -660,7 +676,12 @@ impl Store {
         // Finish it on the next edit, even if that edit needs no new fields.
         state.validate_tracking()?;
         state.validate_declarations()?;
-        let version = if state.version == YQ_VERSION
+        let version = if state.version == SERVICE_METRICS_VERSION
+            || state.observations().any(Facts::has_service_metrics)
+            || (state.version == YQ_VERSION && self.read_private(dir, V10_BACKUP)?.is_some())
+        {
+            SERVICE_METRICS_VERSION
+        } else if state.version == YQ_VERSION
             || state.needs_yq()
             || (state.version == CRITICAL_VERSION && self.read_private(dir, V9_BACKUP)?.is_some())
         {
@@ -724,6 +745,7 @@ impl Store {
                 TRACK_VERSION => V7_BACKUP,
                 ENVIRONMENT_VERSION => V8_BACKUP,
                 CRITICAL_VERSION => V9_BACKUP,
+                YQ_VERSION => V10_BACKUP,
                 _ => anyhow::bail!("unsupported upgrade"),
             };
             if self.read_private(dir, backup)?.is_none() {

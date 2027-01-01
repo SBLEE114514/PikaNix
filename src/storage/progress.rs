@@ -137,7 +137,7 @@ impl From<&Task> for ProgressRecord {
                     execution: a.execution.as_ref().map(|m| ExecutionRecord {
                         resource: m.resource.clone(),
                         started: (&m.started).into(),
-                        facts: m.facts.clone().map(RecordedFacts::V1),
+                        facts: m.facts.clone().map(RecordedFacts::from),
                         checked: m.checked.as_ref().map(Into::into),
                     }),
                     id: a.intent.id.clone(),
@@ -203,12 +203,17 @@ impl ProgressRecord {
                 });
             }
             task.actions.push(Action {
-                execution: a.execution.map(|m| Execution {
-                    resource: m.resource,
-                    started: m.started.into(),
-                    facts: m.facts.map(|RecordedFacts::V1(f)| f),
-                    checked: m.checked.map(Into::into),
-                }),
+                execution: a
+                    .execution
+                    .map(|m| -> Result<_> {
+                        Ok(Execution {
+                            resource: m.resource,
+                            started: m.started.into(),
+                            facts: m.facts.map(RecordedFacts::decode).transpose()?,
+                            checked: m.checked.map(Into::into),
+                        })
+                    })
+                    .transpose()?,
                 intent: Intent {
                     id: a.id,
                     capability: a.capability,
