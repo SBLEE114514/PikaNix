@@ -27,10 +27,11 @@
 - P4 C3 写到备份、操作意图、回执各自一半时注入 `SIGKILL` → `cargo test --locked --lib sigkill_mid_write` 核对临时文件、重开进度、两次重试和原字节备份。
 - P4 C4 在 CI 核对相对链接、锚点、能力表行数及每项版本和范围 → `python3 -B tools/test_check_docs.py -v` 验证断链和登记错误会被拒绝，构建后用 `python3 tools/check_docs.py ./target/debug/pikanix` 核对仓库。
 - P5 I1 用 `proposal review --json` 读取整份提案的接受或拒绝结论 → `cargo test --locked --test proposal_cli` 核对完整对象、退出码、隐私边界和原有人读行为。
+- P5 I2 逐项说明[JSON 输出与披露范围](./docs/reference/json-output.md) → `cargo test --locked --test proposal_cli --test check_diff_cli --test tracked_checks_cli` 核对结论、摘要和嵌套报告的实际字段。
 
 ## 下一步
 
-- P5 I2 对照既有检查报告和变更报告，整理一页外部输出与脱敏规范。
+- P6 E1 补齐能力登记、任务状态和最小验证清单的英文版，并从英文 README 链接。
 
 ## 未决问题
 
@@ -38,7 +39,7 @@
 
 ## 本轮验证
 
-I1 在同一审阅路径测试人读和 JSON 输出，不读取任务库、不连接执行器。下表仅记录 P13–P17 的验证结果。
+I2 对照序列化代码和报告测试核对可见字段，只更新文档。下表仅记录 P13–P17 的验证结果。
 
 | 检查 | 当前工作区结果 |
 | --- | --- |

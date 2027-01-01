@@ -13,6 +13,7 @@
 | [实现状态](./status.md) | 现在能用什么、什么还没做、验证依据 | 为什么这样设计 |
 | [能力登记表](./reference/capabilities.md) | 十项能力的名称、版本、任务范围、效果、限制、模块选项 | 具体操作步骤 |
 | [版本与兼容](./reference/compat.md) | 格式版本、协议版本、引入时间线、回退边界 | 怎么做某件事 |
+| [JSON 输出与披露范围](./reference/json-output.md) | 公开目录、审阅结论和本地报告中的可见字段与脱敏边界 | 执行授权或外传许可 |
 | [架构草案](./design/architecture.md) | 目标、原则、对象模型、取舍 | 某功能是否已实现 |
 | [反例集](./design/anti-patterns.md) | 已经踩过的坑：错误做法、后果、正确做法 | 正常操作流程 |
 | [坏案例](./design/bad-plans.md) | 具体错误输入、实际拦截点、复现用的测试名 | 设计原则 |
@@ -31,7 +32,7 @@
 
 - **只想用 CLI 看这台机器。** [系统检查](./guide/diagnostics.md) → 需要跨重启时[预览与跟踪变更](./system/changes.md)。
 - **管理员。** [模块配置](./system/execution.md#模块配置) → [长期规则](./system/execution.md#长期规则与任务批准) → 需要时[临时激活](./system/activation.md)或[启动项](./system/boot.md)。
-- **写脚本或接入外部工具。** [检查摘要 JSON](./guide/diagnostics.md#本地脚本读取检查摘要) · [变更报告 JSON](./system/changes.md#用脚本回看一次变更) · [第三方提案](./guide/proposals.md)。
+- **写脚本或接入外部工具。** [JSON 输出与披露范围](./reference/json-output.md) · [检查摘要 JSON](./guide/diagnostics.md#本地脚本读取检查摘要) · [变更报告 JSON](./system/changes.md#用脚本回看一次变更) · [第三方提案](./guide/proposals.md)。
 - **改代码或改文档。** [AGENTS.md](../AGENTS.md) → [架构草案](./design/architecture.md)第 1、2 节 → [实现状态](./status.md) → 本次改动涉及的指南与测试。
 
 ## 日常使用
