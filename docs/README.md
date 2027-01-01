@@ -78,6 +78,7 @@
 - [0001 · 回执与核验分开记录](./adr/0001-receipt-vs-verification.md)
 - [0002 · 授权在提交边界重新计算](./adr/0002-recheck-at-commit.md)
 - [0003 · 失败服务与 GC 根观测的兼容性](./adr/0003-diagnostic-evidence.md)
+- [0004 · 核对运行系统提供的程序与包声明](./adr/0004-program-origin.md)（提议中，待作者批准）
 
 ## 维护本页
 

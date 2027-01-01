@@ -34,18 +34,19 @@
 - P3 [ADR 0003](./docs/adr/0003-diagnostic-evidence.md) 确定诊断观测的兼容边界 → 核对旧库只读、按需升级、原字节备份、中断恢复和回退条件。
 - P3 N2 本机失败服务详情显示结果、重启次数与主进程退出时间 → `cargo test --locked --test check_diff_cli service_` 核对旧记录、离线详情、脱敏摘要与中断备份。
 - P3 N1 空间详情按不同 Store 目标统计持久 GC 根，保留 `reclaimable=unknown` → `cargo test --locked --lib gc_roots` 和 `cargo test --locked --test check_diff_cli root` 核对去重、未知、零值、旧库直升和备份。
+- P3 N3 [ADR 0004 提案](./docs/adr/0004-program-origin.md) 列出程序来源能核实的范围、权限和兼容代价 → 核对四种证据组合及验收清单。尚未授权实现。
 
 ## 下一步
 
-- N1 的 CI 通过后仅提交 N3 软件来源查询 ADR，等作者批准后再实现。禁止进入 P7。
+- 等待作者审阅 ADR 0004。获批后先登记 N3 能力与兼容边界，再实现并独立验证。禁止进入 P7。
 
 ## 未决问题
 
-- N3 的范围和授权待独立 ADR 审阅。
+- 待作者裁定 N3 的系统程序名单、逐任务批准、任务 v13 和对 `execution.rs`、`json.rs` 的最小修改范围。
 
 ## 本轮验证
 
-N1 的隔离执行器验收核对两个系统根的去重、权限不足与悬空链接的保留。工作区测试另覆盖 v10 直接升 v12、v11 升级中断和对外摘要。下表仅记录 P13–P17 的验证结果。
+N2 与 N1 已分别通过工作区、Nix、虚拟机和 [N2 CI](https://github.com/SBLEE114514/PikaNix/actions/runs/53115220926)、[N1 CI](https://github.com/SBLEE114514/PikaNix/actions/runs/53120953783)。N3 本轮只提交提案，现有十项能力和任务 v12 不变。下表仅记录 P13–P17 的验证结果。
 
 | 检查 | 当前工作区结果 |
 | --- | --- |
