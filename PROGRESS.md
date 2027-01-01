@@ -14,14 +14,15 @@
 - G0 在 `feature/task-core` 启用格式检查与工作区测试 → [查看首跑结果](https://github.com/SBLEE114514/PikaNix/actions/runs/53075257706)。
 - [PR #2](https://github.com/SBLEE114514/PikaNix/pull/2) 同步 yq-go 试用和声明采用的条件 → [合并后检查](https://github.com/SBLEE114514/PikaNix/actions/runs/53077917212)核对双语示例与十项能力登记。
 - P1 S1 可用 `pikanix tui --once --plain` 离线回看检查组和任务 → `cargo test --locked --test tui_cli --test progress_cli` 核对首次查看、逐项进度、未知回执和移交提示。
+- 按 [Git 交付规则](./AGENTS.md#git-交付)通过 SSH 将 S1 快进推送到 `feature/task-core` → [GitHub Actions](https://github.com/SBLEE114514/PikaNix/actions/runs/53080325347) 核对提交 `20a1a0c` 的测试与文档检查。
 
 ## 下一步
 
-- S1 合并后从 `feature/task-core` 开始 S2，复用计划预览显示所选操作的范围、效果和当前许可。
+- 从最新的 `origin/feature/task-core` 开始 P1 S2，复用计划预览显示所选操作的范围、效果和当前许可。
 
 ## 未决问题
 
-- S1 的远端 CI 和合并结果待作者创建 PR 后确认。
+- 本轮无待作者裁定的问题。
 
 ## 本轮验证
 
