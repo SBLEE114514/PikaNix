@@ -31,18 +31,20 @@
 - P6 E1 英文 README 链接[能力表](./docs/reference/capabilities.en.md)、[任务状态](./docs/reference/task-states.en.md)和[最小验证清单](./docs/design/minimal-checks.en.md) → 比对 `capability list` 的版本与范围，并在临时目录复现四态及 `missing receipt` 拒绝。
 - 修复 [E1 首跑](https://github.com/SBLEE114514/PikaNix/actions/runs/53094857622)中测试目录撞名 → `cargo test --locked --test evidence_cli` 用同一时间戳创建两份隔离状态，核对写入和清理互不影响。
 - P6 E2 英文 README 首屏提供单命令只读演示 → `cargo run --quiet --locked -- plan check --preview` 在无策略的新账号下复核三项操作、许可和原样输出，不创建状态目录。
+- P3 [ADR 0003](./docs/adr/0003-diagnostic-evidence.md) 确定诊断观测的兼容边界 → 核对旧库只读、按需升级、原字节备份、中断恢复和回退条件。
 
 ## 下一步
 
-- 到此停在 P7 之前。后续需另行核对发行版硬闸门并由作者书面同意。
+- 实施 N2 的失败服务观测，验证 v11 后再做 N1 的 GC 根计数。
+- N3 先提交软件来源查询 ADR，等待作者批准后再实现。禁止进入 P7。
 
 ## 未决问题
 
-- 本轮无待作者裁定的问题。
+- N3 的范围和授权待独立 ADR 审阅。
 
 ## 本轮验证
 
-E2 首屏输出取自无模型、无执行器、无本地策略的环境，首次构建耗时取决于依赖缓存。下表仅记录 P13–P17 的验证结果。
+作者已接受 ADR 0003。此次仅登记决定，尚未改变任务记录。下表仅记录 P13–P17 的验证结果。
 
 | 检查 | 当前工作区结果 |
 | --- | --- |
