@@ -3,6 +3,18 @@ use common::State;
 use serde_json::{Value, json};
 use std::fs;
 
+#[test]
+fn simultaneous_state_directories_are_independent() {
+    let instant = std::time::SystemTime::now();
+    let first = State::at(instant);
+    let second = State::at(instant);
+    assert_ne!(first.0, second.0);
+    first.ok(common::CREATE);
+    assert!(!second.file().exists());
+    drop(first);
+    assert!(second.0.is_dir());
+}
+
 fn legacy(s: &State) -> Value {
     let mut value: Value =
         serde_json::from_str(include_str!("fixtures/tasks-v5-diagnostic.json")).unwrap();

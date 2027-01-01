@@ -2,6 +2,7 @@ use std::{
     fs,
     path::PathBuf,
     process::{Command, Output},
+    sync::atomic::{AtomicUsize, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -21,13 +22,16 @@ pub const CREATE: &[&str] = &[
 pub struct State(pub PathBuf);
 impl State {
     pub fn new() -> Self {
+        Self::at(SystemTime::now())
+    }
+    pub fn at(time: SystemTime) -> Self {
+        // Parallel tests can observe the same clock tick in one process.
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
         let path = std::env::temp_dir().join(format!(
-            "pikanix-{}-{}",
+            "pikanix-{}-{}-{}",
             std::process::id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
+            time.duration_since(UNIX_EPOCH).unwrap().as_nanos(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
         ));
         fs::create_dir(&path).unwrap();
         Self(path)
