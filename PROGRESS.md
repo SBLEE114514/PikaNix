@@ -30,10 +30,11 @@
 - P5 I2 逐项说明[JSON 输出与披露范围](./docs/reference/json-output.md) → `cargo test --locked --test proposal_cli --test check_diff_cli --test tracked_checks_cli` 核对结论、摘要和嵌套报告的实际字段。
 - P6 E1 英文 README 链接[能力表](./docs/reference/capabilities.en.md)、[任务状态](./docs/reference/task-states.en.md)和[最小验证清单](./docs/design/minimal-checks.en.md) → 比对 `capability list` 的版本与范围，并在临时目录复现四态及 `missing receipt` 拒绝。
 - 修复 [E1 首跑](https://github.com/SBLEE114514/PikaNix/actions/runs/53094857622)中测试目录撞名 → `cargo test --locked --test evidence_cli` 用同一时间戳创建两份隔离状态，核对写入和清理互不影响。
+- P6 E2 英文 README 首屏提供单命令只读演示 → `cargo run --quiet --locked -- plan check --preview` 在无策略的新账号下复核三项操作、许可和原样输出，不创建状态目录。
 
 ## 下一步
 
-- P6 E2 在英文 README 首屏展示可直接运行的只读预览和实测输出。
+- 到此停在 P7 之前。后续需另行核对发行版硬闸门并由作者书面同意。
 
 ## 未决问题
 
@@ -41,7 +42,7 @@
 
 ## 本轮验证
 
-E1 首跑在创建测试目录时遇到 `AlreadyExists`，固定时间戳可复现。修复只给临时测试目录增加进程内序号。下表仅记录 P13–P17 的验证结果。
+E2 首屏输出取自无模型、无执行器、无本地策略的环境，首次构建耗时取决于依赖缓存。下表仅记录 P13–P17 的验证结果。
 
 | 检查 | 当前工作区结果 |
 | --- | --- |

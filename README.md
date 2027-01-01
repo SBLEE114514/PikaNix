@@ -8,10 +8,35 @@
   <strong>English</strong> · <a name="中文简介" href="./README.zh-CN.md">简体中文</a>
 </p>
 
-<p align="center">
-  <strong>An agent-native system for NixOS</strong><br>
-  Preview system changes, verify the results, resume interrupted work and recover when needed.
-</p>
+## Try the CLI
+
+Try this 60-second demo of the development preview from the repository root on `x86_64-linux`. You need Rust 1.89+ and Cargo. The first build may take longer.
+
+```sh
+cargo run --quiet --locked -- plan check --preview
+```
+
+On a fresh account without a configured NixOS policy, the command prints the following output.
+
+```text
+Preview only. No tasks created, permissions granted or checks run.
+Running this check would create 3 new owner tasks.
+Read-only. Results would be saved locally.
+Access and approval are checked again at execution.
+nixos.system-generations@1   nixos:system-generations
+  Compare the booted system, running system, system profile and next boot
+  | evidence
+  NixOS: unknown   Manual: ask
+systemd.failed-services@1   systemd:failed-services
+  List failed system services and bounded status codes without journal contents
+  NixOS: unknown   Manual: ask
+nix.store-space@1   nix:store-space
+  Check disk space and estimate Store usage without removing anything
+  NixOS: unknown   Manual: ask
+To choose one check instead, pikanix plan check --pick needs an interactive terminal and the local executor. Check the executor with pikanix status --all.
+```
+
+`NixOS: unknown` means the CLI could not verify system permission. `Manual: ask` means your local policy calls for confirmation. Execution still requires system permission. Your settings may differ. The preview runs no checks and creates no state directory.
 
 <p align="center">
   <a href="#try-the-cli">Quick start</a> ·
@@ -22,11 +47,7 @@
   <a href="#documentation">Guides</a>
 </p>
 
-**Development preview** · Rust CLI · NixOS module and flake for `x86_64-linux`
-
-PikaNix keeps the goal, permissions and evidence for each task on your machine. Close a session, come back after a reboot, or take over from Pika Agent and inspect the same records. The CLI works with inference off, the default. PikaNix downloads no models automatically.
-
-## Try the CLI
+### More ways to try PikaNix
 
 With Nix flakes enabled, run `nix run .# -- plan check --preview` from this checkout to see the three default checks and their permissions. For an example of the evidence left by a reboot and recovery, see the [quick demo](./docs/guide/quick-demo.md).
 
@@ -206,6 +227,8 @@ Task storage upgrades on demand, up to v10. Saving yq-go rules, approvals, manag
 </details>
 
 ## Design
+
+PikaNix keeps the goal, permissions and evidence for each task on your machine. You can return after a reboot or take over from Pika Agent and inspect the same records. The CLI works with inference off by default and downloads no models automatically.
 
 PikaNix builds on NixOS modules, the Nix Store, derivations, flakes and generations. The [architecture draft](./docs/design/architecture.md) describes a shared path for direct commands and agent suggestions. The diagram shows the target design, including future desktop interfaces.
 
