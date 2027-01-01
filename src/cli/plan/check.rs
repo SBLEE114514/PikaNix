@@ -117,7 +117,7 @@ pub(in crate::cli) fn workflow(
 
 fn require_read_only(caps: &[Capability]) -> Result<()> {
     ensure!(
-        caps.iter().all(|cap| cap.read_only()),
+        caps.iter().copied().all(plan::group_check),
         "plan check accepts read-only capabilities only"
     );
     Ok(())

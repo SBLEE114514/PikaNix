@@ -2,7 +2,7 @@
 //! on this process's PATH. Never run a command, read shell start-up files or
 //! evaluate a project to do this.
 use crate::application::environment::{Declaration, Scope};
-use crate::domain::evidence::store_name;
+use crate::domain::evidence::{store_name, valid_program_name};
 use anyhow::{Context, Result, bail, ensure};
 use rustix::{
     fs::{Access, AtFlags, CWD, accessat},
@@ -31,15 +31,6 @@ pub(crate) struct Located {
     pub path: PathBuf,
     /// The canonical path this observation resolved to.
     pub resolved: PathBuf,
-}
-
-fn valid_program_name(binary: &str) -> bool {
-    let bytes = binary.as_bytes();
-    (1..=255).contains(&bytes.len())
-        && (bytes[0].is_ascii_alphanumeric() || bytes[0] == b'_')
-        && bytes[1..]
-            .iter()
-            .all(|c| c.is_ascii_alphanumeric() || b"_+-.".contains(c))
 }
 
 // Absent entries and non-executable files do not shadow the next directory.

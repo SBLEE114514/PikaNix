@@ -122,6 +122,52 @@ fn diagnostics_and_restart_require_independent_explicit_rules() {
 }
 
 #[test]
+fn program_origin_requires_distinct_users_and_a_bounded_canonical_selection() {
+    use serde_json::json;
+    let cap = Capability::ProgramOrigin;
+    let mut data = fixture();
+    let parse = |v: &serde_json::Value| parse_policy(v.to_string().as_bytes());
+    assert!(parse(&data).unwrap().rule(cap, "system").is_err());
+    data["programOrigin"] = json!({"users":[1001],"programs":["c++","rg"],"version":"1"});
+    let rule = parse(&data).unwrap().rule(cap, "system").unwrap();
+    assert!(rule.permits(1001, cap) && !rule.permits(1000, cap));
+    assert_eq!(rule.programs, ["c++", "rg"]);
+    let mut published = data.clone();
+    published["programOrigin"]["declarationsSha256"] = json!("b".repeat(64));
+    assert_ne!(
+        rule,
+        parse(&published).unwrap().rule(cap, "system").unwrap()
+    );
+    for (field, value) in [
+        ("declarationsSha256", json!(null)),
+        ("declarationsSha256", json!("a".repeat(63))),
+        ("declarationsSha256", json!("A".repeat(64))),
+        ("declarationsSha256", json!("g".repeat(64))),
+        ("users", json!([])),
+        ("users", json!([0])),
+        ("users", json!([1001, 1001])),
+        ("users", json!([4294967295u32])),
+        ("version", json!("2")),
+        ("programs", json!([])),
+        ("programs", json!(["b", "a"])),
+        ("programs", json!(["a", "a"])),
+        (
+            "programs",
+            json!(["a", "b", "c", "d", "e", "f", "g", "h", "i"]),
+        ),
+        ("programs", json!(["rg -V"])),
+        ("programs", json!(["./rg"])),
+        ("programs", json!(["*"])),
+        ("programs", json!(["a".repeat(256)])),
+        ("name", json!("rg")),
+    ] {
+        let mut bad = data.clone();
+        bad["programOrigin"][field] = value;
+        assert!(parse(&bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
 fn critical_services_require_an_independent_canonical_policy() {
     use serde_json::json;
     let parse = |v: &serde_json::Value| parse_policy(v.to_string().as_bytes());

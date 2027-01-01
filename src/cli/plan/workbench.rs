@@ -97,7 +97,7 @@ fn choose_operation(out: &mut impl Write, store: &Store) -> Result<()> {
     let choice = prompt(out, "Preview a number, Enter: back: ")?;
     if let Some(&cap) = selected(&REGISTRY, &choice) {
         history::preview_operation(out, store, cap)?;
-        if cap.read_only() && prompt(out, "r: review this check, Enter: back: ")? == "r" {
+        if plan::group_check(cap) && prompt(out, "r: review this check, Enter: back: ")? == "r" {
             check::review_checks(out, store, vec![cap])?;
         } else if cap == Capability::BuildProbe {
             writeln!(

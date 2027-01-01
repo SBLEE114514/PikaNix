@@ -152,6 +152,38 @@ criticalServices = [ "sshd.service" "systemd-journald.service" ];
 | `changing`、`unknown` | 正在切换状态，或缺乏可靠证据。别名、超时、查询失败或无法识别的组合都记为未知。 |
 | `outside selection` | 对比时这一侧的名单不包含该服务。无法据此判断是否卸载、停用或恢复。 |
 
+### 核对系统程序来源
+
+要看终端按 `PATH` 找到的程序，用 [`env which`](./environments.md#先看终端里的程序来自哪里)。要核对运行系统 `sw/bin` 中的程序，管理员可在已启用的模块中单独配置以下两项。
+
+```nix
+services.pikanix.programOriginReaders = [ 1000 ];
+services.pikanix.originPrograms = [ "jq" "rg" ];
+```
+
+两个名单默认都为空，启用时必须同时填写。程序名限 1–8 个不同的 ASCII 名称，每个最多 255 字节，首字符为字母、数字或下划线，后续还允许 `+`、`-` 和 `.`。名单写入公开策略。模块不会自动开启[系统声明发布](../system/changes.md#从本机系统产物读取声明)。
+
+同时开启 `services.pikanix.declarations.enable` 时，模块把清单的 SHA-256 写入同一系统的策略。执行器会核对文件内容。若用户隔离隐藏了 root 的身份，只有在仅映射执行器自身、目录和清单的属主都未映射、两者与 Store 位于同一只读挂载时，才可凭指纹确认清单内容。指纹未通过或无法确认这些条件时，归属为 `unknown`。详见 [ADR 0004](../adr/0004-program-origin.md)。
+
+先用 `pikanix tui --preview nixos.program-origin@1` 看权限。实际查询只接受手工任务，使用管理员设置的整份名单。不会加入计划、检查组、工作流、模型建议或外部提案。
+
+```sh
+id=$(pikanix task create --read-only --goal "核对系统程序" --scope nixos:program-origin \
+  --constraint "只核对系统提供的程序" --acceptance "逐项检查输出路径和清单归属")
+pikanix policy explain "$id" nixos.program-origin --version 1
+```
+
+核对运行系统、完整名单和保存内容。确认同意后，手工运行 `Approve` 行给出的整条命令，保留带引号的 `--baseline`。本能力拒绝长期 `allow`。同一任务、交接序号和基线下，有效批准可用于其他操作号。下面的 `0` 适用于刚创建的任务。
+
+```sh
+pikanix capability run "$id" origin nixos.program-origin --version 1 --handoff 0
+pikanix action show "$id" origin
+```
+
+结果保存在本机，`action show` 可离线回看。程序来源不支持 `action compare`。`output` 表示最终可执行普通文件所属的 Store 输出。查询不会运行程序，也不读脚本内容。若程序是包装脚本，结果只指向包装脚本所在的输出。缺失、不可执行、链接越界或观测期间发生变化时，两项都显示 `unknown`。
+
+`listed=yes` 表示该输出完整路径在同一系统发布的 `environment.systemPackages` 清单中。`listed=no` 只表示有效清单未直接列出该路径。未发布或无法读取有效清单时，已核实的输出仍可见，`listed=unknown`。这些结果无法证明安装者、源码仓库或实际构建输入。回执丢失时按[原任务交接与核对](../system/execution.md)继续，后来的查询只验证当前状态。
+
 ## 按能力核对详情
 
 | 能力与任务范围 | 重点看什么 | 遇到未知怎么办 |

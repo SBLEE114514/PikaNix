@@ -31,6 +31,8 @@ let
   empty = evaluate { enable = true; } { };
   allEmpty = evaluate {
     enable = true;
+    programOriginReaders = [ ];
+    originPrograms = [ ];
     tryJqUsers = [ ];
     tryRipgrepUsers = [ ];
     tryYqGoUsers = [ ];
@@ -86,6 +88,16 @@ let
       criticalServices = units;
     } { };
   monitored = critical [ 1000 101 ] [ "worker@daily.service" "a.service" ];
+  origin =
+    users: programs:
+    evaluate {
+      enable = true;
+      programOriginReaders = users;
+      originPrograms = programs;
+    } { };
+  originOnly = origin [ 1000 101 ] [ "rg" "c++" ];
+  longestName = pkgs.lib.concatStrings (pkgs.lib.replicate 255 "x");
+  eightPrograms = [ "rg" "c++" "a-b" "v1.0" "_A9" "_" "1" longestName ];
   diagnostics = evaluate {
     enable = true;
     generationReaders = [ 1101 ];
@@ -251,6 +263,35 @@ in
     assert rejects (critical [ 1000 ] [ "a.timer" ]);
     assert !(rejects (critical [ 1000 ] (builtins.genList (i: "app${toString i}.service") 8)));
     assert rejects (critical [ 1000 ] (builtins.genList (i: "app${toString i}.service") 9));
+    assert !(rejects originOnly);
+    assert !originOnly.services.pikanix.declarations.enable;
+    assert
+      originOnly.systemd.user.services.pikanix-executor.unitConfig.ConditionUser == [
+        "|101"
+        "|1000"
+      ];
+    assert rejects (origin [ ] [ "rg" ]);
+    assert rejects (origin [ 1000 ] [ ]);
+    assert rejects (origin [ 1000 1000 ] [ "rg" ]);
+    assert rejects (origin [ 1000 ] [ "rg" "rg" ]);
+    assert !(rejects (origin [ 1000 ] eightPrograms));
+    assert rejects (origin [ 1000 ] (eightPrograms ++ [ "extra" ]));
+    assert builtins.all (name: rejects (origin [ 1000 ] [ name ])) [
+      ""
+      ".rg"
+      "--help"
+      "bin/rg"
+      "r*"
+      "rg -V"
+      "字"
+      "${longestName}x"
+    ];
+    assert builtins.all (
+      uid: !(builtins.tryEval (builtins.stringLength "${policy (origin [ uid ] [ "rg" ])}")).success
+    ) [
+      0
+      4294967295
+    ];
     assert !(rejects diagnostics);
     assert
       diagnostics.systemd.user.services.pikanix-executor.unitConfig.ConditionUser == [
@@ -288,10 +329,11 @@ in
       grep -F '"currentSystem":{"users":[],"version":"1"}' ${policy empty}
       grep -F '"currentSystem":{"users":[1000],"version":"1"}' ${policy active}
       grep -F 'pikanix-probe-v1.drv' ${policy active}
-      if grep -E 'generationReaders|serviceReaders|criticalServices|spaceReaders|restartUserService|tryJq|tryRipgrep|tryYqGo' ${policy empty} ${policy active}; then
+      if grep -E 'generationReaders|serviceReaders|criticalServices|programOrigin|spaceReaders|restartUserService|tryJq|tryRipgrep|tryYqGo' ${policy empty} ${policy active}; then
         exit 1
       fi
       grep -Fx '{"buildProbe":null,"criticalServices":{"units":["a.service","worker@daily.service"],"users":[101,1000],"version":"1"},"currentSystem":{"users":[],"version":"1"},"schema":1,"ttl":60}' ${policy monitored}
+      grep -Fx '{"buildProbe":null,"currentSystem":{"users":[],"version":"1"},"programOrigin":{"programs":["c++","rg"],"users":[101,1000],"version":"1"},"schema":1,"ttl":60}' ${policy originOnly}
       grep -F '"currentSystem":{"users":[],"version":"1"}' ${policy diagnostics}
       grep -F '"output":"${pkgs.lib.getBin pkgs.jq}"' ${policy diagnostics}
       grep -F '"output":"${pkgs.lib.getBin pkgs.ripgrep}"' ${policy diagnostics}

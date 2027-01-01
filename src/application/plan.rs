@@ -60,6 +60,7 @@ pub(crate) fn action_id(cap: Capability) -> &'static str {
         Capability::Space => "space",
         Capability::Restart => "restart",
         Capability::CurrentSystem => "inspect",
+        Capability::ProgramOrigin => "origin",
         Capability::BuildProbe => "probe",
         Capability::Trial(_) => "try",
     }
@@ -192,6 +193,10 @@ pub(crate) const OPTIONS: [Capability; 6] = [
     Capability::Space,
     Capability::CriticalServices,
 ];
+pub(crate) fn group_check(cap: Capability) -> bool {
+    cap.read_only() && OPTIONS.contains(&cap)
+}
+
 pub(crate) const HEALTH: [Capability; 3] = [
     Capability::Generations,
     Capability::FailedServices,
@@ -227,6 +232,9 @@ pub(crate) fn request(cap: Capability) -> Request {
         Capability::Trial(_) => "Verify the fixed sample result against the pinned tool output",
         Capability::Restart => "Check the new active invocation of the selected user service",
         Capability::CurrentSystem => "Running system store path verified against the baseline",
+        Capability::ProgramOrigin => {
+            "Report each output and direct listing, marking unknowns explicitly"
+        }
         Capability::BuildProbe => "Fixed probe derivation, output path and content verified",
     };
     Request {

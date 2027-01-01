@@ -6,13 +6,14 @@ This page translates the [authoritative capability registry](./capabilities.md).
 
 All module options below are under `services.pikanix`. UID lists start empty. Enabling the module alone installs the CLI with a policy that denies all calls.
 
-## Ten managed capabilities
+## Eleven managed capabilities
 
 ### Read-only system checks
 
 | Capability and version | Task scope | Effect | Limits and unknowns | Module options | Guide |
 | --- | --- | --- | --- | --- | --- |
 | `nixos.current-system@1` | `nixos:current-system` | Read and verify the NixOS Store path targeted by `/run/current-system`. | This identifies the running system. Configuration sources, the next boot and service health remain unverified. | `readers` | [Managed execution](../system/execution.md) |
+| `nixos.program-origin@1` | `nixos:program-origin` | Identify the Store output behind each of 1–8 administrator-selected programs in the running system’s `sw/bin`. Check for that exact path in the same system’s published package list. | Requires explicit task approval. Preview only in the workbench. Never runs the program. An unavailable or invalid list leaves membership `unknown`. The installer, source and build inputs remain unverified. | `programOriginReaders` and `originPrograms` | [Program origin](../guide/diagnostics.md#核对系统程序来源) |
 | `nixos.system-generations@1` | `nixos:system-generations` | Compare `/run/booted-system`, `/run/current-system` and `/nix/var/nix/profiles/system`. For readable, supported systemd-boot entries, check the EFI one-shot choice before an exact `loader.conf` default. | Firmware choices, the actual boot partition and manual overrides remain uncertain. The next boot is `unknown`. If the EFI partition is inaccessible, `candidate` and `boot_entry` are `null`. The system profile cannot stand in for a boot entry. | `generationReaders` | [Diagnostics](../guide/diagnostics.md) |
 | `systemd.failed-services@1` | `systemd:failed-services` | Count failed system services at the first query. Show up to ten safely identified units with `Result`, `NRestarts` and `ExecMainExitTimestamp` (Unix seconds). | Missing values stay `unknown`. A change of state suppresses the count and timestamp for that unit. Reads no journal, configuration contents or process arguments. Discards unit descriptions. | `serviceReaders` | [Diagnostics](../guide/diagnostics.md) |
 | `systemd.critical-services@1` | `systemd:critical-services` | Query up to eight exact `.service` units chosen by the administrator, including units outside the failed list. | Reads only `Id`, `LoadState`, `ActiveState` and `SubState`. No logs, configuration contents, process arguments or application health checks. Wildcards and uninstantiated templates are unsupported. Select explicitly with `plan check systemd.critical-services@1`. Excluded from default checks, model suggestions and external proposals. | `criticalServiceReaders` and `criticalServices` | [Critical services](../guide/diagnostics.md#检查指定的关键服务) |
@@ -42,7 +43,7 @@ The default `pikanix plan check` runs `nixos.system-generations@1`, `systemd.fai
 
 ## Administrator operations
 
-These separate, opt-in module features bypass the user task interface and are excluded from the ten capabilities. Enabling a feature without the required settings triggers module assertions.
+These separate, opt-in module features bypass the user task interface and are excluded from the registry. Enabling a feature without the required settings triggers module assertions.
 
 | Entry | Effect | Module options | Guide |
 | --- | --- | --- | --- |

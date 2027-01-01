@@ -20,6 +20,8 @@ pub(super) struct Policy {
     #[serde(skip_serializing_if = "Option::is_none")]
     critical_services: Option<CriticalServices>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    program_origin: Option<ProgramOrigin>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     space_readers: Option<Readers>,
     #[serde(skip_serializing_if = "Option::is_none")]
     restart_user_service: Option<Restart>,
@@ -51,6 +53,15 @@ struct CriticalServices {
     users: Vec<u32>,
     version: String,
     units: Vec<String>,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct ProgramOrigin {
+    users: Vec<u32>,
+    version: String,
+    programs: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    declarations_sha256: Option<String>,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -140,6 +151,21 @@ pub(super) fn parse_policy(bytes: &[u8]) -> Result<Policy> {
             "invalid critical service policy"
         );
     }
+    if let Some(r) = &p.program_origin {
+        ensure!(
+            r.version == Capability::ProgramOrigin.version()
+                && valid_users(&r.users)
+                && r.users.windows(2).all(|pair| pair[0] < pair[1])
+                && crate::domain::evidence::valid_programs(r.programs.iter().map(String::as_str))
+                && r.declarations_sha256.as_ref().is_none_or(|hash| {
+                    hash.len() == 64
+                        && hash
+                            .bytes()
+                            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                }),
+            "invalid program origin policy"
+        );
+    }
     for (tool, trial) in [
         (Tool::Jq, &p.try_jq),
         (Tool::Ripgrep, &p.try_ripgrep),
@@ -174,8 +200,19 @@ impl Policy {
         let mut unit = None;
         let mut trial = None;
         let mut critical = Vec::new();
+        let mut programs = Vec::new();
+        let mut declarations_sha256 = None;
         let users = match capability {
             Capability::CurrentSystem => &self.current_system.users,
+            Capability::ProgramOrigin => {
+                let r = self
+                    .program_origin
+                    .as_ref()
+                    .context("program origin disabled")?;
+                programs = r.programs.clone();
+                declarations_sha256 = r.declarations_sha256.clone();
+                &r.users
+            }
             Capability::Generations => {
                 &self
                     .generation_readers
@@ -250,6 +287,8 @@ impl Policy {
             trial,
             unit,
             critical,
+            programs,
+            declarations_sha256,
         })
     }
 }

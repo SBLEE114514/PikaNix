@@ -181,7 +181,7 @@ Use `pikanix env history` to find trial and declaration numbers, or `pikanix env
 
 The [NixOS module](./nix/module.nix) defaults to off. An administrator selects eligible user IDs for each operation. With flakes enabled, `nix run .# -- capability list` lists the registry from this checkout even without the executor.
 
-The [capability registry](./docs/reference/capabilities.md) holds the single authoritative list of all ten operations, with each exact task scope, effect, limit and module option. The three checks in a default `plan check` are system generations, failed system services and disk space. Optional checks, the build probe, tool trials and the user-service restart are documented next to the guides that use them.
+The [capability registry](./docs/reference/capabilities.md) holds the single authoritative list of all eleven operations, with each exact task scope, effect, limit and module option. The three checks in a default `plan check` are system generations, failed system services and disk space. Optional checks, the build probe, tool trials and the user-service restart are documented next to the guides that use them.
 
 > [!WARNING]
 > Restarting a service can interrupt work and change application data. It requires separate approval naming the unit each time. A standing allow rule cannot authorize it. The system services listed by diagnostics are outside this repair operation.

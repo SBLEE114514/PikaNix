@@ -10,6 +10,7 @@ pub(crate) mod environment;
 mod generations;
 pub(crate) use generations::boot_id;
 pub(crate) mod inference;
+mod origin;
 mod policy;
 mod repair;
 mod services;
@@ -36,6 +37,7 @@ const PROBE_RESULT: &[u8] = b"PikaNix build probe v1\n";
 pub(crate) struct NixOS;
 pub(crate) enum Job {
     CurrentSystem,
+    ProgramOrigin,
     Generations,
     FailedServices,
     CriticalServices,
@@ -305,14 +307,17 @@ impl Host for NixOS {
             | Capability::Generations
             | Capability::FailedServices
             | Capability::Space => current_system(),
-            Capability::CriticalServices => {
-                // A generation pins the selected units. Do not approve the
-                // list from one generation against another system's path.
+            Capability::CriticalServices | Capability::ProgramOrigin => {
+                // Do not approve a list from one generation against another.
                 let system = current_system()?;
                 ensure!(
                     load_policy(&system)?.rule(rule.capability, &system)? == *rule,
-                    "critical service selection changed"
+                    "configured selection changed"
                 );
+                if rule.capability == Capability::ProgramOrigin {
+                    crate::domain::evidence::system_output(&system)?;
+                    return Ok(format!("{system} | programs={}", rule.programs.join(",")));
+                }
                 Ok(system)
             }
             Capability::Trial(tool) => {
@@ -348,6 +353,7 @@ impl Host for NixOS {
             (Capability::Generations, _) => Ok(Job::Generations),
             (Capability::FailedServices, _) => Ok(Job::FailedServices),
             (Capability::CriticalServices, _) => Ok(Job::CriticalServices),
+            (Capability::ProgramOrigin, _) => Ok(Job::ProgramOrigin),
             (Capability::Space, _) => Ok(Job::Space),
             (Capability::Restart, mode) => Ok(Job::Restart(mode)),
             (Capability::Trial(tool), mode) => Ok(Job::Trial(tool, mode)),
@@ -382,6 +388,10 @@ impl Host for NixOS {
                     .map(Report::Facts);
             }
             Job::Space => return space::inspect(deadline).map(Report::Facts),
+            Job::ProgramOrigin => {
+                let (system, _) = crate::domain::evidence::program_selection(baseline)?;
+                return origin::inspect(system, rule, deadline, dispatch).map(Report::Facts);
+            }
             Job::Trial(tool, mode) => {
                 let pin = rule.trial.as_ref().context("trial disabled")?;
                 return trial(tool, mode, pin, deadline, dispatch).map(Report::Facts);

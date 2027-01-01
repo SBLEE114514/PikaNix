@@ -11,7 +11,7 @@
 | 页面 | 权威范围 | 不负责回答 |
 | --- | --- | --- |
 | [实现状态](./status.md) | 现在能用什么、什么还没做、验证依据 | 为什么这样设计 |
-| [能力登记表](./reference/capabilities.md) | 十项能力的名称、版本、任务范围、效果、限制、模块选项 | 具体操作步骤 |
+| [能力登记表](./reference/capabilities.md) | 十一项能力的名称、版本、任务范围、效果、限制、模块选项 | 具体操作步骤 |
 | [版本与兼容](./reference/compat.md) | 格式版本、协议版本、引入时间线、回退边界 | 怎么做某件事 |
 | [JSON 输出与披露范围](./reference/json-output.md) | 公开目录、审阅结论和本地报告中的可见字段与脱敏边界 | 执行授权或外传许可 |
 | [架构草案](./design/architecture.md) | 目标、原则、对象模型、取舍 | 某功能是否已实现 |
@@ -78,7 +78,7 @@
 - [0001 · 回执与核验分开记录](./adr/0001-receipt-vs-verification.md)
 - [0002 · 授权在提交边界重新计算](./adr/0002-recheck-at-commit.md)
 - [0003 · 失败服务与 GC 根观测的兼容性](./adr/0003-diagnostic-evidence.md)
-- [0004 · 核对运行系统提供的程序与包声明](./adr/0004-program-origin.md)（提议中，待作者批准）
+- [0004 · 核对运行系统提供的程序与包声明](./adr/0004-program-origin.md)（已接受）
 
 ## 维护本页
 

@@ -1017,6 +1017,11 @@ fn interrupted_root_count_upgrade_reuses_only_a_matching_v11_backup() {
     interrupted_diagnostic_upgrade(11);
 }
 
+#[test]
+fn interrupted_origin_upgrade_reuses_only_a_matching_v12_backup() {
+    interrupted_diagnostic_upgrade(12);
+}
+
 fn interrupted_diagnostic_upgrade(version: u32) {
     let s = State::new();
     let mut data = verified_groups(&s);

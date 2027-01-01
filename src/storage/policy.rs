@@ -129,6 +129,13 @@ impl AuthorityRecord {
                 "inconsistent task approval"
             );
             crate::domain::text("approval baseline", &a.baseline)?;
+            if capability == Capability::ProgramOrigin {
+                ensure!(
+                    t.context.agent.is_none(),
+                    "program origin requires a manual task"
+                );
+                crate::domain::evidence::program_selection(&a.baseline)?;
+            }
             Some(Approval {
                 capability,
                 baseline: a.baseline,

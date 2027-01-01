@@ -363,7 +363,8 @@ impl Loaded {
                 "invalid check task sequence"
             );
             ensure!(
-                cap.read_only() && self.tasks[id as usize - 1].request.scope == cap.resource(),
+                plan::group_check(cap)
+                    && self.tasks[id as usize - 1].request.scope == cap.resource(),
                 "expected a read-only check matching task scope"
             );
             ensure!(

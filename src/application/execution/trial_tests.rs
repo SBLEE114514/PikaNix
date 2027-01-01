@@ -26,6 +26,8 @@ impl Host for TestHost {
             probe: None,
             unit: None,
             critical: Vec::new(),
+            programs: Vec::new(),
+            declarations_sha256: None,
             trial: Some(Trial {
                 output: OUTPUT.into(),
                 sandbox: "/nix/store/cccccccccccccccccccccccccccccccc-bubblewrap-0.11.0".into(),

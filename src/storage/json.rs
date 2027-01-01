@@ -47,6 +47,8 @@ const CRITICAL_VERSION: u32 = 9;
 const YQ_VERSION: u32 = 10;
 const SERVICE_METRICS_VERSION: u32 = 11;
 const GC_ROOTS_VERSION: u32 = 12;
+const PROGRAM_ORIGIN_VERSION: u32 = 13;
+const V12_BACKUP: &str = "tasks.v12.json.bak";
 const V11_BACKUP: &str = "tasks.v11.json.bak";
 const V10_BACKUP: &str = "tasks.v10.json.bak";
 const V9_BACKUP: &str = "tasks.v9.json.bak";
@@ -239,7 +241,7 @@ impl Record {
         task.executor = self.executor;
         match (version, self.progress) {
             (1, None) => {}
-            (OWNER_VERSION..=GC_ROOTS_VERSION, Some(progress)) => {
+            (OWNER_VERSION..=PROGRAM_ORIGIN_VERSION, Some(progress)) => {
                 progress.restore(&mut task, &self.status)?
             }
             _ => anyhow::bail!("progress does not match storage version"),
@@ -571,14 +573,15 @@ impl Store {
                     && self.read_private(dir, V8_BACKUP)?.is_none()
                     && self.read_private(dir, V9_BACKUP)?.is_none()
                     && self.read_private(dir, V10_BACKUP)?.is_none()
-                    && self.read_private(dir, V11_BACKUP)?.is_none(),
+                    && self.read_private(dir, V11_BACKUP)?.is_none()
+                    && self.read_private(dir, V12_BACKUP)?.is_none(),
                 "{STATE} missing but a backup exists; inspect snapshots before continuing"
             );
             return Ok(Loaded::empty());
         };
         let data: Snapshot = serde_json::from_slice(&original).context("invalid tasks.json")?;
         ensure!(
-            (1..=GC_ROOTS_VERSION).contains(&data.version),
+            (1..=PROGRAM_ORIGIN_VERSION).contains(&data.version),
             "unsupported task storage version {}",
             data.version
         );
@@ -675,6 +678,11 @@ impl Store {
                 || !state.observations().any(Facts::has_gc_root_count),
             "GC root counts require v12"
         );
+        ensure!(
+            state.version >= PROGRAM_ORIGIN_VERSION
+                || !state.uses_managed(|c| c == Capability::ProgramOrigin),
+            "program origin checks and authority require v13"
+        );
         state.validate_declarations()?;
         Ok(state)
     }
@@ -684,7 +692,12 @@ impl Store {
         // Finish it on the next edit, even if that edit needs no new fields.
         state.validate_tracking()?;
         state.validate_declarations()?;
-        let version = if state.version == GC_ROOTS_VERSION
+        let version = if state.version == PROGRAM_ORIGIN_VERSION
+            || state.uses_managed(|c| c == Capability::ProgramOrigin)
+            || (state.version == GC_ROOTS_VERSION && self.read_private(dir, V12_BACKUP)?.is_some())
+        {
+            PROGRAM_ORIGIN_VERSION
+        } else if state.version == GC_ROOTS_VERSION
             || state.observations().any(Facts::has_gc_root_count)
             || (state.version == SERVICE_METRICS_VERSION
                 && self.read_private(dir, V11_BACKUP)?.is_some())
@@ -761,6 +774,7 @@ impl Store {
                 CRITICAL_VERSION => V9_BACKUP,
                 YQ_VERSION => V10_BACKUP,
                 SERVICE_METRICS_VERSION => V11_BACKUP,
+                GC_ROOTS_VERSION => V12_BACKUP,
                 _ => anyhow::bail!("unsupported upgrade"),
             };
             if self.read_private(dir, backup)?.is_none() {

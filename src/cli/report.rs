@@ -88,6 +88,19 @@ pub(super) fn critical_changes(
 
 fn body(baseline: &str, facts: &Facts) -> String {
     match facts {
+        Facts::ProgramOrigin { programs } => programs
+            .iter()
+            .map(|p| {
+                let output = p.output.as_deref().unwrap_or("unknown");
+                let listed = match p.listed {
+                    Some(true) => "yes",
+                    Some(false) => "no",
+                    None => "unknown",
+                };
+                format!("{}: output={output} listed={listed}", p.name)
+            })
+            .collect::<Vec<_>>()
+            .join(" | "),
         Facts::Generations {
             booted,
             profile,

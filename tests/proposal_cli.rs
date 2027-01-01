@@ -118,7 +118,11 @@ fn diagnostic_suggestions_are_opt_in_and_preserve_check_order_without_dispatch()
             .any(|s| s == format!("pikanix plan check --reuse {}", pins.join(" ")))
     );
     assert!(!output.contains("--agent") && !output.contains("--confirm"));
-    for pin in ["systemd.restart-user-service@1", "nix.store-space@2"] {
+    for pin in [
+        "systemd.restart-user-service@1",
+        "nix.store-space@2",
+        "nixos.program-origin@1",
+    ] {
         let body = json!({"protocol":1,"operations":[pin]}).to_string();
         rejected(review(&s, &["--only", pin], body.as_bytes()));
     }

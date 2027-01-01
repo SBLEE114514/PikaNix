@@ -8,7 +8,7 @@ let
   cfg = config.services.pikanix;
   # Omit the top-level path. Embedding it here would refer back to this
   # same system. The reader takes it from the directory it opened.
-  snapshot =
+  snapshotJSON =
     let
       projection = (import ./preview.nix { inherit lib; }) config;
       revision = config.system.configurationRevision;
@@ -25,7 +25,8 @@ let
     in
     assert !builtins.hasContext json;
     assert builtins.stringLength json <= 32 * 1024 * 1024;
-    pkgs.writeText "pikanix-declarations.json" json;
+    json;
+  snapshot = pkgs.writeText "pikanix-declarations.json" snapshotJSON;
   uidList =
     description:
     lib.mkOption {
@@ -39,12 +40,19 @@ let
     unit:
     builtins.stringLength unit <= 255
     && builtins.match "[A-Za-z0-9_][A-Za-z0-9_.:-]*(@[A-Za-z0-9_.:-]+)?[.]service" unit != null;
+  originReaders = builtins.sort builtins.lessThan cfg.programOriginReaders;
+  originPrograms = builtins.sort builtins.lessThan cfg.originPrograms;
+  validProgram =
+    name:
+    builtins.stringLength name <= 255
+    && builtins.match "[A-Za-z0-9_][A-Za-z0-9_+.-]*" name != null;
   users = lib.unique (
     cfg.readers
     ++ cfg.builders
     ++ cfg.generationReaders
     ++ cfg.serviceReaders
     ++ criticalReaders
+    ++ originReaders
     ++ cfg.spaceReaders
     ++ cfg.restartUsers
     ++ cfg.tryJqUsers
@@ -119,6 +127,14 @@ let
         units = criticalUnits;
       };
     }
+    // lib.optionalAttrs (originReaders != [ ]) {
+      programOrigin =
+        rule originReaders
+        // { programs = originPrograms; }
+        // lib.optionalAttrs cfg.declarations.enable {
+          declarationsSha256 = builtins.hashString "sha256" snapshotJSON;
+        };
+    }
     // lib.optionalAttrs (cfg.spaceReaders != [ ]) {
       spaceReaders = rule cfg.spaceReaders;
     }
@@ -178,6 +194,21 @@ in
         Up to eight distinct system service names to inspect, configured
         together with criticalServiceReaders. Use literal names ending in
         .service. The executor reads only identity, load and activity states.
+      '';
+    };
+    programOriginReaders = uidList ''
+      Local user IDs allowed to inspect the Store outputs of originPrograms
+      with per-task approval. The policy publishes both IDs and names.
+    '';
+    originPrograms = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ ];
+      description = ''
+        Up to eight distinct program names in the running system's sw/bin,
+        configured together with programOriginReaders. Use ASCII letters,
+        digits or underscores, with +, - and . also allowed after the first
+        character. Each name may contain up to 255 bytes. Checking package
+        list membership requires separately enabling declarations.enable.
       '';
     };
     spaceReaders = uidList "Local user IDs allowed to inspect filesystem usage, Store usage and persistent GC root counts.";
@@ -272,6 +303,15 @@ in
           && lib.unique criticalUnits == criticalUnits
           && builtins.all validService criticalUnits;
         message = "services.pikanix.criticalServiceReaders and criticalServices must be set together without duplicates. Choose up to eight literal system service names.";
+      }
+      {
+        assertion =
+          (originReaders == [ ]) == (originPrograms == [ ])
+          && builtins.length originPrograms <= 8
+          && lib.unique originReaders == originReaders
+          && lib.unique originPrograms == originPrograms
+          && builtins.all validProgram originPrograms;
+        message = "services.pikanix.programOriginReaders and originPrograms must be set together without duplicates. Choose up to eight literal ASCII program names of 1 to 255 bytes each.";
       }
       {
         assertion =

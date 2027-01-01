@@ -102,9 +102,10 @@ pub(super) fn run(args: &ArgMatches) -> Result<()> {
                     Capability::Generations | Capability::FailedServices | Capability::Space => {
                         m.get_flag("include-diagnostics")
                     }
-                    Capability::Restart | Capability::Trial(_) | Capability::CriticalServices => {
-                        false
-                    }
+                    Capability::Restart
+                    | Capability::Trial(_)
+                    | Capability::CriticalServices
+                    | Capability::ProgramOrigin => false,
                 })
                 .map(|cap| {
                     json!({

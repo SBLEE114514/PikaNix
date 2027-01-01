@@ -78,7 +78,7 @@ impl Fixture {
 
     fn approve(&self, id: u64, handoff: u64, cap: Capability, host: &impl Host) -> Result<()> {
         self.store.guarded(self.store.identity()?, id, |t, rules| {
-            let reviewed = if cap == Capability::CriticalServices {
+            let reviewed = if cap.requires_baseline() {
                 Some(host.baseline(&host.rule(cap)?)?)
             } else {
                 None
@@ -168,6 +168,12 @@ impl Host for TestHost<'_> {
             ttl: 30,
             probe: None,
             trial: None,
+            declarations_sha256: None,
+            programs: if cap == Capability::ProgramOrigin {
+                vec!["rg".into()]
+            } else {
+                Vec::new()
+            },
             critical: if cap == Capability::CriticalServices {
                 vec!["api.service".into(), "db.service".into()]
             } else {
@@ -209,6 +215,14 @@ impl Host for TestHost<'_> {
                 profile: None,
                 generation: None,
                 candidate: None,
+            })
+        } else if rule.capability == Capability::ProgramOrigin {
+            Report::Facts(Facts::ProgramOrigin {
+                programs: vec![crate::domain::evidence::ProgramOrigin {
+                    name: "rg".into(),
+                    output: None,
+                    listed: None,
+                }],
             })
         } else if rule.capability == Capability::FailedServices {
             Report::Facts(Facts::FailedServices {
@@ -273,6 +287,105 @@ fn zero_gc_roots_upgrade_v10_directly_and_preserve_the_reserved_operation() {
     );
     assert_eq!(f.task().actions.len(), 1);
     assert_eq!(host.calls.get(), 1);
+}
+
+#[test]
+fn program_origin_grants_pin_the_list_and_generation_through_commit() {
+    let cap = Capability::ProgramOrigin;
+    let f = Fixture::for_cap(false, cap);
+    let host = TestHost::new(&f);
+    const BASE: &str =
+        "/nix/store/11111111111111111111111111111111-nixos-system-base | programs=rg";
+    host.baseline.set(BASE);
+    assert!(f.store.insert_check(&[cap], None).is_err());
+    assert!(f.run(&host).is_err());
+    assert!(approve(&mut f.task(), &[], 0, cap, &host, None, None).is_err());
+    f.approve(1, 0, cap, &host).unwrap();
+    let mut task = f.task();
+    let mut grant = reserve(&mut task, &[], f.actor, &f.call, &host)
+        .unwrap()
+        .unwrap();
+    for changed in [
+        "/nix/store/11111111111111111111111111111111-nixos-system-base | programs=jq,rg",
+        "/nix/store/22222222222222222222222222222222-nixos-system-next | programs=rg",
+    ] {
+        host.baseline.set(changed);
+        assert!(approve(&mut f.task(), &[], 0, cap, &host, None, Some(BASE)).is_err());
+        assert!(f.run(&host).is_err());
+        assert!(grant.check(&task, &[], &host).is_err());
+        assert_eq!(host.calls.get(), 0);
+    }
+    host.baseline.set(BASE);
+    grant.rule.declarations_sha256 = Some("b".repeat(64));
+    assert!(grant.check(&task, &[], &host).is_err());
+    grant.rule.declarations_sha256 = None;
+    grant.check(&task, &[], &host).unwrap();
+    assert!(
+        grant
+            .record(
+                &mut task,
+                Report::Facts(Facts::ProgramOrigin { programs: vec![] })
+            )
+            .is_err()
+    );
+    assert_eq!(task, grant.reserved);
+    assert_eq!(f.run(&host).unwrap(), "Verified");
+    assert_eq!(f.run(&host).unwrap(), "Recorded");
+    assert_eq!(host.calls.get(), 1);
+}
+
+#[test]
+fn program_origin_rechecks_revocation_and_reconciles_only_on_the_original_selection() {
+    let cap = Capability::ProgramOrigin;
+    let mut f = Fixture::for_cap(false, cap);
+    let mut host = TestHost::new(&f);
+    const BASE: &str =
+        "/nix/store/11111111111111111111111111111111-nixos-system-base | programs=rg";
+    host.baseline.set(BASE);
+    f.approve(1, 0, cap, &host).unwrap();
+    host.after_start = Some(Box::new(|| {
+        f.store
+            .update(
+                1,
+                Change::Control {
+                    operation: Control::Revoke,
+                    after: 0,
+                },
+            )
+            .unwrap();
+    }));
+    assert!(f.run(&host).is_err());
+    assert_eq!(host.postchecks.get(), 0);
+    assert!(f.task().artifacts.is_empty());
+    drop(host);
+    let host = TestHost::new(&f);
+    f.store
+        .update(
+            1,
+            Change::Control {
+                operation: Control::Resume,
+                after: 1,
+            },
+        )
+        .unwrap();
+    f.call.handoff = 2;
+    f.call.mode = Mode::Reconcile;
+    host.baseline
+        .set("/nix/store/11111111111111111111111111111111-nixos-system-base | programs=jq");
+    assert!(f.approve(1, 2, cap, &host).is_err());
+    host.baseline.set(BASE);
+    assert!(f.run(&host).is_err());
+    f.approve(1, 2, cap, &host).unwrap();
+    assert_eq!(f.run(&host).unwrap(), "Reconciled");
+    assert_eq!((host.calls.get(), host.checks.get()), (0, 1));
+    assert_eq!(
+        f.task().actions[0].attempts[0]
+            .receipt
+            .as_ref()
+            .unwrap()
+            .outcome,
+        Outcome::Unknown
+    );
 }
 
 #[test]

@@ -58,6 +58,7 @@ impl Tool {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Capability {
     CurrentSystem,
+    ProgramOrigin,
     BuildProbe,
     Generations,
     FailedServices,
@@ -67,7 +68,7 @@ pub enum Capability {
     Trial(Tool),
 }
 
-pub const REGISTRY: [Capability; 10] = [
+pub const REGISTRY: [Capability; 11] = [
     Capability::CurrentSystem,
     Capability::BuildProbe,
     Capability::Generations,
@@ -78,6 +79,7 @@ pub const REGISTRY: [Capability; 10] = [
     Capability::Trial(Tool::Ripgrep),
     Capability::Trial(Tool::YqGo),
     Capability::CriticalServices,
+    Capability::ProgramOrigin,
 ];
 
 /// The v1 probe pins its system, recipe, and expected output together.
@@ -86,6 +88,10 @@ pub(crate) fn probe_baseline(system: &str, derivation: &str, output: &str) -> St
 }
 
 impl Capability {
+    pub(crate) fn requires_baseline(self) -> bool {
+        matches!(self, Self::CriticalServices | Self::ProgramOrigin)
+    }
+
     // A later state check cannot attest to an earlier process invocation.
     pub(crate) fn requires_receipt(self) -> bool {
         matches!(self, Self::Restart | Self::Trial(_))
@@ -95,6 +101,7 @@ impl Capability {
         matches!(
             self,
             Self::CurrentSystem
+                | Self::ProgramOrigin
                 | Self::Generations
                 | Self::FailedServices
                 | Self::CriticalServices
@@ -147,7 +154,7 @@ impl Capability {
                     _ => unreachable!(),
                 }
             }
-            Self::Trial(_) | Self::CriticalServices => false,
+            Self::Trial(_) | Self::CriticalServices | Self::ProgramOrigin => false,
             Self::CurrentSystem => baseline == reference,
             Self::BuildProbe => {
                 let Some((system, recipe)) = baseline.split_once(" | ") else {
@@ -176,6 +183,7 @@ impl Capability {
             Self::Space => "nix.store-space",
             Self::Restart => "systemd.restart-user-service",
             Self::CurrentSystem => "nixos.current-system",
+            Self::ProgramOrigin => "nixos.program-origin",
             Self::BuildProbe => "nix.build-probe",
             Self::Trial(Tool::Jq) => "nix.try-jq",
             Self::Trial(Tool::Ripgrep) => "nix.try-ripgrep",
@@ -186,6 +194,7 @@ impl Capability {
     pub fn version(self) -> &'static str {
         match self {
             Self::CurrentSystem
+            | Self::ProgramOrigin
             | Self::BuildProbe
             | Self::Generations
             | Self::FailedServices
@@ -204,6 +213,7 @@ impl Capability {
             Self::Space => "nix:store-space",
             Self::Restart => "systemd:restart-user-service",
             Self::CurrentSystem => "nixos:current-system",
+            Self::ProgramOrigin => "nixos:program-origin",
             Self::BuildProbe => "nix:probe",
             Self::Trial(Tool::Jq) => "nix:try-jq",
             Self::Trial(Tool::Ripgrep) => "nix:try-ripgrep",
@@ -229,6 +239,9 @@ impl Capability {
                 "Restart the pinned user service once, interrupting its work, and check its new invocation"
             }
             Self::CurrentSystem => "Inspect the running NixOS system store path",
+            Self::ProgramOrigin => {
+                "Check Store outputs of configured system programs against the published package list without running them"
+            }
             Self::BuildProbe => "Realise and verify the module's fixed offline probe",
             Self::Trial(Tool::Jq) => {
                 "Filter built-in JSON with pinned jq in a temporary offline sandbox"

@@ -1,7 +1,8 @@
 //! Versioned observation records. Serde's remote derives keep the file
 //! vocabulary here and check field correspondence at compile time.
 use crate::domain::evidence::{
-    BootSource, Capacity, CriticalState, Facts, Failure, ServiceResult, ServiceState, Snapshot,
+    BootSource, Capacity, CriticalState, Facts, Failure, ProgramOrigin, ServiceResult,
+    ServiceState, Snapshot,
 };
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error};
 
@@ -15,6 +16,9 @@ pub(super) enum RecordedFacts {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub(super) enum Details {
+    ProgramOrigin {
+        programs: Vec<ProgramOrigin>,
+    },
     FailedServices {
         total: usize,
         units: Vec<Unit>,
@@ -40,6 +44,7 @@ pub(super) struct Unit {
 impl From<Facts> for RecordedFacts {
     fn from(facts: Facts) -> Self {
         match facts {
+            Facts::ProgramOrigin { programs } => Self::V2(Details::ProgramOrigin { programs }),
             Facts::FailedServices { total, units } if facts.has_service_metrics() => {
                 Self::V2(Details::FailedServices {
                     total,
@@ -74,6 +79,7 @@ impl RecordedFacts {
     pub(super) fn decode(self) -> anyhow::Result<Facts> {
         match self {
             Self::V1(facts) => Ok(facts),
+            Self::V2(Details::ProgramOrigin { programs }) => Ok(Facts::ProgramOrigin { programs }),
             Self::V2(Details::Space {
                 root,
                 store,
@@ -132,6 +138,10 @@ impl<'de> Deserialize<'de> for Failure {
 #[derive(Serialize, Deserialize)]
 #[serde(remote = "Facts", deny_unknown_fields, rename_all = "kebab-case")]
 enum FactsV1 {
+    #[serde(skip)]
+    ProgramOrigin {
+        programs: Vec<ProgramOrigin>,
+    },
     Trial {
         output: String,
         sample: Option<String>,
@@ -228,6 +238,14 @@ struct SnapshotV1 {
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(remote = "ProgramOrigin", deny_unknown_fields)]
+struct ProgramOriginV2 {
+    name: String,
+    output: Option<String>,
+    listed: Option<bool>,
+}
+
+#[derive(Serialize, Deserialize)]
 #[serde(remote = "Capacity", deny_unknown_fields)]
 struct CapacityV1 {
     #[serde(with = "bytes")]
@@ -256,6 +274,7 @@ elements!(BootSource, BootSourceV1);
 elements!(ServiceResult, ServiceResultV1);
 elements!(CriticalState, CriticalStateV1);
 elements!(Capacity, CapacityV1);
+elements!(ProgramOrigin, ProgramOriginV2);
 
 // Block counts multiplied by block size can exceed JSON's u64 range.
 // Keep exact decimal bytes through the store's serde_json::Value check.

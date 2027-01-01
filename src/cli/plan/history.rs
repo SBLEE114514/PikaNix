@@ -531,13 +531,19 @@ pub(super) fn preview_operation(
     store: &Store,
     cap: Capability,
 ) -> Result<()> {
-    if cap.read_only() {
+    if plan::group_check(cap) {
         return preview_check(out, store, &[cap], true);
     }
     let saved = store.existing_snapshot()?;
     let access = crate::nixos::permitted_capabilities().ok();
     writeln!(out, "Preview only. No task, approval or operation started.")?;
     super::preview(out, &[cap])?;
+    if cap == Capability::ProgramOrigin {
+        writeln!(
+            out,
+            "Manual task only. Review the program list with policy explain."
+        )?;
+    }
     preview_permission(out, saved.as_ref(), access.as_deref(), cap)
 }
 

@@ -108,9 +108,10 @@ impl Finding {
                 root_below_ten_percent: root.as_ref().map(Capacity::low),
                 store_below_ten_percent: store.as_ref().map(Capacity::low),
             },
-            Facts::Observed { .. } | Facts::Restart { .. } | Facts::Trial { .. } => {
-                Self::Unverified
-            }
+            Facts::ProgramOrigin { .. }
+            | Facts::Observed { .. }
+            | Facts::Restart { .. }
+            | Facts::Trial { .. } => Self::Unverified,
         }
     }
 

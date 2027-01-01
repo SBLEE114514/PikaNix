@@ -367,6 +367,15 @@ impl Task {
                     .as_ref()
                     .unwrap_or(&execution.started)
                     .handoff;
+                if cap == super::capability::Capability::ProgramOrigin {
+                    ensure!(
+                        previous_handoff < self.handoff || self.context.agent.is_none(),
+                        "program origin requires a manual task"
+                    );
+                    if execution.checked.is_none() {
+                        super::evidence::program_selection(&action.intent.baseline)?;
+                    }
+                }
                 let results = self
                     .artifacts
                     .iter()

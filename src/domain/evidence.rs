@@ -9,6 +9,9 @@ use anyhow::{Context, Result, ensure};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Facts {
+    ProgramOrigin {
+        programs: Vec<ProgramOrigin>,
+    },
     Trial {
         output: String,
         sample: Option<String>,
@@ -41,6 +44,13 @@ pub(crate) enum Facts {
         unit: String,
         current: Snapshot,
     },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ProgramOrigin {
+    pub name: String,
+    pub output: Option<String>,
+    pub listed: Option<bool>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -165,8 +175,7 @@ impl Facts {
             "pikanix:report:v1:{task}/{} | {}",
             intent.id, intent.baseline
         );
-        // Only this new observation depends on a variable selection of
-        // exact names. Detect omitted or substituted units on reload.
+        // Critical service baselines predate explicit lists in the baseline.
         if let Self::CriticalServices { units } = self {
             reference.push_str(" | units=");
             reference.push_str(
@@ -203,6 +212,25 @@ impl Facts {
                     .is_some_and(|(system, target)| !system.is_empty() && target == unit)
         };
         match (cap, self) {
+            (Capability::ProgramOrigin, Self::ProgramOrigin { programs }) => {
+                program_selection(baseline).is_ok_and(|(_, names)| {
+                    // One manifest supplies every known output, including aliases.
+                    let published = programs.iter().any(|p| p.listed.is_some());
+                    names
+                        .split(',')
+                        .eq(programs.iter().map(|p| p.name.as_str()))
+                        && programs.iter().all(|p| match &p.output {
+                            Some(output) => {
+                                valid_program_output(output)
+                                    && p.listed.is_some() == published
+                                    && programs
+                                        .iter()
+                                        .all(|q| q.output != p.output || q.listed == p.listed)
+                            }
+                            None => p.listed.is_none(),
+                        })
+                })
+            }
             (
                 Capability::Generations,
                 Self::Generations {
@@ -297,6 +325,40 @@ pub(crate) fn store_name(path: &str) -> Result<&str> {
         "invalid store path"
     );
     Ok(name)
+}
+
+pub(crate) fn valid_program_output(path: &str) -> bool {
+    store_name(path).is_ok_and(|name| !name.ends_with(".drv"))
+}
+
+pub(crate) fn valid_program_name(binary: &str) -> bool {
+    let bytes = binary.as_bytes();
+    (1..=255).contains(&bytes.len())
+        && (bytes[0].is_ascii_alphanumeric() || bytes[0] == b'_')
+        && bytes[1..]
+            .iter()
+            .all(|c| c.is_ascii_alphanumeric() || b"_+-.".contains(c))
+}
+
+pub(crate) fn valid_programs<'a>(names: impl Iterator<Item = &'a str>) -> bool {
+    let mut previous = None;
+    for (index, name) in names.enumerate() {
+        if index >= 8 || !valid_program_name(name) || previous.is_some_and(|p| p >= name) {
+            return false;
+        }
+        previous = Some(name);
+    }
+    previous.is_some()
+}
+
+// Neither the system output nor a program name can contain the separators.
+pub(crate) fn program_selection(baseline: &str) -> Result<(&str, &str)> {
+    let (system, names) = baseline
+        .split_once(" | programs=")
+        .context("missing program list")?;
+    system_output(system)?;
+    ensure!(valid_programs(names.split(',')), "invalid program list");
+    Ok((system, names))
 }
 
 pub(crate) fn validate_boot(id: &str) -> Result<()> {

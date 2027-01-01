@@ -53,7 +53,7 @@ pub fn command() -> Command {
             request("approve")
                 .about("Approve this task and handoff for the current baseline")
                 .arg(Arg::new("baseline").long("baseline").help(
-                    "Reviewed system path from policy explain, required only for critical services",
+                    "Reviewed baseline from policy explain, required for critical services and program origin",
                 ))
                 .arg(
                     Arg::new("unit")
@@ -107,13 +107,13 @@ pub fn run(args: &ArgMatches, store: Store) -> Result<()> {
             let id = number(m, "task");
             let baseline = m.get_one::<String>("baseline").map(String::as_str);
             ensure!(
-                baseline.is_none() || cap == Capability::CriticalServices,
-                "--baseline is only for critical services"
+                baseline.is_none() || cap.requires_baseline(),
+                "--baseline is only for critical services and program origin"
             );
             // Repeating an old approval can leave the task byte-for-byte
             // unchanged. Check the proposed path under lock in that case too.
             let snapshot = store.existing_snapshot()?.context("missing task store")?;
-            let observed = if cap == Capability::CriticalServices {
+            let observed = if cap.requires_baseline() {
                 // This path must always come from the owner's explicit review.
                 None
             } else {
@@ -262,6 +262,25 @@ pub(super) fn explain(
         }
         Ok(path)
     });
+    if cap == Capability::ProgramOrigin
+        && decision != Decision::Deny
+        && let Ok(baseline) = &system
+    {
+        let (running, names) = crate::domain::evidence::program_selection(baseline)?;
+        writeln!(
+            out,
+            "Running system: {running}\nConfigured programs: {names}"
+        )?;
+        writeln!(
+            out,
+            "Read sw/bin metadata and pikanix-declarations.json from this system."
+        )?;
+        writeln!(
+            out,
+            "Save program names, Store outputs and direct package listings locally."
+        )?;
+        target = format!(" --baseline '{baseline}'");
+    }
     if cap == Capability::CriticalServices
         && let Ok(path) = &system
     {

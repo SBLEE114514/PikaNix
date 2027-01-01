@@ -8,13 +8,14 @@
 
 模块选项写在 `services.pikanix` 下。所有 UID 名单默认留空；启用模块只安装 CLI 和拒绝全部调用的策略。
 
-## 十项受管能力
+## 十一项受管能力
 
 ### 只读系统检查
 
 | 能力与版本 | 任务范围 | 效果 | 限制与未知 | 模块选项 | 用法 |
 | --- | --- | --- | --- | --- | --- |
 | `nixos.current-system@1` | `nixos:current-system` | 读取并复核 `/run/current-system` 指向的 NixOS Store 路径。 | 只反映当前运行系统。不能推断配置源、下次启动目标或服务健康。 | `readers` | [受管执行](../system/execution.md) |
+| `nixos.program-origin@1` | `nixos:program-origin` | 核对管理员指定的 1–8 个程序在运行系统 `sw/bin` 下指向的 Store 输出，以及同一系统发布的包清单是否直接列出该路径。 | 只接受手工任务和逐任务批准，工作台仅预览。不运行程序。未发布或无法核实清单时归属为 `unknown`。不能确定安装者、源码或构建输入。 | `programOriginReaders` + `originPrograms` | [程序来源](../guide/diagnostics.md#核对系统程序来源) |
 | `nixos.system-generations@1` | `nixos:system-generations` | 比较本次启动的系统（`/run/booted-system`）、运行系统（`/run/current-system`）与系统配置档（`/nix/var/nix/profiles/system`）；能读到符合要求的 systemd-boot 条目时，优先列出 EFI 一次性选择，再查 `loader.conf` 的精确默认项。 | 固件选择、实际启动分区和人工覆盖无法由这些证据确定，下次实际启动仍标 `unknown`。EFI 分区通常不允许普通用户读取，此时 `candidate` 与 `boot_entry` 为 `null`，系统配置档不能代替引导项。 | `generationReaders` | [系统检查](../guide/diagnostics.md) |
 | `systemd.failed-services@1` | `systemd:failed-services` | 统计首次查询时失败的系统服务，列出最多十个可安全识别的单元的 `Result`、`NRestarts` 和 `ExecMainExitTimestamp`（Unix 秒）。 | 不读日志、配置内容或进程参数，不保留单元描述。缺失值为 `unknown`。状态已变化时只报变化，不沿用新实例的次数或时间。 | `serviceReaders` | [系统检查](../guide/diagnostics.md) |
 | `systemd.critical-services@1` | `systemd:critical-services` | 逐个查询管理员指定的、最多八个完整 `.service` 单元的状态，包括没有出现在失败列表中的服务。 | 每项只读 `Id`、`LoadState`、`ActiveState`、`SubState`，不含日志、配置内容和进程参数。不证明应用能正常响应。不支持通配符或未实例化模板。不进默认检查、模型建议和外部提案，须用 `plan check systemd.critical-services@1` 显式选择。 | `criticalServiceReaders` + `criticalServices` | [关键服务](../guide/diagnostics.md#检查指定的关键服务) |

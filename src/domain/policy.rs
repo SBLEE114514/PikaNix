@@ -26,6 +26,10 @@ impl Decision {
             cap != Capability::Restart || self != Self::Allow,
             "service restart always requires task approval"
         );
+        ensure!(
+            cap != Capability::ProgramOrigin || self != Self::Allow,
+            "program origin always requires task approval"
+        );
         Ok(())
     }
 
@@ -110,6 +114,10 @@ pub fn check_scope(task: &Task, capability: Capability) -> Result<()> {
     ensure!(
         task.request.scope == capability.resource(),
         "outside task scope"
+    );
+    ensure!(
+        capability != Capability::ProgramOrigin || task.context.agent.is_none(),
+        "program origin requires a manual task"
     );
     ensure!(!task.paused && task.closure.is_none(), "task not active");
     ensure!(

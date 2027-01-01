@@ -43,6 +43,7 @@ fn option(cap: Capability) -> &'static str {
         Capability::Generations => "generationReaders",
         Capability::FailedServices => "serviceReaders",
         Capability::CriticalServices => "criticalServiceReaders + criticalServices",
+        Capability::ProgramOrigin => "programOriginReaders + originPrograms",
         Capability::Space => "spaceReaders",
         Capability::Restart => "restartUsers + restartUnit",
         Capability::Trial(Tool::Jq) => "tryJqUsers",

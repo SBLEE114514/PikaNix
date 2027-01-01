@@ -83,7 +83,7 @@ fn yq_trial_is_an_independent_fixed_operation() {
             .any(|line| line.starts_with("nix.try-yq-go\t1\tnix:try-yq-go\t")),
         "{list}"
     );
-    assert_eq!(list.lines().count(), 10);
+    assert_eq!(list.lines().count(), 11);
     s.fails(&["plan", "create", "--read-only", "nix.try-yq-go@1"]);
     assert!(!s.file().exists());
     let info = s.ok(&["capability", "show", "nix.try-yq-go"]);

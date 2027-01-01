@@ -113,6 +113,12 @@ pub(super) fn next_command(t: &Task) -> Result<String> {
     let id = t.id;
     let inspect = || format!("pikanix task show {id}");
     Ok(match plan::next(t) {
+        Next::Run
+            if t.context.agent.is_none()
+                && t.request.scope == Capability::ProgramOrigin.resource() =>
+        {
+            explain(id, Capability::ProgramOrigin)
+        }
         Next::Run if t.context.agent.is_none() => plan::resolve_scope(t)
             .map(|cap| explain(id, cap))
             .unwrap_or_else(|_| inspect()),

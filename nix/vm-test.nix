@@ -9,6 +9,15 @@
     virtualisation.additionalPaths = [ (pkgs.callPackage ./probe.nix { }) ];
     virtualisation.writableStore = true;
     virtualisation.writableStoreUseTmpfs = false;
+    # Only the link farm is declared. Its executable output is a dependency.
+    environment.systemPackages = [
+      (pkgs.runCommand "origin-test-links" {
+        target = pkgs.writeShellScript "origin-indirect" "touch /run/user/1000/origin-was-run";
+      } ''
+        mkdir -p "$out/bin"
+        ln -s "$target" "$out/bin/origin-indirect"
+      '')
+    ];
     services.pikanix = {
       enable = true;
       readers = [
@@ -18,6 +27,9 @@
       builders = [ 1000 ];
       generationReaders = [ 1000 ];
       serviceReaders = [ 1000 ];
+      programOriginReaders = [ 1000 ];
+      originPrograms = [ "pikanix" "origin-missing" "origin-indirect" ];
+      declarations.enable = true;
       criticalServiceReaders = [ 1000 ];
       criticalServices = [
         "systemd-journald.service"
@@ -111,7 +123,7 @@
             return machine.succeed(user(name, 'XDG_STATE_HOME="$HOME/status-only" pikanix ' + cmd))
 
         report = overview("status --all --ping")
-        assert "Executor replied" in report and "NixOS permits 7 of 10" in report, report
+        assert "Executor replied" in report and "NixOS permits 8 of 11" in report, report
         assert "pikanix plan check --reuse\n" in report, report
         assert "nix.build-probe@1" in report and "pikanix env try" not in report, report
         # The old configuration grants no permission for the new yq-go trial.
@@ -122,7 +134,7 @@
         assert "3 new owner tasks" in ready_preview and ready_preview.count("NixOS: yes   Manual: ask") == 3, ready_preview
         machine.succeed(user("alice", 'test ! -e "$HOME/status-only"'))
         limited = overview("status --ping", "bob")
-        assert "NixOS permits 1 of 10" in limited, limited
+        assert "NixOS permits 1 of 11" in limited, limited
         assert "pikanix plan check --reuse nixos.current-system@1" in limited, limited
         bob_all = overview("status --all", "bob")
         assert re.search(r"nix\.try-yq-go@1\s+no\s+", bob_all), bob_all
@@ -460,6 +472,61 @@
         machine.succeed(f"test -L {stale}")
         assert re.search(r"Filesystem / total=[0-9]+ B available=[0-9]+ B", space), space
         assert "Filesystem /nix/store" in space and "reclaimable=unknown" in space, space
+
+    with subtest("program origin binds the full selection and checks direct outputs without running them"):
+        manifest = f"{current}/pikanix-declarations.json"
+        policy = json.loads(machine.succeed("cat /etc/pikanix/policy.json"))
+        assert policy["programOrigin"]["declarationsSha256"] == machine.succeed(f"sha256sum {manifest}").split()[0]
+        origin = "nixos.program-origin --version 1"
+        names = "origin-indirect,origin-missing,pikanix"
+        reviewed = shlex.quote(f"{current} | programs={names}")
+        create_origin = create + "nixos:program-origin --read-only"
+        denied = machine.succeed(user("bob", "pikanix " + create_origin)).strip()
+        machine.fail(user("bob", f"pikanix policy approve {denied} {origin} --handoff 0 --baseline {reviewed}"))
+        machine.fail(user("bob", f"pikanix capability run {denied} origin {origin} --handoff 0"))
+        machine.fail(user("alice", f"pikanix policy set {origin} --decision allow"))
+        task_id = alice(create_origin)
+        review = alice(f"policy explain {task_id} {origin}")
+        approve = f"policy approve {task_id} {origin} --handoff 0"
+        assert f"Configured programs: {names}" in review and f"Running system: {current}" in review, review
+        assert f"Approve: pikanix {approve} --baseline {reviewed}" in review, review
+        run = f"capability run {task_id} origin {origin}"
+        machine.fail(user("alice", f"pikanix {run} --handoff 0"))
+        machine.fail(user("alice", "pikanix " + approve))
+        machine.fail(user("alice", f"pikanix {approve} --baseline '{current} | programs=pikanix'"))
+        previous = machine.succeed(f"cat {tasks_file}")
+        assert json.loads(previous)["version"] == 12
+        alice(f"{approve} --baseline {reviewed}")
+        assert json.loads(machine.succeed(f"cat {tasks_file}"))["version"] == 13
+        assert machine.succeed(f"cat {tasks_file.removesuffix('.json')}.v12.json.bak") == previous
+        report = alice(f"{run} --handoff 0")
+        direct = machine.succeed(f"readlink -f {current}/sw/bin/pikanix").strip().removesuffix("/bin/pikanix")
+        indirect = machine.succeed(f"readlink -f {current}/sw/bin/origin-indirect").strip()
+        assert f"pikanix: output={direct} listed=yes" in report, report
+        assert f"origin-indirect: output={indirect} listed=no" in report, report
+        assert "origin-missing: output=unknown listed=unknown" in report, report
+        machine.succeed("test ! -e /run/user/1000/origin-was-run")
+        assert "Recorded" in alice(f"{run} --handoff 0")
+        # A valid file on a different mount or a different digest must
+        # leave the known output intact without claiming membership.
+        target = machine.succeed("readlink -f /etc/pikanix/policy.json").strip()
+        policy["programOrigin"]["declarationsSha256"] = "0" * 64
+        machine.succeed(f"printf '%s' {shlex.quote(json.dumps(policy))} >/run/wrong-hash && chmod 0444 /run/wrong-hash")
+        machine.succeed(f"install -m 0444 {manifest} /run/same-bytes")
+        for action, destination in [("wrong-hash", target), ("same-bytes", manifest)]:
+            machine.succeed(f"mount --bind /run/{action} {destination}")
+            try:
+                machine.succeed(user("alice", "systemctl --user restart pikanix-executor.service"))
+                ready()
+                result = alice(f"capability run {task_id} {action} {origin} --handoff 0")
+                assert f"pikanix: output={direct} listed=unknown" in result, result
+            finally:
+                machine.succeed(f"umount {destination}")
+                machine.succeed(user("alice", "systemctl --user restart pikanix-executor.service"))
+                ready()
+        alice(f"task handoff {task_id} --after 0")
+        machine.fail(user("alice", f"pikanix {run} --handoff 1"))
+        assert f"pikanix: output={direct} listed=yes" in alice(f"action show {task_id} origin")
 
     def check_health(answers: str, reuse: bool = False, incomplete: bool = False) -> str:
         # The CLI requires both input and output to be terminals for approvals.

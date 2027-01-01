@@ -88,6 +88,8 @@ pub(crate) struct Rule {
     pub trial: Option<Trial>,
     pub unit: Option<String>,
     pub critical: Vec<String>,
+    pub programs: Vec<String>,
+    pub declarations_sha256: Option<String>,
 }
 
 impl Rule {
@@ -313,6 +315,10 @@ pub(crate) fn approve(
     ensure!(
         cap != Capability::CriticalServices || reviewed_baseline.is_some(),
         "expected --baseline from policy explain for the reviewed service list"
+    );
+    ensure!(
+        cap != Capability::ProgramOrigin || reviewed_baseline.is_some(),
+        "expected --baseline from policy explain for the reviewed program list"
     );
     ensure!(t.handoff == handoff, "stale handoff sequence");
     check_scope(t, cap)?;
