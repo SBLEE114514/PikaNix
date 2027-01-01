@@ -250,3 +250,55 @@ fn an_ambiguous_service_list_is_not_counted_as_complete() {
     save(&s, &data);
     s.fails(&["action", "compare", "1", "2"]);
 }
+
+#[test]
+fn seven_manual_steps_collapse_to_three() {
+    // The VM runs both routes under the default ask policy. Here replay the
+    // offline reads after the single interactive check, with two distinct
+    // baselines so a stale result cannot satisfy the comparison.
+    let s = State::new();
+    let mut data = history("nixos.current-system", Value::Null, Value::Null);
+    data["version"] = 6.into();
+    data["checks"] = json!([
+        {"id": 1, "steps": [{"task": 1, "capability": "nixos.current-system", "version": "1"}]},
+        {"id": 2, "steps": [{"task": 2, "capability": "nixos.current-system", "version": "1"}]}
+    ]);
+    save(&s, &data);
+    let original = s.ok(&["action", "show", "2", "inspect"]);
+    let evidence = original
+        .lines()
+        .find_map(|line| line.strip_prefix("  Verification: Succeeded  Evidence: "))
+        .unwrap();
+    assert_eq!(evidence, format!("{SYSTEM}2"));
+
+    let before = fs::read(s.file()).unwrap();
+    let follow_up = [&["status"][..], &["plan", "report", "--last"]];
+    let total_calls = 1 + follow_up.len();
+    assert!(total_calls <= 3);
+    let [status, report] = follow_up.map(|args| s.ok(args));
+    assert!(status.contains("Running system path verified."), "{status}");
+    assert_eq!(
+        report
+            .lines()
+            .filter_map(|line| line.strip_prefix("Result: "))
+            .collect::<Vec<_>>(),
+        [evidence]
+    );
+    assert_eq!(fs::read(s.file()).unwrap(), before);
+
+    // The baseline alone is not a result, even if the earlier check succeeded.
+    let t = &mut data["tasks"][1];
+    t["status"] = "NeedsReview".into();
+    t["executor"] = t["progress"]["actions"][0]["execution"]["started"]["instance"].clone();
+    t["progress"]["artifacts"] = json!([]);
+    let action = &mut t["progress"]["actions"][0];
+    action["execution"]["checked"] = Value::Null;
+    action["attempts"][0]["receipt"] = Value::Null;
+    action["attempts"][0]["verification"] = Value::Null;
+    save(&s, &data);
+    let report = s.ok(follow_up[1]);
+    assert!(
+        report.contains("Unknown") && !report.contains("Result:"),
+        "{report}"
+    );
+}

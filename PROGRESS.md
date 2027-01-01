@@ -21,10 +21,11 @@
 - P1 S5 在 80 列纯文本终端显示完整正文和未知回执，保留整条核对命令 → `cargo test --locked --test tui_cli --test progress_cli` 验证两个单帧参数、中文长目标与交接提示。
 - P2 A1 `status --next` 与 `task show` 共用下一步命令 → `cargo test --locked --test status_cli` 逐字核对六种 `Next`、首次查看和已核对仍未知的回执。
 - P2 A2 `status` 首三行区分有问题、无问题和含未知结果的步骤 → `cargo test --locked --test check_diff_cli status_` 核对空记录、全核验及混合缺口的快照。
+- P2 A3 通过单项 `plan check --reuse` 直接读到运行系统路径，无需传递计划文件和编号 → `cargo test --locked --test compare_cli seven_manual_steps_collapse_to_three` 核对离线结果，再用 `vm-test` 同名场景比对七步手工路径和三次调用。
 
 ## 下一步
 
-- P2 A3 把 P5 走查的七次调用缩至三次以内，并用集成测试对照原结论。
+- P3 未点名，按顺序进入 P4 C1，为八个已记录的坏计划补拒绝或证据边界测试。
 
 ## 未决问题
 
@@ -32,7 +33,7 @@
 
 ## 本轮验证
 
-A2 只读取最近组的结构化观测。核对未知与已知问题可以并存，`saved_check` 输出字段不变。下表仅记录 P13–P17 的验证结果。
+A3 对照受管操作的核验证据和最近一组的 `Result` 行。带有相同基线却缺回执时，报告保留未知。下表仅记录 P13–P17 的验证结果。
 
 | 检查 | 当前工作区结果 |
 | --- | --- |

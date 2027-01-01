@@ -714,5 +714,39 @@
             assert old["task"] == new["task"], new
             if old["progress"] == "verified":
                 assert old == new, new
+
+    with subtest("seven_manual_steps_collapse_to_three"):
+        # Restore the default ask rule before measuring either route.
+        machine.succeed(user("bob", f"pikanix policy remove {read}"))
+        calls: list[str] = []
+
+        def walk(command: str, answers: str = "") -> str:
+            calls.append(command)
+            if answers:
+                return bob_check("pikanix " + command, answers, 0).replace("\r", "")
+            return machine.succeed(user("bob", "umask 077 && pikanix " + command))
+
+        # P5's explicit route, including a private plan and a task number.
+        draft = walk("plan create --read-only nixos.current-system@1 > p5.json && cat p5.json")
+        manual_id = json.loads(draft)["steps"][0]["task"]
+        assert f"--confirm {manual_id}@0" in walk("plan show p5.json")
+        assert "Scope: nixos:current-system" in walk(f"task show {manual_id}")
+        assert "Authorization: approval required" in walk(f"policy explain {manual_id} {read}")
+        walk(f"policy approve {manual_id} {inspect}")
+        assert "Verified" in walk(f"plan run p5.json --confirm {manual_id}@0")
+        original = walk(f"action show {manual_id} inspect")
+        assert len(calls) == 7, calls
+        assert f"Verification: Succeeded  Evidence: {current}" in original, original
+
+        # The first call already shows the verified path. The other two
+        # reopen it without carrying a file or task number across calls.
+        calls.clear()
+        checked = walk("plan check --reuse nixos.current-system@1", "yes yes")
+        assert checked.count("Approve this task on ") == 1, checked
+        assert f"Result: {current}\nEvidence: pikanix action show " in checked, checked
+        assert "Running system path verified." in walk("status")
+        reopened = walk("plan report --last")
+        assert len(calls) <= 3, calls
+        assert reopened.splitlines().count(f"Result: {current}") == 1, reopened
   '';
 }

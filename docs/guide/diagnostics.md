@@ -6,6 +6,8 @@
 
 只想查磁盘可以直接运行 `pikanix plan check nix.store-space@1`。检查和接续要求标准输入输出都是终端，按当前用户的手工任务规则执行，不经过 Agent 和模型。只读限制针对受管的系统操作，检查组、任务、批准和结果会写入本地记录。
 
+只想知道当前运行的系统路径时，执行 `pikanix plan check --reuse nixos.current-system@1`。核对范围后确认新建或接续，在询问时单独批准这次读取。看 `Result` 行中的 Store 路径。之后用 `pikanix status` 查看进度，用 `pikanix plan report --last` 回看最近一组结果。中途没有新检查组时，无需保存计划文件或抄写编号。
+
 只想检查其中一项时，在终端运行 `pikanix plan check --pick`。输入序号只选择范围。程序会询问是否接续最近一个能力和版本完全匹配的未完成单项组，没有匹配时询问是否新建。已有长期允许规则或仍有效的任务批准时，确认后可能立即执行。需要单独批准时，程序会再询问。
 
 单选不会拆分多项检查。先用 `pikanix plan history` 找到要接手的组号。例如多项组 1 尚未完成，后来又创建了单项组 2。要回到组 1，请用 `pikanix plan resume 1` 或 `pikanix plan report --check 1`。省略组号的 `pikanix plan resume` 选择最近未完成的一组，`pikanix plan report --last` 显示最新一组，无论是否完成。
