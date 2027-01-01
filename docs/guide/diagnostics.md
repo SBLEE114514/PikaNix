@@ -39,6 +39,7 @@ Saved findings for check #1 (observations may be from different times)
 
 运行 `pikanix status` 回看最近一组检查，找出尚未完成的任务，并核对执行器套接字。首次查看不会创建状态目录。查看 `plan history`、任务、会话、工作流和规则列表也不会初始化状态。首次使用 `plan check --reuse` 或 `plan track`，在确认保存前退出不会留下目录。若确认期间另一个终端已创建状态目录，先重新查看历史，再决定是否继续。这些行为只针对 CLI 本身。启用执行器的用户服务后，systemd 可能已为它创建状态目录。读取已有记录会照常校验，遇到损坏或只剩备份的任务记录时停止。`status`、`plan history`、`plan check --reuse` 和 `plan track` 在初次读取时若遇到写锁会提示稍后重试，普通列表命令会等待写入结束。历史进度只说明当时记录了什么。上一次启动漏掉的观测无法补采，跨重启时用原基线组号 `pikanix plan verify GROUP` 进行新的核验。
 
+- `pikanix status --next` 只输出一条命令，不执行，也不联系执行器。先选最新的 `InProgress` 或 `NeedsReview` 任务，其次选最新的未封存任务，全部封存时查看最后一个任务。命令与 `task show` 的 `Next command` 一致。没有任务时给出 `pikanix plan check --preview`。请先阅读命令，尤其是恢复暂停任务时。此选项单独使用。
 - `pikanix status --all` 按能力列出已注册版本、当前 NixOS 对本用户的许可、手工操作采用的长期规则和相应模块选项。表中 `ask`、`allow`、`deny` 只反映手工任务。要核对某项任务的归属、批准和基线，使用 `pikanix policy explain TASK NAME --version VERSION`。
 - `pikanix status --ping` 主动向同一用户的本机执行器发送一次固定探测，不传任务、规则或文件内容。执行器忙、版本不匹配或没有响应时返回非零。执行器停止后套接字可能仍在，默认命令仅检查文件类型和所有者。排查时可运行 `systemctl --user status pikanix-executor.service`。
 - 同一条命令可加 `--all --ping`。收到响应也要在派发时核对任务库、授权和系统基线。未安装模块时仍可查看本地记录，系统权限显示未知。

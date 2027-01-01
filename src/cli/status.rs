@@ -17,6 +17,13 @@ use std::io::Write;
 pub(super) fn command() -> Command {
     Command::new("status")
         .about("Inspect saved checks and local access without dispatching tasks")
+        .arg(
+            Arg::new("next")
+                .long("next")
+                .action(ArgAction::SetTrue)
+                .conflicts_with_all(["all", "ping"])
+                .help("Print only the next task command, prioritizing missing receipts and reviews"),
+        )
         .arg(Arg::new("ping")
             .long("ping")
             .action(ArgAction::SetTrue)
@@ -46,6 +53,23 @@ fn option(cap: Capability) -> &'static str {
 
 pub(super) fn run(out: &mut impl Write, args: &ArgMatches) -> Result<()> {
     let snapshot = Store::local()?.existing_snapshot()?;
+    if args.get_flag("next") {
+        // Choose a task only. The command is the same one shown by task show.
+        let task = snapshot.as_ref().and_then(|s| {
+            s.tasks.iter().max_by_key(|t| {
+                (
+                    matches!(t.status(), Status::InProgress | Status::NeedsReview),
+                    t.closure.is_none(),
+                    t.id,
+                )
+            })
+        });
+        match task {
+            Some(t) => writeln!(out, "{}", super::task::next_command(t)?)?,
+            None => writeln!(out, "pikanix plan check --preview")?,
+        }
+        return Ok(());
+    }
     let rules = snapshot.as_ref().map_or(&[][..], |s| s.rules.as_slice());
     let access = nixos::permitted_capabilities().ok();
     let socket = gateway::socket_present();

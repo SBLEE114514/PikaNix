@@ -47,33 +47,19 @@ impl<'a> Progress<'a> {
         }
     }
 
-    fn command(&self, group: u64, task: &Task, cap: Capability) -> String {
-        use plan::Next;
+    fn command(&self, group: u64, task: &Task) -> Result<String> {
         let id = task.id;
-        match self {
+        Ok(match self {
             Self::Verified(action) => format!("pikanix action show {id} {action}"),
             Self::Pending => format!("pikanix plan resume {group}"),
             Self::ClosedWithoutVerification => format!("pikanix task show {id}"),
-            Self::Blocked => match plan::next(task) {
-                Next::Inspect(action) | Next::Review(action) => {
-                    format!("pikanix action show {id} {action}")
-                }
-                Next::Reconcile(_) => format!(
-                    "pikanix policy explain {id} {} --version {}",
-                    cap.name(),
-                    cap.version()
-                ),
-                Next::Stopped if task.paused => {
-                    format!("pikanix task resume {id} --after {}", task.handoff)
-                }
-                Next::Run | Next::Manual | Next::Stopped => format!("pikanix task show {id}"),
-            },
-        }
+            Self::Blocked => crate::cli::task::next_command(task)?,
+        })
     }
 }
 
 fn direction(out: &mut impl Write, group: u64, task: &Task, cap: Capability) -> Result<()> {
-    let command = Progress::read(task, cap).command(group, task, cap);
+    let command = Progress::read(task, cap).command(group, task)?;
     let label = format!("  Next for task #{}", task.id);
     let separator = if label.len() + 3 + command.len() > 80 {
         "\n"

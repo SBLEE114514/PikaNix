@@ -1,7 +1,11 @@
 use super::{field, number, positive, saved, string};
 use crate::{
-    application::task::Tasks,
+    application::{
+        plan::{self, Next},
+        task::Tasks,
+    },
     domain::{
+        action::Action,
         agent::Agent,
         capability::Capability,
         task::{Change, Closure, Control, Request, Status, Task, TaskContext},
@@ -90,18 +94,59 @@ pub fn command() -> Command {
         )
 }
 
+fn already_checked(action: &Action) -> bool {
+    action
+        .execution
+        .as_ref()
+        .is_some_and(|e| e.checked.is_some())
+}
+
+fn explain(id: u64, cap: Capability) -> String {
+    format!(
+        "pikanix policy explain {id} {} --version {}",
+        cap.name(),
+        cap.version()
+    )
+}
+
+pub(super) fn next_command(t: &Task) -> Result<String> {
+    let id = t.id;
+    let inspect = || format!("pikanix task show {id}");
+    Ok(match plan::next(t) {
+        Next::Run if t.context.agent.is_none() => plan::resolve_scope(t)
+            .map(|cap| explain(id, cap))
+            .unwrap_or_else(|_| inspect()),
+        Next::Inspect(action) | Next::Review(action) => {
+            format!("pikanix action show {id} {action}")
+        }
+        Next::Reconcile(name) => {
+            let action = t.action(name)?;
+            if already_checked(action) {
+                format!("pikanix action show {id} {name}")
+            } else {
+                explain(id, Capability::lookup(&action.intent.capability)?)
+            }
+        }
+        Next::Stopped if t.paused => format!("pikanix task resume {id} --after {}", t.handoff),
+        // Manual identifiers are free text, unsuitable for shell commands.
+        Next::Run | Next::Manual | Next::Stopped => inspect(),
+    })
+}
+
+fn show_next(out: &mut impl Write, t: &Task) -> Result<()> {
+    writeln!(out, "Next command: {}", next_command(t)?)?;
+    Ok(())
+}
+
 pub(super) fn review_hint(out: &mut impl Write, t: &Task) -> Result<()> {
+    show_next(out, t)?;
     let action = t.actions.last().expect("review requires an action");
     if action.execution.is_none() {
         writeln!(
             out,
             "Next: check the original job and use action verify to record the result."
         )?;
-    } else if action
-        .execution
-        .as_ref()
-        .is_some_and(|e| e.checked.is_some())
-    {
+    } else if already_checked(action) {
         if matches!(
             Capability::lookup(&action.intent.capability)?,
             Capability::Trial(_)
@@ -133,8 +178,7 @@ pub(super) fn review_hint(out: &mut impl Write, t: &Task) -> Result<()> {
         let intent = &action.intent;
         writeln!(
             out,
-            "Next: review current permission and any required approval with\npikanix policy explain {} {} --version {}",
-            t.id, intent.capability, intent.capability_version
+            "Next: review current permission and any required approval."
         )?;
         writeln!(
             out,
@@ -248,6 +292,9 @@ pub fn run(args: &ArgMatches, tasks: Tasks<Store>) -> Result<()> {
                     d.source.task,
                     t.id
                 )?;
+            }
+            if t.status() != Status::NeedsReview {
+                show_next(&mut out, &t)?;
             }
             match t.status() {
                 Status::InProgress if declaration.is_some() => writeln!(

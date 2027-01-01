@@ -19,10 +19,11 @@
 - P1 S3 在工作台逐项审阅并接续检查，独立手工任务复用策略解释和原执行器 → `cargo test --locked --test tui_cli --test check_history_cli` 核对拒绝、接续和未决操作。
 - P1 S4 恢复视图按组内进度提示原操作、接续或人工核对命令 → `cargo test --locked --test tui_cli` 核对四个分支、交接前后和单任务审阅。
 - P1 S5 在 80 列纯文本终端显示完整正文和未知回执，保留整条核对命令 → `cargo test --locked --test tui_cli --test progress_cli` 验证两个单帧参数、中文长目标与交接提示。
+- P2 A1 `status --next` 与 `task show` 共用下一步命令 → `cargo test --locked --test status_cli` 逐字核对六种 `Next`、首次查看和已核对仍未知的回执。
 
 ## 下一步
 
-- P2 A1 为 `status --next` 和 `task show` 共用下一步命令，核对六种 `Next`。
+- P2 A2 在 `status` 顶部按最近一组的结构化事实分开统计问题、无问题和未知项。
 
 ## 未决问题
 
@@ -30,7 +31,7 @@
 
 ## 本轮验证
 
-P1 已核对首次只读退出、离线预览、原组接续、恢复命令与无颜色单帧。S3 的执行器 VM 在提交 `6f9370d` 上通过 24 个场景。下表仅记录 P13–P17 的验证结果。
+A1 核对六种 `Next`、未决任务优先、手工编号与损坏记录，查看不改状态。下表仅记录 P13–P17 的验证结果。
 
 | 检查 | 当前工作区结果 |
 | --- | --- |
