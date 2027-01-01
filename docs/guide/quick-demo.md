@@ -27,6 +27,8 @@ In both results the boot match is relative to the candidate. The running baselin
 
 ## Reopen the work
 
+Run `pikanix tui --once --plain` to print saved checks and tasks, newest first. Either flag also works alone. This view needs no terminal, model or executor. On first use it suggests `pikanix plan check --preview` without creating a state directory.
+
 Run `pikanix tui` in an interactive terminal with PikaNix on the PATH. Select a task, check group or tracked change by its menu number. The workbench shows the saved observations and can open the existing review to continue the selected group. Review and approval still use the current policy. Press Enter at the main menu to exit. The underlying records remain available to the CLI.
 
 See the [diagnostics guide](./diagnostics.md) for configuring the module and the [change guide](../system/changes.md) for tracking a real update. To replay the UEFI demonstration in a disposable guest, use `nix build .#boot-test --no-link -L` on a builder with KVM.

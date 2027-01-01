@@ -115,6 +115,18 @@ fn task_needs_both_verification_and_explicit_acceptance() {
 }
 
 #[test]
+fn tui_keeps_an_unknown_manual_receipt_and_the_original_review_instruction() {
+    let state = start();
+    state.ok(&observation("receipt", "1", "unknown", "timeout"));
+    let frame = state.ok(&["tui", "--once", "--plain"]);
+    assert!(frame.contains("Task #1   NeedsReview"), "{frame}");
+    assert!(frame.contains("Receipt: Unknown"), "{frame}");
+    let detail = state.ok(TASK);
+    assert!(frame.contains(detail.lines().last().unwrap()), "{frame}");
+    assert!(!frame.contains("capability reconcile"), "{frame}");
+}
+
+#[test]
 fn lost_or_conflicting_receipts_cannot_replay_work() {
     let s = start();
     let before = fs::read(s.file()).unwrap();

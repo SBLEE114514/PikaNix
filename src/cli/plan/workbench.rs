@@ -1,30 +1,41 @@
 use super::{change, check, history, verify};
 use crate::{
     application::plan::tracking::Phase,
-    domain::task::{Change, Control, Status, Task},
+    domain::{
+        action::Outcome,
+        task::{Change, Control, Status, Task},
+    },
     storage::json::{PlanningSnapshot, Store},
 };
 use anyhow::Result;
+use clap::{ArgMatches, Command, arg};
 use std::io::{self, BufRead, Write};
 
-pub(in crate::cli) fn run(out: &mut impl Write) -> Result<()> {
-    check::require_terminal()?;
+pub(in crate::cli) fn command() -> Command {
+    Command::new("tui")
+        .about("Open the local task and change workbench")
+        .arg(arg!(--once "Print the read-only dashboard once and exit"))
+        .arg(arg!(--plain "Print one plain-text dashboard without prompting"))
+}
+
+pub(in crate::cli) fn run(out: &mut impl Write, args: &ArgMatches) -> Result<()> {
+    let once = args.get_flag("once") || args.get_flag("plain");
+    if !once {
+        check::require_terminal()?;
+    }
     let store = Store::local()?;
     loop {
-        writeln!(out, "\nPikaAgent workbench · saved tasks and changes")?;
-        let Some(snapshot) = store.existing_snapshot()? else {
+        let saved = history::saved_tasks(&store)?;
+        writeln!(out, "PikaAgent workbench - saved tasks and changes")?;
+        let Some(snapshot) = saved else {
             writeln!(
                 out,
-                "No saved tasks or checks. Start one with pikanix plan check."
+                "No saved tasks or checks. Preview with pikanix plan check --preview."
             )?;
             return Ok(());
         };
         let entries = entries(out, &snapshot)?;
-        if entries.is_empty() {
-            writeln!(
-                out,
-                "No saved tasks or checks. Start one with pikanix plan check."
-            )?;
+        if once {
             return Ok(());
         }
         let answer = prompt(out, "Choose a number, or press Enter to quit: ")?;
@@ -58,7 +69,7 @@ fn entries<'a>(out: &mut impl Write, snapshot: &'a PlanningSnapshot) -> Result<V
     let mut result = Vec::new();
     for group in snapshot.checks.iter().rev() {
         write!(out, "{}. ", result.len() + 1)?;
-        history::Check::read(snapshot, group)?.summary(out)?;
+        history::Check::read(snapshot, group)?.dashboard(out)?;
         writeln!(out)?;
         let entry = match group.tracking.as_ref().map(|t| &t.phase) {
             Some(Phase::Before(_)) => Entry::Baseline(group.id),
@@ -69,12 +80,24 @@ fn entries<'a>(out: &mut impl Write, snapshot: &'a PlanningSnapshot) -> Result<V
     for task in snapshot.tasks.iter().rev() {
         writeln!(
             out,
-            "{}. Task #{}   {:?}   {:?}",
+            "{}. Task #{}   {}   {:?}",
             result.len() + 1,
             task.id,
-            task.status(),
+            check::status(task),
             task.request.goal
         )?;
+        if task.status() == Status::NeedsReview {
+            if task
+                .actions
+                .last()
+                .and_then(|action| action.attempts.last())
+                .and_then(|attempt| attempt.receipt.as_ref())
+                .is_some_and(|receipt| receipt.outcome == Outcome::Unknown)
+            {
+                writeln!(out, "  Receipt: Unknown")?;
+            }
+            crate::cli::task::review_hint(out, task)?;
+        }
         result.push(Entry::Task(task));
     }
     Ok(result)

@@ -31,7 +31,7 @@
 
 核验必须先有回执（`src/domain/action.rs:64-75`），所以「无回执 + 成功核验」这种组合在数据结构上不可能存在。
 
-## 检查组里的 blocked（`Progress`，`src/cli/plan/history.rs:23-38`）
+## 检查组里的 blocked（`Progress`，`src/cli/plan/history.rs:20-47`）
 
 `plan report --json` 的 `progress` 只有四个值，判断顺序是固定的：
 
@@ -42,7 +42,7 @@
 | `closed_without_verification` | 已结束/取消但没有核验 | 历史缺口，不要重开 |
 | `blocked` | 以上都不是 | 暂停、已有归属、进行中、失败或待核实——**需要人工核对，不能自动继续** |
 
-所以「blocked」不是"出错了"，而是"系统拒绝替你决定"。`plan resume` 遇到 blocked 时不会改跑更早的一组（`src/cli/plan/history.rs:401`）。
+所以「blocked」不是"出错了"，而是"系统拒绝替你决定"。`plan resume` 遇到 blocked 时不会改跑更早的一组（`src/cli/plan/history.rs:402-411`、`:548-554`）。
 
 ## 规划视角的下一步（`Next`，`src/application/plan.rs:28-50`）
 

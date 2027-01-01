@@ -14,12 +14,9 @@ use crate::{
     storage::json::{CheckGroup, PlanningSnapshot, Store},
 };
 use anyhow::{Context, Result, ensure};
-use serde::Serialize;
 use serde_json::json;
 use std::io::Write;
 
-#[derive(Serialize)]
-#[serde(rename_all = "snake_case")]
 enum Progress {
     Verified,
     Pending,
@@ -28,6 +25,15 @@ enum Progress {
 }
 
 impl Progress {
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Verified => "verified",
+            Self::Pending => "pending",
+            Self::Blocked => "blocked",
+            Self::ClosedWithoutVerification => "closed_without_verification",
+        }
+    }
+
     fn read(task: &Task, cap: Capability) -> Self {
         if plan::check_action(task, cap).is_some_and(|action| action.latest() == Step::Verified) {
             return Self::Verified;
@@ -147,8 +153,34 @@ impl<'a> Check<'a> {
             "Saved findings for check #{} (observations may be from different times)",
             self.group.id
         )?;
+        self.write_observations(out, false)
+    }
+
+    pub(super) fn dashboard(&self, out: &mut impl Write) -> Result<()> {
+        self.summary(out)?;
+        self.write_observations(out, true)?;
+        let id = self.group.id;
+        writeln!(out, "  View with pikanix plan report --check {id}")?;
+        Ok(())
+    }
+
+    fn write_observations(&self, out: &mut impl Write, show_steps: bool) -> Result<()> {
         let (findings, mixed) = self.observations();
-        for (&(_, cap), finding) in self.rows.iter().zip(findings) {
+        for (&(task, cap), finding) in self.rows.iter().zip(findings) {
+            if show_steps {
+                writeln!(
+                    out,
+                    "  Task #{}   {}@{}   {}",
+                    task.id,
+                    cap.name(),
+                    cap.version(),
+                    Progress::read(task, cap).name()
+                )?;
+                if matches!(finding, Finding::Unverified) {
+                    writeln!(out, "    {}", check::unverified_hint(task))?;
+                    continue;
+                }
+            }
             writeln!(out, "  {}", finding.text(cap))?;
         }
         if mixed == Some(true) {
@@ -182,7 +214,7 @@ impl<'a> Check<'a> {
                     "task": task.id,
                     "capability": cap.name(),
                     "version": cap.version(),
-                    "progress": Progress::read(task, cap),
+                    "progress": Progress::read(task, cap).name(),
                     "finding": finding,
                 })
             })
@@ -337,8 +369,12 @@ pub(in crate::cli) fn overview(
     Ok(false)
 }
 
+pub(super) fn saved_tasks(store: &Store) -> Result<Option<PlanningSnapshot>> {
+    Ok(store.existing_snapshot()?.filter(|s| !s.tasks.is_empty()))
+}
+
 pub(super) fn list(out: &mut impl Write) -> Result<()> {
-    let saved = Store::local()?.existing_snapshot()?;
+    let saved = saved_tasks(&Store::local()?)?;
     let Some(snapshot) = saved.filter(|s| !s.checks.is_empty()) else {
         writeln!(out, "No saved checks. Start one with pikanix plan check.")?;
         return Ok(());

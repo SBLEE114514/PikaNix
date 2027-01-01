@@ -4,7 +4,7 @@ use crate::{
     domain::{
         agent::Agent,
         capability::Capability,
-        task::{Change, Closure, Control, Request, Status, TaskContext},
+        task::{Change, Closure, Control, Request, Status, Task, TaskContext},
     },
     storage::json::Store,
 };
@@ -89,6 +89,62 @@ pub fn command() -> Command {
                 .arg(positive("id")),
         )
 }
+
+pub(super) fn review_hint(out: &mut impl Write, t: &Task) -> Result<()> {
+    let action = t.actions.last().expect("review requires an action");
+    if action.execution.is_none() {
+        writeln!(
+            out,
+            "Next: check the original job and use action verify to record the result."
+        )?;
+    } else if action
+        .execution
+        .as_ref()
+        .is_some_and(|e| e.checked.is_some())
+    {
+        if matches!(
+            Capability::lookup(&action.intent.capability)?,
+            Capability::Trial(_)
+        ) {
+            writeln!(
+                out,
+                "Next: trial outcome unknown. Inspect action show {} {}. Do not replay.",
+                t.id, action.intent.id
+            )?;
+        } else {
+            writeln!(
+                out,
+                "Next: restart outcome unknown. Inspect action show {} {} and service state. Do not replay. Cancel the record if it cannot be resolved.",
+                t.id, action.intent.id
+            )?;
+        }
+    } else if t.executor.is_some() {
+        writeln!(
+            out,
+            "Next: inspect the original job. If the executor is gone, fence it with task handoff {} --after {}{} before reconciliation.",
+            t.id,
+            t.handoff,
+            t.context
+                .agent
+                .map(|a| format!(" --to {}", a.id()))
+                .unwrap_or_default()
+        )?;
+    } else {
+        let intent = &action.intent;
+        writeln!(
+            out,
+            "Next: review current permission and any required approval with pikanix policy explain {} {} --version {}",
+            t.id, intent.capability, intent.capability_version
+        )?;
+        writeln!(
+            out,
+            "If authorized, inspect without replay using pikanix capability reconcile {} {} {} --version {} --handoff {}",
+            t.id, intent.id, intent.capability, intent.capability_version, t.handoff
+        )?;
+    }
+    Ok(())
+}
+
 pub fn run(args: &ArgMatches, tasks: Tasks<Store>) -> Result<()> {
     match args.subcommand() {
         Some(("create", m)) => {
@@ -206,63 +262,7 @@ pub fn run(args: &ArgMatches, tasks: Tasks<Store>) -> Result<()> {
                     out,
                     "Next: check the original job before repeating anything. Use action receipt to record its outcome or unknown."
                 )?,
-                Status::NeedsReview => {
-                    let action = t.actions.last().expect("review requires an action");
-                    if action.execution.is_none() {
-                        writeln!(
-                            out,
-                            "Next: check the original job and use action verify to record the result."
-                        )?;
-                    } else if action
-                        .execution
-                        .as_ref()
-                        .is_some_and(|e| e.checked.is_some())
-                    {
-                        if matches!(
-                            Capability::lookup(&action.intent.capability)?,
-                            Capability::Trial(_)
-                        ) {
-                            writeln!(
-                                out,
-                                "Next: trial outcome unknown. Inspect action show {} {}. Do not replay.",
-                                t.id, action.intent.id
-                            )?;
-                        } else {
-                            writeln!(
-                                out,
-                                "Next: restart outcome unknown. Inspect action show {} {} and service state. Do not replay. Cancel the record if it cannot be resolved.",
-                                t.id, action.intent.id
-                            )?;
-                        }
-                    } else if t.executor.is_some() {
-                        writeln!(
-                            out,
-                            "Next: inspect the original job. If the executor is gone, fence it with task handoff {} --after {}{} before reconciliation.",
-                            t.id,
-                            t.handoff,
-                            t.context
-                                .agent
-                                .map(|a| format!(" --to {}", a.id()))
-                                .unwrap_or_default()
-                        )?;
-                    } else {
-                        let intent = &action.intent;
-                        writeln!(
-                            out,
-                            "Next: review current permission and any required approval with pikanix policy explain {} {} --version {}",
-                            t.id, intent.capability, intent.capability_version
-                        )?;
-                        writeln!(
-                            out,
-                            "If authorized, inspect without replay using pikanix capability reconcile {} {} {} --version {} --handoff {}",
-                            t.id,
-                            intent.id,
-                            intent.capability,
-                            intent.capability_version,
-                            t.handoff
-                        )?;
-                    }
-                }
+                Status::NeedsReview => review_hint(&mut out, &t)?,
                 Status::Retryable => writeln!(
                     out,
                     "Next: use action retry with --after to record another attempt if needed."

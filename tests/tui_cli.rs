@@ -1,0 +1,125 @@
+mod common;
+use common::State;
+use serde_json::{Value, json};
+use std::fs;
+
+const FRAME: &[&str] = &["tui", "--once", "--plain"];
+
+#[test]
+fn first_frame_explains_how_to_start_without_creating_state() {
+    let state = State::new();
+    let frame = state.ok(FRAME);
+    assert!(frame.contains("No saved tasks or checks"), "{frame}");
+    assert!(frame.contains("pikanix plan check --preview"), "{frame}");
+    assert_eq!(state.ok(&["tui", "--once"]), frame);
+    assert_eq!(state.ok(&["tui", "--plain"]), frame);
+    state.fails(&["tui"]);
+    assert!(!state.file().parent().unwrap().exists());
+    state.ok(&["session", "create"]);
+    assert_eq!(state.ok(FRAME), frame);
+}
+
+fn with_fixture(input: &str) -> State {
+    let state = State::new();
+    state.ok(common::CREATE);
+    let uid = rustix::process::geteuid().as_raw().to_string();
+    fs::write(state.file(), input.replace("1000", &uid)).unwrap();
+    state
+}
+
+#[test]
+fn offline_frame_shows_check_progress_and_task_states_in_saved_order() {
+    let state = with_fixture(include_str!("fixtures/tasks-v5-diagnostic.json"));
+    state.ok(&[
+        "plan",
+        "create",
+        "--read-only",
+        "nixos.current-system@1",
+        "systemd.failed-services@1",
+        "nix.store-space@1",
+    ]);
+    state.ok(&["task", "revoke", "3", "--after", "0"]);
+    state.ok(&["task", "cancel", "4"]);
+    // Attach the saved tasks to two ordinary checks without a terminal or executor.
+    let mut data: Value = serde_json::from_slice(&fs::read(state.file()).unwrap()).unwrap();
+    data["version"] = json!(6);
+    data["checks"] = json!([
+        {"id": 1, "steps": [
+            {"task": 1, "capability": "nixos.system-generations", "version": "1"}
+        ]},
+        {"id": 2, "steps": [
+            {"task": 2, "capability": "nixos.current-system", "version": "1"},
+            {"task": 3, "capability": "systemd.failed-services", "version": "1"},
+            {"task": 4, "capability": "nix.store-space", "version": "1"}
+        ]}
+    ]);
+    let saved = serde_json::to_vec(&data).unwrap();
+    fs::write(state.file(), &saved).unwrap();
+
+    let frame = state.ok(FRAME);
+    assert!(frame.find("Check #2").unwrap() < frame.find("Check #1").unwrap());
+    for id in ["2", "1"] {
+        let report = state.ok(&["plan", "report", "--check", id]);
+        assert!(frame.contains(report.lines().next().unwrap()), "{frame}");
+        let summary: Value =
+            serde_json::from_str(&state.ok(&["plan", "report", "--check", id, "--json"])).unwrap();
+        for step in summary["steps"].as_array().unwrap() {
+            let task = step["task"].as_u64().unwrap();
+            let capability = step["capability"].as_str().unwrap();
+            let progress = step["progress"].as_str().unwrap();
+            let row = format!("Task #{task}   {capability}@1   {progress}");
+            assert!(frame.contains(&row), "{frame}");
+        }
+    }
+    for line in state.ok(&["task", "list"]).lines() {
+        let mut fields = line.split('\t');
+        let id = fields.next().unwrap();
+        let status = fields.next().unwrap();
+        assert!(
+            frame.contains(&format!("Task #{id}   {status}   ")),
+            "{frame}"
+        );
+    }
+    assert!(
+        frame.contains("Boot targets: unknown (legacy text only)"),
+        "{frame}"
+    );
+    let blocked = "Unknown (no verified executor result). Inspect pikanix task show 3.";
+    assert!(state.ok(&["plan", "report", "--last"]).contains(blocked));
+    assert!(frame.contains(blocked), "{frame}");
+    assert!(!frame.contains("Choose a number") && !frame.contains('\x1b'));
+    assert_eq!(fs::read(state.file()).unwrap(), saved);
+}
+
+#[test]
+fn review_hints_match_task_show_before_and_after_handoff() {
+    let state = with_fixture(include_str!("fixtures/tasks-v4.json"));
+    let assert_review = |next: &str| {
+        let saved = fs::read(state.file()).unwrap();
+        let detail = state.ok(&["task", "show", "1"]);
+        let frame = state.ok(FRAME);
+        assert!(frame.contains("Task #1   NeedsReview"), "{frame}");
+        assert!(frame.contains(next), "{frame}");
+        assert!(
+            frame.contains(&detail[detail.find("Next:").unwrap()..]),
+            "{frame}"
+        );
+        assert!(!frame.contains("capability run"), "{frame}");
+        assert_eq!(fs::read(state.file()).unwrap(), saved);
+    };
+    assert_review("task handoff 1 --after 0 --to pika");
+    state.ok(&["task", "handoff", "1", "--after", "0"]);
+    assert_review("pikanix capability reconcile 1 before");
+}
+
+#[test]
+fn unreadable_history_is_not_an_empty_dashboard() {
+    let state = State::new();
+    state.ok(common::CREATE);
+    fs::write(state.file(), b"broken").unwrap();
+    let output = state.cli(FRAME).output().unwrap();
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("invalid tasks.json"));
+    assert_eq!(fs::read(state.file()).unwrap(), b"broken");
+}

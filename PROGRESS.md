@@ -9,7 +9,23 @@
 - P16 新增受管的 yq-go 试用及显式声明采用。相关受管记录使用 v10，旧格式中的同名规则不能获得新授权。
 - P17 暂缓接入候选列举，继续显示 `reclaimable=unknown`。隔离来宾的实测范围见[空间研究](./docs/design/store-space-study.md)。
 
+## 已完成
+
+- G0 在 `feature/task-core` 启用格式检查与工作区测试 → [查看首跑结果](https://github.com/SBLEE114514/PikaNix/actions/runs/53075257706)。
+- [PR #2](https://github.com/SBLEE114514/PikaNix/pull/2) 同步 yq-go 试用和声明采用的条件 → [合并后检查](https://github.com/SBLEE114514/PikaNix/actions/runs/53077917212)核对双语示例与十项能力登记。
+- P1 S1 可用 `pikanix tui --once --plain` 离线回看检查组和任务 → `cargo test --locked --test tui_cli --test progress_cli` 核对首次查看、逐项进度、未知回执和移交提示。
+
+## 下一步
+
+- S1 合并后从 `feature/task-core` 开始 S2，复用计划预览显示所选操作的范围、效果和当前许可。
+
+## 未决问题
+
+- S1 的远端 CI 和合并结果待作者创建 PR 后确认。
+
 ## 本轮验证
+
+S1 的 419 项工作区测试通过。断网且没有模型和执行器时，单帧查看前后的历史文件逐字节一致。下表仅记录 P13–P17 的验证结果。
 
 | 检查 | 当前工作区结果 |
 | --- | --- |

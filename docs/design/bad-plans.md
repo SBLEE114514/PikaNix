@@ -31,7 +31,7 @@
 - **输入**：`action verify 1 build --attempt 1 --outcome unknown --evidence guess`
 - **实际输出**：拒绝。核验必须给出确定结论（成功/失败/未执行），`unknown` 只属于回执。
 - **期望行为**：继续保留 `NeedsReview`，由人查原作业；系统不提供"大概成功"这个选项。
-- **来源**：`src/domain/action.rs:23-30`、`tests/progress_cli.rs:135`。
+- **来源**：`src/domain/action.rs:23-30`、`tests/progress_cli.rs:146`。
 - **状态**：已被规则拦住。
 - **复现**：`cargo test --test progress_cli lost_or_conflicting_receipts_cannot_replay_work`
 
@@ -40,7 +40,7 @@
 - **输入**：回执已记录为 `unknown / timeout`，再提交 `action receipt 1 build --attempt 1 --outcome succeeded --evidence new-job`
 - **实际输出**：拒绝。同一操作同一次尝试只认第一条回执，后来的不会覆盖，也不会被当成"重跑后的新结果"。
 - **期望行为**：要重跑就先证明上次未执行（`not-run`），用 `action retry --after 1` 登记第二次尝试。
-- **来源**：`tests/progress_cli.rs:118-140`、`src/domain/action.rs:155`。
+- **来源**：`tests/progress_cli.rs:142-145`、`src/domain/action.rs:155`。
 - **状态**：已被规则拦住。
 - **复现**：`cargo test --test progress_cli lost_or_conflicting_receipts_cannot_replay_work`
 

@@ -384,12 +384,15 @@ pub(super) fn show_saved(out: &mut impl Write, rows: &[(&Task, Capability)]) -> 
             )?;
         }
         if !found {
-            writeln!(
-                out,
-                "Unknown (no verified executor result). Inspect pikanix task show {}.",
-                task.id
-            )?;
+            writeln!(out, "{}", unverified_hint(task))?;
         }
     }
     Ok(())
+}
+
+pub(super) fn unverified_hint(task: &Task) -> String {
+    format!(
+        "Unknown (no verified executor result). Inspect pikanix task show {}.",
+        task.id
+    )
 }
