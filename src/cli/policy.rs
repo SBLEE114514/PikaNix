@@ -172,7 +172,7 @@ pub(super) fn tracked_target(
     Ok(Some(path))
 }
 
-fn explain(
+pub(super) fn explain(
     out: &mut impl Write,
     snapshot: &PlanningSnapshot,
     id: u64,

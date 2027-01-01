@@ -951,3 +951,52 @@ fn workbench_cannot_pause_a_task_in_a_replacement_state_directory() {
     assert!(transcript.contains("different task store"), "{transcript}");
     assert!(state.ok(&["task", "show", "1"]).contains("Status: Created"));
 }
+
+#[test]
+fn workbench_reviews_new_work_before_writing_and_reuses_pending_steps() {
+    let s = State::new();
+    let _socket = local_socket(&s);
+    let (status, text) = terminal::run(&s, &["tui"], "r\nno\n\n");
+    assert!(
+        status.success() && text.contains("Create a new check"),
+        "{text}"
+    );
+    assert!(!s.file().parent().unwrap().exists());
+
+    let (status, text) = terminal::run(&s, &["tui"], "o\n5\nr\nyes\nno\n\n");
+    assert!(
+        status.success() && text.contains("Check #1 saved"),
+        "{text}"
+    );
+    assert!(text.contains("Task 1   nix.store-space@1"), "{text}");
+    assert!(text.contains("Unknown"), "{text}");
+    let saved = fs::read(s.file()).unwrap();
+    let (status, text) = terminal::run(&s, &["tui"], "o\n5\nr\nno\n\n");
+    assert!(
+        status.success() && text.contains("Resume check #1?"),
+        "{text}"
+    );
+    assert_eq!(fs::read(s.file()).unwrap(), saved);
+    assert_eq!(s.ok(&["task", "list"]).lines().count(), 1);
+}
+
+#[test]
+fn standalone_review_never_dispatches_on_enter_or_with_a_replaced_task() {
+    let s = State::new();
+    let _socket = local_socket(&s);
+    s.ok(&["plan", "create", "nixos.current-system@1"]);
+    let saved = fs::read(s.file()).unwrap();
+    let (status, text) = terminal::run(&s, &["tui"], "1\nr\n\n\n");
+    assert!(status.success() && text.contains("Run task #1"), "{text}");
+    assert_eq!(fs::read(s.file()).unwrap(), saved);
+    let (status, text) =
+        terminal::exchange(&s, &["tui"], "1\nr\n", "Run task #1", "yes\n\n", || {
+            s.ok(&["task", "revoke", "1", "--after", "0"]);
+        });
+    assert!(status.success() && text.contains("Unknown"), "{text}");
+    let task = s.ok(&["task", "show", "1"]);
+    assert!(
+        task.contains("Status: Paused") && !task.contains("Action:"),
+        "{task}"
+    );
+}

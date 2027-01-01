@@ -171,3 +171,47 @@ fn selected_check_uses_the_same_preview_and_manual_decision_as_the_cli() {
     assert!(frame.contains("Manual: deny"), "{frame}");
     assert_eq!(fs::read(state.file()).unwrap(), saved);
 }
+
+#[test]
+fn noninteractive_review_shows_each_permission_but_cannot_approve() {
+    let state = State::new();
+    let frame = state.ok(&["tui", "--once", "--plain", "--review"]);
+    assert_eq!(frame, state.ok(&["plan", "check", "--reuse", "--preview"]));
+    assert_eq!(frame.matches("Manual: ask").count(), 3);
+    assert!(!state.file().parent().unwrap().exists());
+
+    state.ok(&["plan", "create", "nix.build-probe@1"]);
+    let saved = fs::read(state.file()).unwrap();
+    let task = state.ok(&["tui", "--review", "1", "--plain"]);
+    let policy = state.ok(&[
+        "policy",
+        "explain",
+        "1",
+        "nix.build-probe",
+        "--version",
+        "1",
+    ]);
+    assert!(task.contains(&policy), "{task}");
+    assert!(!task.contains("Type yes"), "{task}");
+    assert_eq!(fs::read(state.file()).unwrap(), saved);
+}
+
+#[test]
+fn unresolved_review_keeps_the_original_action_and_never_offers_dispatch() {
+    let state = with_fixture(include_str!("fixtures/tasks-v4.json"));
+    for after_handoff in [false, true] {
+        if after_handoff {
+            state.ok(&["task", "handoff", "1", "--after", "0"]);
+        }
+        let saved = fs::read(state.file()).unwrap();
+        let frame = state.ok(&["tui", "--once", "--review", "1"]);
+        let task = state.ok(&["task", "show", "1"]);
+        let next = &task[task.find("Next:").unwrap()..];
+        assert!(frame.contains(next), "{frame}");
+        assert!(
+            !frame.contains("capability run") && !frame.contains("Approve:"),
+            "{frame}"
+        );
+        assert_eq!(fs::read(state.file()).unwrap(), saved);
+    }
+}

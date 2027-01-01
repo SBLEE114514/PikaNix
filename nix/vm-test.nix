@@ -693,5 +693,26 @@
         assert after["progress"]["verified"] == 1, after
         receipt = alice(f"action show {after['steps'][0]['task']} services")
         assert receipt.count("Attempt ") == 1, receipt
+
+    with subtest("workbench confirms the group and asks separately for every pending read"):
+        def workbench(answers: str) -> str:
+            cmd = f"printf '%s\\n' {answers} | timeout 30 script -qec 'pikanix tui' /dev/null"
+            return machine.succeed(user("alice", cmd))
+
+        preview = alice("tui --once --plain --review")
+        assert preview.count("NixOS: yes   Manual: ask") == 3, preview
+        partial = workbench('r yes yes no yes ""')
+        assert partial.count("Approve this task on ") == 3 and "approval skipped" in partial, partial
+        pending_group = json.loads(alice("plan report --last --json"))
+        assert [s["progress"] for s in pending_group["steps"]] == ["verified", "pending", "verified"], pending_group
+        resumed = workbench('r yes yes ""')
+        assert resumed.count("Approve this task on ") == 1, resumed
+        complete_group = json.loads(alice("plan report --last --json"))
+        assert complete_group["check"] == pending_group["check"], complete_group
+        assert complete_group["progress"]["verified"] == 3, complete_group
+        for old, new in zip(pending_group["steps"], complete_group["steps"]):
+            assert old["task"] == new["task"], new
+            if old["progress"] == "verified":
+                assert old == new, new
   '';
 }

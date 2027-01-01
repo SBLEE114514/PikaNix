@@ -16,10 +16,11 @@
 - P1 S1 可用 `pikanix tui --once --plain` 离线回看检查组和任务 → `cargo test --locked --test tui_cli --test progress_cli` 核对首次查看、逐项进度、未知回执和移交提示。
 - 按 [Git 交付规则](./AGENTS.md#git-交付)通过 SSH 将 S1 快进推送到 `feature/task-core` → [GitHub Actions](https://github.com/SBLEE114514/PikaNix/actions/runs/53080325347) 核对提交 `20a1a0c` 的测试与文档检查。
 - P1 S2 从登记表选择单项预览，复用检查组许可与手工规则 → `cargo test --locked --test tui_cli` 核对十个版本、拒绝规则以及零写入。
+- P1 S3 在工作台逐项审阅并接续检查，独立手工任务复用策略解释和原执行器 → `cargo test --locked --test tui_cli --test check_history_cli` 核对拒绝、接续和未决操作。
 
 ## 下一步
 
-- P1 S3 复用既有逐项审阅和派发路径，遇到待核实的操作只提示核对。
+- P1 S4 用检查组原进度和 `Next` 给出与 CLI 相同的恢复命令。
 
 ## 未决问题
 
@@ -27,7 +28,7 @@
 
 ## 本轮验证
 
-S2 在没有执行器的临时状态目录复验了菜单和预览。下表仅记录 P13–P17 的验证结果。
+S3 的 425 项工作区测试在本地和 Nix 发布构建中均通过。隔离的执行器虚拟机通过 24 个场景，含三项逐一批准、跳过一项后只接续该项、原有核验结果不变。下表仅记录 P13–P17 的验证结果。
 
 | 检查 | 当前工作区结果 |
 | --- | --- |

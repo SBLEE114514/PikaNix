@@ -547,6 +547,9 @@ pub(super) fn preview_check(
             let (task, _) = check.rows[index];
             writeln!(out, "  Task {}   {}", task.id, check::status(task))?;
             if !matches!(Progress::read(task, cap), Progress::Pending) {
+                if task.status() == Status::NeedsReview {
+                    crate::cli::task::review_hint(out, task)?;
+                }
                 continue;
             }
         }

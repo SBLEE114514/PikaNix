@@ -25,7 +25,7 @@ pub(super) fn run(out: &mut impl Write, args: &ArgMatches) -> Result<()> {
             return Ok(());
         };
         let store = Store::local()?;
-        return start(out, &store, vec![cap], true, None);
+        return review_checks(out, &store, vec![cap]);
     }
     let caps = match args.get_many::<String>("pin") {
         None => plan::HEALTH.to_vec(),
@@ -52,6 +52,14 @@ pub(super) fn run(out: &mut impl Write, args: &ArgMatches) -> Result<()> {
         return Ok(());
     }
     start(out, &store, caps, reuse, None)
+}
+
+pub(super) fn review_checks(
+    out: &mut impl Write,
+    store: &Store,
+    caps: Vec<Capability>,
+) -> Result<()> {
+    start(out, store, caps, true, None)
 }
 
 fn pick_one(out: &mut impl Write) -> Result<Option<Capability>> {
@@ -385,6 +393,9 @@ pub(super) fn show_saved(out: &mut impl Write, rows: &[(&Task, Capability)]) -> 
         }
         if !found {
             writeln!(out, "{}", unverified_hint(task))?;
+            if task.status() == crate::domain::task::Status::NeedsReview {
+                crate::cli::task::review_hint(out, task)?;
+            }
         }
     }
     Ok(())
