@@ -3,6 +3,8 @@ mod checks;
 mod critical;
 pub(crate) mod environment;
 mod workflow;
+#[cfg(test)]
+mod yq;
 use super::{
     context::{ContextRecord, Sessions},
     policy::{AuthorityRecord, PolicyRecord},
@@ -41,6 +43,8 @@ const CHECK_VERSION: u32 = 6;
 const TRACK_VERSION: u32 = 7;
 const ENVIRONMENT_VERSION: u32 = 8;
 const CRITICAL_VERSION: u32 = 9;
+const YQ_VERSION: u32 = 10;
+const V9_BACKUP: &str = "tasks.v9.json.bak";
 const V8_BACKUP: &str = "tasks.v8.json.bak";
 const V7_BACKUP: &str = "tasks.v7.json.bak";
 const V6_BACKUP: &str = "tasks.v6.json.bak";
@@ -223,7 +227,7 @@ impl Record {
         task.executor = self.executor;
         match (version, self.progress) {
             (1, None) => {}
-            (OWNER_VERSION..=CRITICAL_VERSION, Some(progress)) => {
+            (OWNER_VERSION..=YQ_VERSION, Some(progress)) => {
                 progress.restore(&mut task, &self.status)?
             }
             _ => anyhow::bail!("progress does not match storage version"),
@@ -552,14 +556,15 @@ impl Store {
                     && self.read_private(dir, V5_BACKUP)?.is_none()
                     && self.read_private(dir, V6_BACKUP)?.is_none()
                     && self.read_private(dir, V7_BACKUP)?.is_none()
-                    && self.read_private(dir, V8_BACKUP)?.is_none(),
+                    && self.read_private(dir, V8_BACKUP)?.is_none()
+                    && self.read_private(dir, V9_BACKUP)?.is_none(),
                 "{STATE} missing but a backup exists; inspect snapshots before continuing"
             );
             return Ok(Loaded::empty());
         };
         let data: Snapshot = serde_json::from_slice(&original).context("invalid tasks.json")?;
         ensure!(
-            (1..=CRITICAL_VERSION).contains(&data.version),
+            (1..=YQ_VERSION).contains(&data.version),
             "unsupported task storage version {}",
             data.version
         );
@@ -642,6 +647,10 @@ impl Store {
             state.version >= CRITICAL_VERSION || !state.needs_critical(),
             "critical service checks and authority require v9"
         );
+        ensure!(
+            state.version >= YQ_VERSION || !state.needs_yq(),
+            "yq-go trial and declarations require v10"
+        );
         state.validate_declarations()?;
         Ok(state)
     }
@@ -651,7 +660,12 @@ impl Store {
         // Finish it on the next edit, even if that edit needs no new fields.
         state.validate_tracking()?;
         state.validate_declarations()?;
-        let version = if state.version == CRITICAL_VERSION
+        let version = if state.version == YQ_VERSION
+            || state.needs_yq()
+            || (state.version == CRITICAL_VERSION && self.read_private(dir, V9_BACKUP)?.is_some())
+        {
+            YQ_VERSION
+        } else if state.version == CRITICAL_VERSION
             || state.needs_critical()
             || (state.version == ENVIRONMENT_VERSION
                 && self.read_private(dir, V8_BACKUP)?.is_some())
@@ -709,6 +723,7 @@ impl Store {
                 CHECK_VERSION => V6_BACKUP,
                 TRACK_VERSION => V7_BACKUP,
                 ENVIRONMENT_VERSION => V8_BACKUP,
+                CRITICAL_VERSION => V9_BACKUP,
                 _ => anyhow::bail!("unsupported upgrade"),
             };
             if self.read_private(dir, backup)?.is_none() {
@@ -815,17 +830,20 @@ impl Store {
     }
 }
 
-impl Repository for Store {
-    fn insert(&self, request: Request, context: TaskContext) -> Result<Task> {
-        Ok(self
-            .insert_many(vec![request], context)?
-            .pop()
-            .expect("just inserted"))
-    }
-    fn update(&self, id: u64, change: Change) -> Result<Task> {
+impl Store {
+    pub(crate) fn update_task(
+        &self,
+        id: u64,
+        change: Change,
+        identity: Option<(u64, u64)>,
+    ) -> Result<Task> {
         let dir = self
             .lock_existing()?
             .with_context(|| format!("task {id} not found"))?;
+        if let Some(identity) = identity {
+            let meta = dir.metadata()?;
+            ensure!((meta.dev(), meta.ino()) == identity, "different task store");
+        }
         let mut state = self.load(&dir)?;
         let task = state
             .tasks
@@ -849,6 +867,18 @@ impl Repository for Store {
             self.save(&dir, &state)?;
         }
         Ok(updated)
+    }
+}
+
+impl Repository for Store {
+    fn insert(&self, request: Request, context: TaskContext) -> Result<Task> {
+        Ok(self
+            .insert_many(vec![request], context)?
+            .pop()
+            .expect("just inserted"))
+    }
+    fn update(&self, id: u64, change: Change) -> Result<Task> {
+        self.update_task(id, change, None)
     }
     fn create_session(&self) -> Result<Session> {
         let dir = self.lock()?;

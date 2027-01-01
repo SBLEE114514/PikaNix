@@ -75,6 +75,7 @@ pub fn run() -> anyhow::Result<()> {
                         .about("Run the foreground executor using the installed NixOS policy"),
                 ),
         )
+        .subcommand(Command::new("tui").about("Open the local task and change workbench"))
         .subcommand(status::command())
         .subcommand(agent::command())
         .subcommand(activation::command())
@@ -89,6 +90,9 @@ pub fn run() -> anyhow::Result<()> {
         .subcommand(action::command())
         .subcommand(artifact::command())
         .get_matches();
+    if args.subcommand_matches("tui").is_some() {
+        return plan::workbench::run(&mut io::stdout().lock());
+    }
     if let Some(args) = args.subcommand_matches("status") {
         return status::run(&mut io::stdout().lock(), args);
     }

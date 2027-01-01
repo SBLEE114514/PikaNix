@@ -6,6 +6,10 @@
 
 只想查磁盘可以直接运行 `pikanix plan check nix.store-space@1`。检查和接续要求标准输入输出都是终端，按当前用户的手工任务规则执行，不经过 Agent 和模型。只读限制针对受管的系统操作，检查组、任务、批准和结果会写入本地记录。
 
+只想检查其中一项时，在终端运行 `pikanix plan check --pick`。输入序号只选择范围。程序会询问是否接续最近一个能力和版本完全匹配的未完成单项组，没有匹配时询问是否新建。已有长期允许规则或仍有效的任务批准时，确认后可能立即执行。需要单独批准时，程序会再询问。
+
+单选不会拆分多项检查。先用 `pikanix plan history` 找到要接手的组号。例如多项组 1 尚未完成，后来又创建了单项组 2。要回到组 1，请用 `pikanix plan resume 1` 或 `pikanix plan report --check 1`。省略组号的 `pikanix plan resume` 选择最近未完成的一组，`pikanix plan report --last` 显示最新一组，无论是否完成。
+
 尚未启用执行器时，可以用 `pikanix capability list` 查看能力，或用 `pikanix capability show nix.store-space` 核对效果。自然语言建议需要用户显式选择[本地推理后端](./plans.md)，关闭推理时直接选择能力。
 
 ## 怎样读检查结果
@@ -53,11 +57,16 @@ Saved findings for check #1 (observations may be from different times)
 | 指定检查组，例如第 2 组 | `pikanix plan report --check 2` 或 `pikanix plan resume 2` |
 | 查找与当前选择完全匹配的未完成检查 | `pikanix plan check --reuse` |
 | 离线比较最近创建的两组，含未完成的组 | `pikanix plan diff --last` |
+| 离线比较最近一组同范围检查与上一组，或用组号指定锚点 | `pikanix plan diff --previous` 或 `pikanix plan diff --previous GROUP` |
 | 指定两组并按给定顺序比较 | `pikanix plan diff 1 2` |
 | 只比较两个任务中的同类已核验操作 | `pikanix action compare 1 4`，参数为任务号，详见[操作记录](./tasks.md) |
 | 重新采集当前状态，创建新组 | `pikanix plan check` |
 
 例如，在核验系统代际后关闭了终端。用原账号和状态目录运行 `pikanix plan resume`，先看已保存的结果和剩余范围。输入 `yes` 确认继续，回车退出。接续仍逐项核验当前权限与基线，需要批准时另行询问。已核验的结果来自历史，可能与本次新采集的结果时间不同。
+
+普通检查结束、且更早有一组能力、版本和顺序完全相同的普通检查组时，结果末尾会给出 `pikanix plan diff --previous 组号`，其中组号就是刚报告的这一组，用作锚点。之后即使又新建了其他检查组，照抄该命令仍比较原来的两组。省略组号时以最后创建的一组为锚点。`--last` 仍比较最后创建的两组，可以跨不同范围，也可以包含未完成的组。选中两组后，只有显式添加 `--config`、`--candidate` 或 `--from-store` 才读取对应的附加输入。
+
+“上一次”只按建组顺序查找，不比较任务完成时间。最近的匹配组即使未完成、暂停或已取消，也仍选作前一组展示；缺少的观测保持未知，不从更早的组补齐。变更跟踪组有自己的基线和阶段，不参与 `--previous`。以跟踪组为锚点会失败并指向 `pikanix plan report --check GROUP`；解释变更请用[变更报告](../system/changes.md)。选择只读取保存的记录，不创建任务、不联系执行器、不写状态；接续原组不会产生第二次观测，需要刷新时另行新建检查组。
 
 只有尚未开始、仍由用户手工管理的任务可以继续。暂停、交给 Agent、已有手工操作或结果未决的任务不会自动执行。其他独立检查可以继续。若最近一组只有阻塞项，命令会提示核对，不会自动改跑更早的一组。已取消和已结束的任务不会重新打开。
 
@@ -140,14 +149,12 @@ criticalServices = [ "sshd.service" "systemd-journald.service" ];
 
 ## 按能力核对详情
 
-名称、版本、范围和限制的完整登记见[能力登记表](../reference/capabilities.md)。下表只列诊断时的判断要点。
-
 | 能力与任务范围 | 重点看什么 | 遇到未知怎么办 |
 | --- | --- | --- |
 | `nixos.system-generations@1` · `nixos:system-generations` | 比较本次启动的系统、当前运行系统和系统配置档。若不同，重启前先核对变更。 | 在操作详情中查看三个路径、能读到的代际编号和启动候选。 |
-| `systemd.failed-services@1` · `systemd:failed-services` | 先看失败总数，再逐个看 `Result`。`exit-code` 与 `timeout` 的处理不同，`unlisted` 数量非零时名单不完整。 | 列表与详情间状态可能改变。用 `systemctl --system status 单元名` 在本机继续查。诊断不读完整日志，不保留或展示单元描述。 |
+| `systemd.failed-services@1` · `systemd:failed-services` | 统计首次查询时失败的系统服务，列出最多十个可安全识别的单元和 systemd 的 `Result`，例如 `exit-code`、`timeout`。 | 列表与详情间状态可能改变。用 `systemctl --system status 单元名` 在本机继续查。诊断不读完整日志，不保留或展示单元描述。 |
 | `systemd.critical-services@1` · `systemd:critical-services` | 逐个查看[指定服务的状态](#检查指定的关键服务)，包括没有出现在失败列表中的服务。 | 核对当前代际的名单和单元全名，必要时单独复查。 |
-| `nix.store-space@1` · `nix:store-space` | 分别看 `/` 和 `/nix/store` 的可用比例。`low-space=yes` 表示该文件系统可用不足 10%。 | 两个路径可能共用文件系统，不能把容量相加。Store 扫描未完成会显示 `unknown`，检查本身不会清理文件。 |
+| `nix.store-space@1` · `nix:store-space` | 分别显示 `/` 和 `/nix/store` 所在文件系统的总量、普通用户可用量。可用不足 10% 标记 `low-space=yes`。 | 两个路径可能共用文件系统，不能把容量相加。Store 扫描未完成会显示 `unknown`，检查本身不会清理文件。 |
 
 系统代际检查读取 `/run/booted-system`、`/run/current-system` 和 `/nix/var/nix/profiles/system`。若能读到符合要求的 systemd-boot 条目，优先列出 EFI 一次性选择，缺少一次性变量时再查 `/boot/loader/loader.conf` 的精确默认项。固件选择、实际启动分区和人工覆盖无法由这些证据确定，因此下次实际启动目标仍标为 `unknown`。常见的受限启动分区可能只返回未知。不要为了诊断扩大启动分区的读取权限。
 

@@ -45,13 +45,16 @@ fn tool_history_is_offline_and_never_echoes_paths_or_unverified_samples() {
         "result verified",
         "pikanix env show 1",
         "Declaration task 2   project   Cancelled   receipt unknown",
-        "Trial task 3   ripgrep   Created",
-        "result unverified",
+        "Same-scope task 3   ripgrep   Created   unverified, no managed trial evidence",
         "pikanix task show 3",
     ] {
         assert!(all.contains(detail), "{detail}: {all}");
     }
-    assert!(all.find("Trial task 3") < all.find("Trial task 1"));
+    assert!(!all.contains("Trial task 3"), "{all}");
+    assert!(
+        all.find("Same-scope task 3") < all.find("Trial task 1"),
+        "{all}"
+    );
     for forbidden in [
         "/nix/store",
         s.0.to_str().unwrap(),

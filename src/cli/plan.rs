@@ -8,6 +8,7 @@ pub(super) use history::overview;
 mod preview;
 pub(super) use preview::installed_changes;
 mod verify;
+pub(super) mod workbench;
 use crate::{
     application::{
         execution::{Call, Host, Mode, authorize, boot_ms, system_rule},
@@ -103,7 +104,7 @@ fn step(task: u64, cap: Capability) -> Step {
 
 pub(super) fn ask(out: &mut impl Write, args: &ArgMatches) -> Result<()> {
     let path = args.get_one::<PathBuf>("local-model")
-        .context("agent ask requires --local-model PATH. Without a model use pikanix plan check or pikanix capability list.")?;
+        .context("agent ask requires --local-model PATH. Without a model, try pikanix plan check --preview or pikanix capability list. Neither creates tasks.")?;
     let caps = plan::ask(&instruction()?, &LocalModel(path))?;
     if caps.is_empty() {
         return Ok(writeln!(out, "No matching proposal. No tasks created.")?);
@@ -321,6 +322,9 @@ pub fn command() -> Command {
                     .help("Show scope and current access without creating tasks or contacting the executor"))
                 .arg(Arg::new("reuse").long("reuse").action(clap::ArgAction::SetTrue)
                     .help("Review the latest unfinished check with these exact steps or confirm a new group"))
+                .arg(Arg::new("pick").long("pick").action(clap::ArgAction::SetTrue)
+                    .conflicts_with_all(["preview", "pin"])
+                    .help("Choose one default read-only check in the terminal, then review it"))
                 .arg(pins().required(false)),
         )
         .subcommand(Command::new("history").about("List saved system checks, newest first"))
@@ -363,11 +367,19 @@ pub fn command() -> Command {
                 .about("Compare two saved check groups in the given order without running checks")
                 .arg(from_store().conflicts_with("candidate")
                     .help("Also read declarations in both observed NixOS outputs from the local Store"))
-                .arg(super::positive("before").value_name("BEFORE").required(false).required_unless_present("last"))
-                .arg(super::positive("after").value_name("AFTER").required(false).required_unless_present("last"))
+                .arg(super::positive("before").value_name("BEFORE").required(false)
+                    .required_unless_present_any(["last", "previous"]))
+                .arg(super::positive("after").value_name("AFTER").required(false)
+                    .required_unless_present_any(["last", "previous"]))
                 .arg(Arg::new("last").long("last").action(clap::ArgAction::SetTrue)
-                    .conflicts_with_all(["before", "after"])
+                    .conflicts_with_all(["before", "after", "previous"])
                     .help("Compare the two most recently created checks, including incomplete ones"))
+                .arg(Arg::new("previous").long("previous")
+                    .value_name("ANCHOR")
+                    .num_args(0..=1)
+                    .value_parser(clap::value_parser!(u64).range(1..))
+                    .conflicts_with_all(["before", "after", "last"])
+                    .help("Compare the last created check, or the named check, with the newest earlier ordinary check with the same steps"))
                 .arg(Arg::new("config").long("config").num_args(2)
                     .value_names(["BEFORE.json", "AFTER.json"]).value_parser(clap::value_parser!(PathBuf))
                     .conflicts_with("candidate")
@@ -375,6 +387,19 @@ pub fn command() -> Command {
                 .arg(Arg::new("candidate").long("candidate")
                     .value_name("CANDIDATE.json").value_parser(clap::value_parser!(PathBuf))
                     .help("Compare the second group's generation evidence with a Nix closure export")),
+        )
+        .subcommand(
+            Command::new("why")
+                .about("Trace an unverified export's shortest reference chain to a Store path or located program")
+                .override_usage("pikanix plan why <CLOSURE.json> <STORE_PATH|--program <NAME>>")
+                .arg(Arg::new("export")
+                    .required(true).value_name("CLOSURE.json")
+                    .value_parser(clap::value_parser!(PathBuf)))
+                .arg(Arg::new("program").long("program").value_name("NAME")
+                    .help("Locate this program on the current PATH and trace its Store entry instead of a given path"))
+                .arg(Arg::new("target").value_name("STORE_PATH"))
+                .group(ArgGroup::new("target_kind").args(["target", "program"])
+                    .required(true).multiple(false)),
         )
         .subcommand(
             Command::new("resume")
@@ -470,11 +495,21 @@ pub fn run(args: &ArgMatches) -> Result<()> {
         );
     }
     if op == "diff" {
+        let selection = if m.get_flag("last") {
+            diff::Selection::Last
+        } else if m.contains_id("previous") {
+            diff::Selection::Previous(m.get_one::<u64>("previous").copied())
+        } else {
+            diff::Selection::Pair(
+                m.get_one::<u64>("before")
+                    .copied()
+                    .expect("required before"),
+                m.get_one::<u64>("after").copied().expect("required after"),
+            )
+        };
         return diff::run(
             &mut out,
-            m.get_one::<u64>("before")
-                .copied()
-                .zip(m.get_one::<u64>("after").copied()),
+            selection,
             m.get_one::<PathBuf>("candidate").map(PathBuf::as_path),
             if m.get_flag("from-store") {
                 Some(diff::Declarations::Store)
@@ -487,6 +522,14 @@ pub fn run(args: &ArgMatches) -> Result<()> {
                 })
             },
         );
+    }
+    if op == "why" {
+        let export = m.get_one::<PathBuf>("export").unwrap();
+        if let Some(program) = m.get_one::<String>("program") {
+            return preview::why_program(&mut out, export, program);
+        }
+        let target = m.get_one::<String>("target").expect("required STORE_PATH");
+        return preview::why(&mut out, export, target);
     }
     if op == "resume" {
         return history::resume(&mut out, m.get_one::<u64>("check").copied());

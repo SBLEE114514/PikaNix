@@ -99,6 +99,14 @@ impl Loaded {
             || self.uses_managed(|cap| matches!(cap, Capability::Trial(_)))
     }
 
+    pub(super) fn needs_yq(&self) -> bool {
+        self.uses_managed(|cap| matches!(cap, Capability::Trial(Tool::YqGo)))
+            || self
+                .declarations
+                .iter()
+                .any(|r| r.tool == Tool::YqGo.name())
+    }
+
     fn by_id(&self, id: u64) -> Result<&Task> {
         let index = usize::try_from(id)?
             .checked_sub(1)

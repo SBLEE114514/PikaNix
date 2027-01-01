@@ -96,10 +96,21 @@ fn start(
 }
 
 pub(super) fn resume(out: &mut impl Write, args: &ArgMatches) -> Result<()> {
+    continue_baseline(
+        out,
+        args.get_one::<u64>("before").copied(),
+        args.get_flag("live"),
+        args.get_flag("recovery"),
+    )
+}
+
+pub(super) fn continue_baseline(
+    out: &mut impl Write,
+    id: Option<u64>,
+    live: bool,
+    recovery: bool,
+) -> Result<()> {
     check::require_terminal()?;
-    let id = args.get_one::<u64>("before").copied();
-    let live = args.get_flag("live");
-    let recovery = args.get_flag("recovery");
     let store = Store::local()?;
     let snapshot = store.planning_snapshot()?;
     let (group, baseline, root) = snapshot

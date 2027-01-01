@@ -15,7 +15,7 @@ fn legacy_progress() -> Value {
     data["tasks"][0]["progress"].take()
 }
 
-fn groups(s: &State) -> Value {
+fn grouped(s: &State, sets: &[&[&str]]) -> Value {
     s.ok(common::CREATE);
     // Start with real v5 task metadata, including context and authority.
     s.ok(&[
@@ -28,13 +28,10 @@ fn groups(s: &State) -> Value {
         "deny",
     ]);
     let mut groups = Vec::new();
-    for pins in [
-        ["nixos.system-generations@1", "systemd.failed-services@1"],
-        ["systemd.failed-services@1", "nixos.system-generations@1"],
-    ] {
-        let draft: Value =
-            serde_json::from_str(&s.ok(&["plan", "create", "--read-only", pins[0], pins[1]]))
-                .unwrap();
+    for pins in sets {
+        let mut args = vec!["plan", "create", "--read-only"];
+        args.extend_from_slice(pins);
+        let draft: Value = serde_json::from_str(&s.ok(&args)).unwrap();
         let mut steps = draft["steps"].clone();
         for step in steps.as_array_mut().unwrap() {
             step.as_object_mut().unwrap().remove("resource");
@@ -45,6 +42,53 @@ fn groups(s: &State) -> Value {
     data["version"] = 6.into();
     data["checks"] = groups.into();
     data
+}
+
+fn groups(s: &State) -> Value {
+    grouped(
+        s,
+        &[
+            &["nixos.system-generations@1", "systemd.failed-services@1"],
+            &["systemd.failed-services@1", "nixos.system-generations@1"],
+        ],
+    )
+}
+
+fn observe_task(task: &mut Value, progress: &Value, capability: &str, facts: Value) {
+    let baseline = progress["actions"][0]["baseline"].as_str().unwrap();
+    let reference = format!("pikanix:report:v1:{}/inspect | {baseline}", task["id"]);
+    let mut saved = progress.clone();
+    let action = &mut saved["actions"][0];
+    action["capability"] = capability.into();
+    action["execution"]["resource"] = task["scope"].clone();
+    action["execution"]["facts"] = json!({"v1":facts});
+    action["attempts"][0]["verification"]["evidence"] = reference.clone().into();
+    action["attempts"][0]["receipt"]["evidence"] = "untrusted wording".into();
+    saved["artifacts"][0]["reference"] = reference.into();
+    task["progress"] = saved;
+    task["status"] = "ReadyForAcceptance".into();
+}
+
+fn failed_services_facts(names: &[&str]) -> Value {
+    json!({"failed-services":{
+        "total": names.len(),
+        "units": names.iter().map(|name| json!([name, "exit-code"])).collect::<Vec<_>>()
+    }})
+}
+
+fn write_export(s: &State, file: &str, system: &str) -> String {
+    let path = s.0.join(file);
+    fs::write(
+        &path,
+        json!({
+            "schema": 1, "system": system, "packages": [], "services": {},
+            "boot": {"kernel": "/nix/store/22222222222222222222222222222222-kernel",
+                     "initrd": null, "loader": "grub"}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    path.into_os_string().into_string().unwrap()
 }
 
 #[test]
@@ -345,6 +389,296 @@ fn last_pair_uses_creation_order_even_when_the_latest_check_is_incomplete() {
     data["checks"].as_array_mut().unwrap().truncate(1);
     save(&s, &data);
     s.fails(&["plan", "diff", "--last"]);
+}
+
+#[test]
+fn previous_uses_creation_order_and_exact_steps() {
+    let s = State::new();
+    let mut data = grouped(
+        &s,
+        &[
+            &["systemd.failed-services@1"],
+            &["nixos.system-generations@1", "systemd.failed-services@1"],
+            &["systemd.failed-services@1"],
+            &["nix.store-space@1"],
+            &["systemd.failed-services@1"],
+        ],
+    );
+    let progress = legacy_progress();
+    let baseline = progress["actions"][0]["baseline"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let steps: Vec<(usize, u64, String)> = data["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .enumerate()
+        .flat_map(|(index, group)| {
+            group["steps"].as_array().unwrap().iter().map(move |step| {
+                (
+                    index,
+                    step["task"].as_u64().unwrap(),
+                    step["capability"].as_str().unwrap().to_string(),
+                )
+            })
+        })
+        .collect();
+    for (group, id, capability) in steps {
+        if group == 2 {
+            // Check #3 stays unverified.
+            continue;
+        }
+        let facts = match capability.as_str() {
+            "nixos.system-generations" => json!({"generations":{
+                "booted": baseline.clone(), "profile": baseline.clone(),
+                "generation": 42, "candidate": null
+            }}),
+            "systemd.failed-services" => {
+                let names: &[&str] = match group {
+                    0 => &["alpha.service"],
+                    1 => &["bravo.service"],
+                    _ => &["alpha.service", "charlie.service"],
+                };
+                failed_services_facts(names)
+            }
+            "nix.store-space" => json!({"space":{
+                "root": {"total": "101", "available": "10"},
+                "store": {"total": "100", "available": "10"},
+                "allocated": "500"
+            }}),
+            other => panic!("unexpected capability {other}"),
+        };
+        let task = &mut data["tasks"][id as usize - 1];
+        observe_task(task, &progress, &capability, facts);
+    }
+    let saved = save(&s, &data);
+    let previous = s.ok(&["plan", "diff", "--previous"]);
+    assert_eq!(previous, s.ok(&["plan", "diff", "3", "5"]));
+    assert!(previous.contains("Check #3 -> Check #5"), "{previous}");
+    assert!(previous.contains("Unknown"), "{previous}");
+    // The newest matching check (#3) is unverified. Never backfill its missing
+    // evidence from the earlier matching check (#1).
+    assert!(
+        !previous.contains("Newly failed") && !previous.contains("charlie.service"),
+        "{previous}"
+    );
+    assert_eq!(
+        s.ok(&["plan", "diff", "--previous", "3"]),
+        s.ok(&["plan", "diff", "1", "3"])
+    );
+    assert_eq!(
+        s.ok(&["plan", "diff", "--last"]),
+        s.ok(&["plan", "diff", "4", "5"])
+    );
+    assert_eq!(saved, fs::read(s.file()).unwrap());
+}
+
+#[test]
+fn previous_requires_the_same_step_order_and_keeps_paused_or_cancelled_groups() {
+    let s = State::new();
+    let original = groups(&s);
+    let bytes = save(&s, &original);
+    // Check #2 reverses the capabilities of check #1.
+    let out = s.cli(&["plan", "diff", "--previous"]).output().unwrap();
+    assert!(
+        !out.status.success() && out.stdout.is_empty() && !out.stderr.is_empty(),
+        "{out:?}"
+    );
+    assert_eq!(bytes, fs::read(s.file()).unwrap());
+
+    // Check #3 uses the same order as check #2, so it can match it.
+    let draft: Value = serde_json::from_str(&s.ok(&[
+        "plan",
+        "create",
+        "--read-only",
+        "systemd.failed-services@1",
+        "nixos.system-generations@1",
+    ]))
+    .unwrap();
+    let mut steps = draft["steps"].clone();
+    for step in steps.as_array_mut().unwrap() {
+        step.as_object_mut().unwrap().remove("resource");
+    }
+    let mut data: Value = serde_json::from_slice(&fs::read(s.file()).unwrap()).unwrap();
+    data["checks"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":3,"steps":steps}));
+    save(&s, &data);
+    let previous = s.ok(&["plan", "diff", "--previous"]);
+    assert_eq!(previous, s.ok(&["plan", "diff", "2", "3"]));
+    assert!(previous.contains("Check #2 -> Check #3"), "{previous}");
+
+    let matched: Vec<u64> = data["checks"][1]["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|step| step["task"].as_u64().unwrap())
+        .collect();
+    for id in &matched {
+        s.ok(&["task", "revoke", &id.to_string(), "--after", "0"]);
+    }
+    assert_eq!(
+        s.ok(&["plan", "diff", "--previous"]),
+        s.ok(&["plan", "diff", "2", "3"])
+    );
+    for id in &matched {
+        s.ok(&["task", "cancel", &id.to_string()]);
+    }
+    assert_eq!(
+        s.ok(&["plan", "diff", "--previous"]),
+        s.ok(&["plan", "diff", "2", "3"])
+    );
+}
+
+#[test]
+fn previous_accepts_the_same_additional_inputs_as_an_explicit_pair() {
+    let s = State::new();
+    let data = verified_groups(&s);
+    save(&s, &data);
+    let draft: Value = serde_json::from_str(&s.ok(&[
+        "plan",
+        "create",
+        "--read-only",
+        "systemd.failed-services@1",
+        "nixos.system-generations@1",
+    ]))
+    .unwrap();
+    let mut steps = draft["steps"].clone();
+    for step in steps.as_array_mut().unwrap() {
+        step.as_object_mut().unwrap().remove("resource");
+    }
+    let mut data: Value = serde_json::from_slice(&fs::read(s.file()).unwrap()).unwrap();
+    data["checks"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":3,"steps":steps}));
+    let progress = legacy_progress();
+    let baseline = progress["actions"][0]["baseline"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let generation_task = data["checks"][2]["steps"][1]["task"].as_u64().unwrap();
+    observe_task(
+        &mut data["tasks"][generation_task as usize - 1],
+        &progress,
+        "nixos.system-generations",
+        json!({"generations":{
+            "booted": baseline.clone(), "profile": baseline.clone(),
+            "generation": 44, "candidate": null
+        }}),
+    );
+    let failed_task = data["checks"][2]["steps"][0]["task"].as_u64().unwrap();
+    observe_task(
+        &mut data["tasks"][failed_task as usize - 1],
+        &progress,
+        "systemd.failed-services",
+        failed_services_facts(&["delta.service"]),
+    );
+    save(&s, &data);
+
+    let previous = s.ok(&["plan", "diff", "--previous"]);
+    assert_eq!(previous, s.ok(&["plan", "diff", "2", "3"]));
+    let left = write_export(&s, "left.json", &baseline);
+    let right = write_export(&s, "right.json", &baseline);
+    assert_eq!(
+        s.ok(&["plan", "diff", "--previous", "--config", &left, &right]),
+        s.ok(&["plan", "diff", "2", "3", "--config", &left, &right])
+    );
+    let candidate = "/nix/store/33333333333333333333333333333333-nixos-system-next";
+    let candidate_file = s.0.join("candidate.json");
+    fs::write(
+        &candidate_file,
+        json!({(candidate):{"narSize":123,"references":[]}}).to_string(),
+    )
+    .unwrap();
+    let candidate_file = candidate_file.to_str().unwrap();
+    let with_candidate = s.ok(&["plan", "diff", "--previous", "--candidate", candidate_file]);
+    assert_eq!(
+        with_candidate,
+        s.ok(&["plan", "diff", "2", "3", "--candidate", candidate_file])
+    );
+    assert!(
+        with_candidate.contains("Check #3 against candidate"),
+        "{with_candidate}"
+    );
+    let via_previous = s
+        .cli(&["plan", "diff", "--previous", "--from-store"])
+        .output()
+        .unwrap();
+    let explicit = s
+        .cli(&["plan", "diff", "2", "3", "--from-store"])
+        .output()
+        .unwrap();
+    assert_eq!(via_previous.status.code(), explicit.status.code());
+    assert_eq!(via_previous.stdout, explicit.stdout);
+}
+
+#[test]
+fn previous_rejects_invalid_selection_before_output() {
+    let s = State::new();
+    let data = verified_groups(&s);
+    let saved = save(&s, &data);
+    for args in [
+        &["--previous", "--last"][..],
+        &["--previous", "2", "--last"],
+        &["--previous", "2", "3"],
+        &["--previous", "1", "2"],
+    ] {
+        let out = s.cli(&["plan", "diff"]).args(args).output().unwrap();
+        assert_eq!(out.status.code(), Some(2), "{args:?} {out:?}");
+        assert!(
+            out.stdout.is_empty() && !out.stderr.is_empty(),
+            "{args:?} {out:?}"
+        );
+        assert!(
+            !String::from_utf8_lossy(&out.stderr).contains("unexpected argument"),
+            "{args:?} {out:?}"
+        );
+    }
+    for args in [
+        &["--previous", "0"][..],
+        &["--previous", "3"],
+        &["--previous", "1"],
+        &["--previous", "99"],
+    ] {
+        let out = s.cli(&["plan", "diff"]).args(args).output().unwrap();
+        assert!(
+            !out.status.success() && out.stdout.is_empty() && !out.stderr.is_empty(),
+            "{args:?} {out:?}"
+        );
+        assert!(
+            !String::from_utf8_lossy(&out.stderr).contains("unexpected argument"),
+            "{args:?} {out:?}"
+        );
+    }
+    assert_eq!(saved, fs::read(s.file()).unwrap());
+
+    // A single group has no earlier comparison.
+    let mut single = data.clone();
+    single["checks"].as_array_mut().unwrap().truncate(1);
+    let single_bytes = save(&s, &single);
+    let out = s.cli(&["plan", "diff", "--previous"]).output().unwrap();
+    assert!(
+        !out.status.success() && out.stdout.is_empty() && !out.stderr.is_empty(),
+        "{out:?}"
+    );
+    assert_eq!(single_bytes, fs::read(s.file()).unwrap());
+
+    // A corrupt capability version blocks the selection before any report is written.
+    let mut corrupt = data.clone();
+    corrupt["checks"][0]["steps"][0]["version"] = "unsupported".into();
+    let corrupt_bytes = save(&s, &corrupt);
+    let out = s
+        .cli(&["plan", "diff", "--previous", "2"])
+        .output()
+        .unwrap();
+    assert!(
+        !out.status.success() && out.stdout.is_empty() && !out.stderr.is_empty(),
+        "{out:?}"
+    );
+    assert_eq!(corrupt_bytes, fs::read(s.file()).unwrap());
 }
 
 #[test]

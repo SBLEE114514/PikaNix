@@ -15,7 +15,7 @@ pub fn command() -> Command {
         .subcommand(Command::new("list"))
         .subcommand(
             Command::new("ask")
-                .about("Interpret stdin using an explicit local model. For direct checks use pikanix plan check")
+                .about("Interpret stdin with a local model. To preview checks without a model, use pikanix plan check --preview")
                 .arg(
                     local_model
                         .clone()

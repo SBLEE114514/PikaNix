@@ -2,12 +2,20 @@
   pkgs,
   directory,
   scope,
+  includeYqGo ? false,
 }:
 let
   # Do not interpolate a path literal into a string or derivation. Only read
-  # the two fixed names for this scope, without importing the directory.
+  # the fixed names for this scope, without importing the directory.
   dir = toString directory;
   entries = builtins.readDir dir;
+  # Old callers keep the original jq and ripgrep order without evaluating the
+  # yq-go package. New declarations are selected only when explicitly enabled.
+  tools = [
+    "jq"
+    "ripgrep"
+  ]
+  ++ (if includeYqGo then [ "yq-go" ] else [ ]);
   select =
     tool:
     let
@@ -44,7 +52,4 @@ else if !(builtins.pathExists dir) then
 else if builtins.readFileType dir != "directory" then
   throw "PikaNix requires a declaration directory"
 else
-  builtins.concatMap select [
-    "jq"
-    "ripgrep"
-  ]
+  builtins.concatMap select tools

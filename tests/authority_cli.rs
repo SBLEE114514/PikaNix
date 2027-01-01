@@ -75,6 +75,24 @@ fn revoke_resume_and_handoff_require_the_current_generation() {
 }
 
 #[test]
+fn yq_trial_is_an_independent_fixed_operation() {
+    let s = State::new();
+    let list = s.ok(&["capability", "list"]);
+    assert!(
+        list.lines()
+            .any(|line| line.starts_with("nix.try-yq-go\t1\tnix:try-yq-go\t")),
+        "{list}"
+    );
+    assert_eq!(list.lines().count(), 10);
+    s.fails(&["plan", "create", "--read-only", "nix.try-yq-go@1"]);
+    assert!(!s.file().exists());
+    let info = s.ok(&["capability", "show", "nix.try-yq-go"]);
+    assert!(info.contains("nix:try-yq-go") && info.contains("Authorization: required"));
+    s.fails(&["capability", "show", "nix.try-yq"]);
+    assert!(!s.file().exists());
+}
+
+#[test]
 fn first_authority_edit_preserves_exact_v2_and_never_resurrects_a_missing_store() {
     let s = State::new();
     s.ok(CREATE);

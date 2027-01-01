@@ -28,6 +28,10 @@ PikaNix 把每项任务的目标、授权和执行证据保存在本机。关闭
 
 ## 快速上手
 
+在启用了 Nix Flakes 的本地仓库运行 `nix run .# -- plan check --preview`，查看三项默认检查的范围与许可。[快速演示](./docs/guide/quick-demo.md)展示了隔离来宾重启并恢复后能取得哪些证据。
+
+在交互终端用 `pikanix tui` 打开任务工作台，无需模型即可回看原记录并审阅下一步。
+
 在仓库根目录使用 Rust 1.89 或更高版本和 Cargo，查看系统代际检查的说明。这个示例无需启动执行器，也无需修改 NixOS 配置。
 
 ```sh
@@ -50,7 +54,7 @@ cargo build --locked
 
 ### 预览本地计划
 
-下面的示例会在新的临时目录里创建三个只读任务，保存计划并显示预览。示例结束后保留记录和计划文件，方便回看。整个过程停在授权和执行之前。
+下面的示例会在新的临时目录里创建三个只读任务，保存计划并显示预览。整个过程停在授权和执行之前。示例结束后保留记录，最后一行打印计划文件的路径。
 
 ```sh
 (
@@ -64,7 +68,7 @@ cargo build --locked
     systemd.failed-services@1 nix.store-space@1 > "$draft"
   "$p" plan show "$draft"
   "$p" task list
-  printf '计划文件位于 %s\n' "$draft"
+  printf '%s\n' "$draft"
 )
 ```
 
@@ -105,6 +109,10 @@ pikanix plan check
 
 命令依次检查**系统代际、失败的系统服务和磁盘空间**。遇到询问时，输入 `yes` 批准当前这一项，直接回车则跳过。匹配长期允许规则的检查可免去询问。跳过或受阻的项目显示 `Unknown`，其余检查继续。只想查空间时可运行 `pikanix plan check nix.store-space@1`。
 
+只想查失败服务时，运行 `pikanix plan check --pick` 并选择对应序号。程序会询问是否接续最近一组完全匹配的未完成单项检查，没有匹配时询问是否新建。已有长期允许规则或仍有效的任务批准时，确认后可能立即执行。需要单独批准时，程序会再询问。
+
+要回到指定的检查组，包括之前的多项检查，先用 `pikanix plan history` 找到组号。用 `pikanix plan resume GROUP` 接续，或用 `pikanix plan report --check GROUP` 回看该组结果。
+
 先看 **Saved findings**，了解所选项目中哪些启动目标与运行系统不一致、多少项系统服务失败、哪个文件系统可用空间不足 10%。`verified` 表示查询结果已经核验，服务仍可能存在故障。用 `pikanix status` 随时回看最近一组摘要，无需重新检查。
 
 > [!NOTE]
@@ -120,6 +128,8 @@ pikanix plan check
 - **变更前** · 用 `pikanix plan preview current.json candidate.json` 比较[两份 Nix 闭包清单](./docs/system/changes.md#变更前预览和变更后对比)，查看新增和移除的 Store 路径。
 - **本机已构建** · 若两份系统产物都[发布了声明](./docs/system/changes.md#从本机系统产物读取声明)，可直接用 `pikanix plan preview --from-store OLD_SYSTEM NEW_SYSTEM` 比较。变更后用 `pikanix plan diff 1 2 --from-store` 按检查组核对提交号、锁文件摘要和相关服务变化。
 - **变更后** · 重新运行 `pikanix plan check`，用 `pikanix plan diff --last` 对比最近两组检查。加 `--candidate candidate.json` 可核对实际启动和运行的系统是否与候选一致。
+- **同范围的上一次** · 中间做过其他检查时，用 `pikanix plan diff --previous` 把最后创建的检查与更早、能力/版本/顺序完全相同的最近普通组比较；该组未完成、暂停或取消时仍会被选中，缺少的结果保持未知。加组号，例如 `pikanix plan diff --previous 3`，可以该组为锚点。`--last` 仍比较最后创建的两组。
+- **程序来源** · 运行 `pikanix env which rg` 查看当前终端 PATH 首个 `rg`、解析路径和可确认的 Store 条目，不执行该程序。解释闭包时运行 `pikanix plan why candidate.json --program rg`，或直接传入完整路径 `pikanix plan why candidate.json /nix/store/0123456789abcdfghijklmnpqrsvwxyz-ripgrep-14.1.1`。链只描述该导出内的引用。
 
 需要跨重启接续时，先用 `pikanix plan track candidate.json` 保存基线，重启后运行 `pikanix plan verify`。试用期间可用 `plan verify --live`。本次启动的核验已完成，且恢复后仍未重启时才用 `plan verify --recovery`。若紧急回退时缺少核验结果，按提示单独检查。[跟踪指南](./docs/system/changes.md)说明了怎样区分运行系统、实际启动和服务状态。
 
@@ -134,7 +144,7 @@ pikanix plan check
 
 ### 试用工具
 
-[配置试用权限](./docs/guide/environments.md)后，在终端运行 `pikanix env try jq` 或 `pikanix env try ripgrep`。系统会在离线沙箱中运行内置示例，并给出使用同一版本进入普通 Shell 的命令。
+[配置试用权限](./docs/guide/environments.md)后，在终端运行 `pikanix env try jq`、`pikanix env try ripgrep` 或 `pikanix env try yq-go`。系统会在离线沙箱中运行内置示例，并给出使用同一版本进入普通 Shell 的命令。
 
 在声明目录的终端运行 `pikanix env keep 1`，把 `1` 换成试用任务号。可选择只试用 `temporary`、项目 `project`、个人 `user` 或全机 `system`。脚本预览要明确指定范围，例如 `--scope project`。加 `--apply` 并确认后，只会保存**一份新声明**。可信 Nix 配置可用 `lib.environment` 读取，安装与激活另行决定。应用后用新声明任务号运行 `pikanix env verify 2` 分别核对写入回执、声明文件和实际可用的程序。
 
@@ -144,7 +154,7 @@ pikanix plan check
 
 [NixOS 模块](./nix/module.nix)默认关闭。管理员按操作分别配置允许使用的本地用户 ID。启用 Nix Flakes 后，在仓库根目录运行 `nix run .# -- capability list` 就能查看能力列表，无需启动执行器。
 
-九项能力的名称、版本、精确范围、效果、限制和模块选项统一登记在[能力登记表](./docs/reference/capabilities.md)。默认 `plan check` 只包含系统代际、失败的系统服务和磁盘空间三项；其余可选检查、固定探针、工具试用和用户服务重启写在各自的操作指南里。
+十项能力的名称、版本、精确范围、效果、限制和模块选项统一登记在[能力登记表](./docs/reference/capabilities.md)。默认 `plan check` 只包含系统代际、失败的系统服务和磁盘空间三项；其余可选检查、固定探针、工具试用和用户服务重启写在各自的操作指南里。
 
 > [!WARNING]
 > 重启服务可能中断工作或改变应用数据。每次都需按任务单独批准并明确指定单元名，长期允许规则不能代替批准。诊断中列出的系统服务不属于这项修复的范围。
@@ -185,13 +195,13 @@ pikanix plan check
 
 任务保存在 `$XDG_STATE_HOME/pikanix/tasks.json`。环境变量未设置或使用相对路径时，默认目录为 `~/.local/state/pikanix/`。工作流保存在同目录下的 `workflows.json`。请另行保存计划文件，不要将凭据写入命令参数或证据。
 
-任务按实际使用的功能升级，最高使用 v9。管理员的[主机日志](./docs/system/boot.md#日志与兼容)独立升级。请同步更新 CLI、模块和执行器，保持执行协议 v2 一致。升级或回退前先停止写入，保留完整状态目录和计划。按[任务格式与回退指南](./docs/guide/tasks.md#升级备份和回退)在副本中核对备份，避免重放历史操作。
+任务按实际使用的功能升级，最高使用 v10。保存 yq-go 的规则、批准、受管试用记录或声明会把任务库升级到 v10；旧客户端无法打开该任务库。管理员的[主机日志](./docs/system/boot.md#日志与兼容)独立升级。请同步更新 CLI、模块和执行器，保持执行协议 v2 一致。升级或回退前先停止写入，保留完整状态目录和计划。按[版本与兼容](./docs/reference/compat.md#回退时要知道的事)在副本中核对备份，避免重放历史操作。
 
 </details>
 
 ## 设计理念
 
-PikaNix 直接复用 NixOS 模块、Nix Store、派生、Flake 和系统代际。[架构草案](./docs/design/architecture.md)希望让用户直接选择操作或采纳 Agent 建议时，都能沿用同一组任务、授权与恢复记录；哪些部分已经可用见[实现状态](./docs/status.md)。下图展示目标架构，包含规划中的桌面入口。
+PikaNix 直接复用 NixOS 模块、Nix Store、派生、Flake 和系统代际。[架构草案](./docs/design/architecture.md)希望让用户直接选择操作或采纳 Agent 建议时，都能沿用同一组任务、授权与恢复记录。下图展示目标架构，包含规划中的桌面入口。
 
 ```mermaid
 flowchart TD
@@ -222,8 +232,12 @@ flowchart TD
 | P10 · [受控激活](./docs/system/activation.md) | 管理员构建固定候选、临时切换或更改默认启动项 | 默认关闭，持久变更限[支持的 UEFI 布局](./docs/system/boot.md)，不会自动重启 |
 | P11 · [核验与恢复](./docs/system/changes.md) | 跨重启核对系统和服务，另行批准回退并复查 | 应用数据需单独恢复 |
 | P12 · [环境管理](./docs/guide/environments.md) | 试用 jq 和 ripgrep，按项目、个人或全机范围保存声明 | 保存声明后仍需由可信配置采用，安装和激活另行决定 |
+| P13 · [历史对比](./docs/guide/diagnostics.md#回看同一组检查) | 在中间插入其他检查时，比较最近一组与更早的完全同序检查组 | 只读保存的观测；缺项保持未知 |
+| P14 · [程序来源](./docs/guide/environments.md#先看终端里的程序来自哪里) | 定位当前终端 PATH 首个程序及其 Store 条目，不运行它 | 不能证明谁安装或哪个配置选择 |
+| P15 · [闭包解释](./docs/system/changes.md#解释为什么包含某个输出) | 用一条最短引用链解释导出为何包含指定路径或本机程序 | 只表示导出内引用；不能证明安装、模块责任或运行时关系 |
+| P16 · [YAML 工具试用](./docs/guide/environments.md) | 离线试用 yq-go，按项目、个人或全机范围保存声明 | 授权、声明采用分别决定；保存使用任务格式 v10 |
 
-**后续候选** · 优先补充日常可用的基础能力，例如查询软件来源、估算可回收空间和试用更多工具。每项都应能在关闭 AI 后使用，保留原授权边界，中断后接续原任务。具体顺序和日期未定。
+**P17 · 空间研究** · 隔离来宾中的候选查询移除了悬空自动 GC 根，因此暂缓接入诊断，继续显示 `reclaimable=unknown`。详见[可回收空间研究](./docs/design/store-space-study.md)。
 
 长期方向包括桌面集成、受管第三方客户端、服务自动化、用户掌控的长期记忆和可跳过 AI 配置的 ISO 安装向导。
 
@@ -246,7 +260,11 @@ cargo check --workspace --locked
 cargo test --workspace --locked
 ```
 
-用 `nix flake check` 运行[六项检查](./nix/checks.nix)，覆盖软件包、CLI、模块、构建探针、配置预览和工具声明。该命令不会启动虚拟机。
+用 `nix flake check` 运行[七项检查](./nix/checks.nix)，覆盖软件包、CLI、模块、构建探针、配置预览、工具声明和文档。该命令不会启动虚拟机。
+
+单独检查文档时，先运行 `cargo build --locked`，再运行 `python3 tools/check_docs.py ./target/debug/pikanix`。检查会核对本地链接、[回归测试名称](./docs/design/regressions.md)和[能力登记表](./docs/reference/capabilities.md)，在临时目录运行上手命令和只读计划。其他示例的命令和选项只与 CLI 帮助核对，不运行管理员操作。
+
+设计取舍见[架构决策记录](./docs/README.md#架构决策记录)。[第一次反思](./docs/design/review-01.md)记录了检查本身漏掉的错误和修正方法。
 
 请在具备 `kvm` 和 `nixos-test` 特性的构建机上单独运行相关虚拟机测试。已有缓存时，加 `--rebuild` 可重新执行。
 

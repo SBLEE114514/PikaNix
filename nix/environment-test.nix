@@ -9,6 +9,7 @@
       readers = [ 1001 ];
       tryJqUsers = [ 1000 ];
       tryRipgrepUsers = [ 1000 ];
+      tryYqGoUsers = [ 1000 ];
       ttlSeconds = 120;
     };
     users.users = {
@@ -27,6 +28,7 @@
 
   testScript = ''
     import json
+    import re
     import shlex
 
     machine.wait_for_unit("multi-user.target")
@@ -75,6 +77,7 @@
     baseline = system_targets()
     jq = "${pkgs.lib.getBin pkgs.jq}"
     ripgrep = "${pkgs.lib.getBin pkgs.ripgrep}"
+    yq = "${pkgs.lib.getBin pkgs.yq-go}"
     project = "pikanix.project.jq.json"
     keep = "keep 1 --scope project"
     apply = keep + " --apply"
@@ -88,10 +91,12 @@
         policy = json.loads(machine.succeed("cat /etc/pikanix/policy.json"))
         assert policy["tryJq"]["output"] == jq
         assert policy["tryRipgrep"]["output"] == ripgrep
+        assert policy["tryYqGo"]["output"] == yq
         assert machine.succeed(user("pikanix agent list")).split() == ["pika", "Pika", "Agent", "default"]
         access = machine.succeed(user("pikanix status --ping"))
         assert "Executor replied" in access and "plan check" not in access, access
         assert "pikanix env try jq" in access and "pikanix env try ripgrep" in access, access
+        assert "pikanix env try yq-go" in access, access
         machine.succeed(f"test ! -e {state}")
         approve("try jq", "bob", reject=True)
         approve("try ripgrep", "bob", reject=True)
@@ -241,6 +246,148 @@
         check_file("user", "jq", jq)
         machine.succeed(user("pikanix env reconcile 6"))
         assert machine.succeed(user("pikanix task show 1")) == trial
+        assert system_targets() == baseline
+
+    with subtest("plan why traces a located program to an unverified test closure"):
+        # Hand-written minimal closure for this check only. It is test data,
+        # not an observation of the machine's real system graph.
+        why_root = "/nix/store/00000000000000000000000000000000-nixos-system-why-test-data"
+        why_closure = {
+            why_root: {"narSize": 100, "references": [why_root, ripgrep]},
+            ripgrep: {"narSize": 20, "references": []},
+        }
+        saved = machine.succeed(f"sha256sum {state}")
+        machine.succeed(user("mkdir -p why-data"))
+        machine.succeed(
+            user(
+                "printf '%s\\n' "
+                + shlex.quote(json.dumps(why_closure))
+                + " > why-data/closure.json"
+            )
+        )
+        exact = machine.succeed(
+            user(
+                f'cli=$(command -v pikanix); PATH={ripgrep}/bin "$cli" plan why why-data/closure.json {ripgrep}'
+            )
+        )
+        nodes = [line for line in exact.splitlines() if line.startswith("/nix/store/")]
+        assert nodes == [why_root, ripgrep], exact
+        observed = machine.succeed(
+            user(
+                f'cli=$(command -v pikanix); PATH={ripgrep}/bin "$cli" plan why why-data/closure.json --program rg'
+            )
+        )
+        assert f'First executable: "{ripgrep}/bin/rg"' in observed, observed
+        assert f'Resolved path: "{ripgrep}/bin/rg"' in observed, observed
+        assert f'Store entry: "{ripgrep}"' in observed, observed
+        assert "Unverified NixOS export" in observed, observed
+        assert observed.index("Local observation") < observed.index("Unverified NixOS export"), observed
+        assert [line for line in observed.splitlines() if line.startswith("/nix/store/")] == nodes, observed
+
+        # A user script earlier on PATH shadows the Store binary. The command
+        # must neither run it nor fall through to ripgrep.
+        shadow_marker = "/home/alice/trial/why-data/shadow-ran"
+        shadow_script = f"#!/bin/sh\nprintf ran > {shadow_marker}\n"
+        machine.succeed(user("mkdir -p why-data/shadow"))
+        machine.succeed(
+            user(
+                f"printf '%s' {shlex.quote(shadow_script)} > why-data/shadow/rg && chmod 755 why-data/shadow/rg"
+            )
+        )
+        # The driver captures stdout. Return stderr there and check stdout separately.
+        status, report = machine.execute(
+            user(
+                f'cli=$(command -v pikanix); PATH="$PWD/why-data/shadow:{ripgrep}/bin" "$cli" plan why why-data/closure.json --program rg 2>&1 >why-data/shadow.out'
+            )
+        )
+        assert status == 1, report
+        machine.succeed(user("test -f why-data/shadow.out && test ! -s why-data/shadow.out"))
+        assert "why-data/shadow/rg" in report and "outside /nix/store" in report, report
+        assert "Reference edges" not in report and "Unverified NixOS export" not in report, report
+        assert ripgrep not in report, report
+        machine.fail(f"test -e {shadow_marker}")
+
+        # A miss is reported without a chain.
+        machine.succeed(user("mkdir -p why-data/empty"))
+        status, report = machine.execute(
+            user(
+                'cli=$(command -v pikanix); PATH="$PWD/why-data/empty" "$cli" plan why why-data/closure.json --program rg 2>&1 >why-data/empty.out'
+            )
+        )
+        assert status == 1, report
+        machine.succeed(user("test -f why-data/empty.out && test ! -s why-data/empty.out"))
+        assert "no executable" in report, report
+        assert "Reference edges" not in report and "Unverified NixOS export" not in report, report
+        machine.fail(f"test -e {shadow_marker}")
+        assert machine.succeed(f"sha256sum {state}") == saved
+        assert system_targets() == baseline
+
+    with subtest("yq-go is an independent trial with its own declaration and receipt"):
+        # Bob may read the current system but has no yq-go trial permission.
+        command = shlex.quote("pikanix env try yq-go")
+        terminal = f"printf '%s\\n' yes | timeout 90 script -qec {command} /dev/null"
+        status, bob_trial = machine.execute(user(terminal, "bob"))
+        assert status == 1 and "Trial task" in bob_trial, bob_trial
+        assert "Verified" not in bob_trial, bob_trial
+        bob_match = re.search(r"Trial task (\d+)", bob_trial)
+        assert bob_match is not None, bob_trial
+        bob_id = bob_match.group(1)
+        blocked = machine.succeed(user("pikanix status", "bob"))
+        assert f"pikanix task show {bob_id}" in blocked and "tryYqGoUsers" in blocked, blocked
+        assert f"pikanix env resume {bob_id}" not in blocked, blocked
+        assert "pikanix env try yq-go" not in blocked, blocked
+
+        # Alice skips approval first. The same task is resumed later, not recreated.
+        terminal = f"printf '%s\\n' no | timeout 90 script -qec {command} /dev/null"
+        status, skipped = machine.execute(user(terminal))
+        assert status == 1 and "Trial task" in skipped, skipped
+        assert "Approve this task" in skipped and "approval skipped" in skipped, skipped
+        trial_match = re.search(r"Trial task (\d+)", skipped)
+        assert trial_match is not None, skipped
+        trial_id = trial_match.group(1)
+        before_ids = [
+            line.split("\t")[0]
+            for line in machine.succeed(user("pikanix task list")).splitlines()
+            if line.strip()
+        ]
+        created = machine.succeed(user(f"pikanix task show {trial_id}"))
+        assert "Status: Created" in created and "Verified" not in created, created
+        machine.fail(user(f"pikanix env show {trial_id}"))
+        approve(f"resume {trial_id}")
+        after_ids = [
+            line.split("\t")[0]
+            for line in machine.succeed(user("pikanix task list")).splitlines()
+            if line.strip()
+        ]
+        assert before_ids == after_ids, (before_ids, after_ids)
+        verified = machine.succeed(user(f"pikanix task show {trial_id}"))
+        assert "Verified" in verified, verified
+        history = machine.succeed(user(f"pikanix env show {trial_id}"))
+        assert "Sample result: 8080" in history and "Recorded trial" in history, history
+
+        # Saving and reading the receipt are separate choices from the trial.
+        saved_transcript = approve(f"keep {trial_id} --scope project --apply")
+        assert prompt in saved_transcript and "pikanix.project.yq-go.json" in saved_transcript, saved_transcript
+        decl_match = re.search(r"Declaration task (\d+)", saved_transcript)
+        assert decl_match is not None, saved_transcript
+        decl_id = decl_match.group(1)
+        check_file("project", "yq-go", yq)
+        history = machine.succeed(user(f"pikanix env show {trial_id}"))
+        assert f"Declaration task {decl_id} (project)" in history, history
+        assert "Original write receipt: recorded" in history, history
+        reconcile = machine.succeed(user(f"pikanix env reconcile {decl_id}"))
+        assert "Original write receipt: recorded" in reconcile, reconcile
+        assert "File matches: pikanix.project.yq-go.json" in reconcile, reconcile
+
+        # The correct output and a shadowing yq are reported separately.
+        saved_state = machine.succeed(f"sha256sum {state}")
+        report = verify(int(decl_id), f"{yq}/bin:$PATH", 0)
+        assert f'First executable: "{yq}/bin/yq"' in report, report
+        assert "Matches yq in this process's PATH" in report, report
+        machine.succeed(user("mkdir -p why-yq && ln -s /bin/sh why-yq/yq"))
+        report = verify(int(decl_id), f"$PWD/why-yq:{yq}/bin:$PATH", 1)
+        assert "Another yq takes precedence" in report and "/why-yq/yq" in report, report
+        assert machine.succeed(f"sha256sum {state}") == saved_state
         assert system_targets() == baseline
   '';
 }

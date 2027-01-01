@@ -1,7 +1,7 @@
 //! Inspect local state without creating any records. Only an explicit
 //! --ping contacts the executor, without sending task or policy data.
 use crate::{
-    application::{environment::VerifiedTrial, plan::HEALTH},
+    application::{environment::TrialEvidence, plan::HEALTH},
     domain::{
         capability::{Capability, REGISTRY, Tool},
         policy::{Decision, preference_for},
@@ -40,6 +40,7 @@ fn option(cap: Capability) -> &'static str {
         Capability::Restart => "restartUsers + restartUnit",
         Capability::Trial(Tool::Jq) => "tryJqUsers",
         Capability::Trial(Tool::Ripgrep) => "tryRipgrepUsers",
+        Capability::Trial(Tool::YqGo) => "tryYqGoUsers",
     }
 }
 
@@ -149,7 +150,7 @@ pub(super) fn run(out: &mut impl Write, args: &ArgMatches) -> Result<()> {
         .map(|s| s.declaration_history())
         .transpose()?
         .unwrap_or_default();
-    for tool in [Tool::Jq, Tool::Ripgrep] {
+    for tool in Tool::ALL {
         if let Some(saved) = declarations
             .iter()
             .rev()
@@ -174,12 +175,27 @@ pub(super) fn run(out: &mut impl Write, args: &ArgMatches) -> Result<()> {
         });
         if let Some(task) = active {
             let id = task.id;
-            write!(
-                out,
-                "{} trial task {id} ({:?}). ",
-                tool.name(),
-                task.status()
-            )?;
+            let evidence = TrialEvidence::classify(task);
+            match evidence {
+                TrialEvidence::Verified => write!(
+                    out,
+                    "{} trial task {id} ({:?}). ",
+                    tool.name(),
+                    task.status()
+                )?,
+                TrialEvidence::Managed => write!(
+                    out,
+                    "{} trial task {id} ({:?}); result unverified. ",
+                    tool.name(),
+                    task.status()
+                )?,
+                TrialEvidence::ScopeOnly => write!(
+                    out,
+                    "{} same-scope task {id} ({:?}); unverified, no managed trial evidence. ",
+                    tool.name(),
+                    task.status()
+                )?,
+            }
             if task.status() == Status::Created && task.context.agent.is_none() {
                 if manual(cap) == Decision::Deny
                     || access.as_ref().is_some_and(|caps| !caps.contains(&cap))
@@ -201,7 +217,7 @@ pub(super) fn run(out: &mut impl Write, args: &ArgMatches) -> Result<()> {
                     )?;
                 }
             } else if task.status() == Status::ReadyForAcceptance
-                && VerifiedTrial::history(task).is_ok()
+                && evidence == TrialEvidence::Verified
             {
                 writeln!(out, "View with pikanix env show {id}")?;
             } else {

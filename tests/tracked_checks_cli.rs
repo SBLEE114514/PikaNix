@@ -305,6 +305,44 @@ fn reading_store_declarations_requires_generation_evidence_and_preserves_groups(
 }
 
 #[test]
+fn previous_excludes_tracked_checks() {
+    let s = State::new();
+    let _socket = local_socket(&s);
+    // Ordinary, tracked and ordinary groups with the same ordered steps.
+    let first = terminal(&s, &["plan", "check", GENERATIONS, SERVICES], "");
+    assert!(first.contains("Check #1 saved"), "{first}");
+    let tracked = terminal(&s, &["plan", "track", &candidate(&s)], "yes\n");
+    assert!(tracked.contains("Check #2 saved"), "{tracked}");
+    let third = terminal(&s, &["plan", "check", GENERATIONS, SERVICES], "");
+    assert!(third.contains("Check #3 saved"), "{third}");
+
+    // The ordinary anchor crosses the tracked group to find check #1.
+    let previous = s.ok(&["plan", "diff", "--previous"]);
+    assert_eq!(previous, s.ok(&["plan", "diff", "1", "3"]));
+    assert!(previous.contains("Check #1 -> Check #3"), "{previous}");
+
+    // An explicitly named tracked anchor is never reused as an ordinary baseline.
+    let explicit = s
+        .cli(&["plan", "diff", "--previous", "2"])
+        .output()
+        .unwrap();
+    assert!(
+        !explicit.status.success() && explicit.stdout.is_empty(),
+        "{explicit:?}"
+    );
+    let error = String::from_utf8_lossy(&explicit.stderr);
+    assert!(error.contains("pikanix plan report --check 2"), "{error}");
+
+    // A latest tracked group fails instead of silently changing the anchor.
+    let last = terminal(&s, &["plan", "track", &candidate(&s)], "yes\n");
+    assert!(last.contains("Check #4 saved"), "{last}");
+    let out = s.cli(&["plan", "diff", "--previous"]).output().unwrap();
+    assert!(!out.status.success() && out.stdout.is_empty(), "{out:?}");
+    let error = String::from_utf8_lossy(&out.stderr);
+    assert!(error.contains("pikanix plan report --check 4"), "{error}");
+}
+
+#[test]
 fn config_tracking_validates_the_export_and_saves_only_the_system_path() {
     let s = State::new();
     let _socket = local_socket(&s);

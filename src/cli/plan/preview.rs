@@ -2,6 +2,7 @@
 use crate::nixos::{
     closure::Closure,
     config::{Config, Installed},
+    environment::{Located, locate},
 };
 use anyhow::{Context, Result};
 use std::{io::Write, path::Path};
@@ -40,6 +41,57 @@ pub(super) fn run(out: &mut impl Write, before: &Path, after: &Path, all: bool) 
             writeln!(out, "  {} more (use --all)", entries.len() - limit)?;
         }
     }
+    Ok(())
+}
+
+pub(super) fn why(out: &mut impl Write, export: &Path, target: &str) -> Result<()> {
+    let closure = Closure::read(export).context("cannot read the export closure")?;
+    // Build the whole chain before printing anything, so a missing target or a
+    // broken export never leaves a partial explanation on stdout.
+    let chain = closure.reference_chain(target)?;
+    let edges = chain.len() - 1;
+    writeln!(out, "Unverified NixOS export (no build or activation)")?;
+    writeln!(out, "Only reference edges inside this export are shown.")?;
+    writeln!(out, "Reference edges: {edges}")?;
+    writeln!(out, "Root to target reference chain:")?;
+    for path in chain {
+        writeln!(out, "{path}")?;
+    }
+    Ok(())
+}
+
+pub(super) fn why_program(out: &mut impl Write, export: &Path, program: &str) -> Result<()> {
+    why_program_at(out, export, program, &locate(program)?)
+}
+
+fn why_program_at(
+    out: &mut impl Write,
+    export: &Path,
+    program: &str,
+    located: &Located,
+) -> Result<()> {
+    let root = located.store_entry().map_err(|reason| {
+        anyhow::anyhow!(
+            "first executable {:?} resolves to {:?}, {reason}; no Store entry to trace and later PATH entries are not searched",
+            located.path, located.resolved
+        )
+    })?;
+    let target = root
+        .to_str()
+        .context("Store entry path is not valid UTF-8")?;
+    // Render the shared export evidence first: an export or chain failure must
+    // keep stdout empty, including the local observation printed above it.
+    let mut evidence = Vec::new();
+    why(&mut evidence, export, target)
+        .with_context(|| format!("cannot trace located Store entry {root:?}"))?;
+    writeln!(
+        out,
+        "Local observation for program {program:?} on this process's PATH (target not run):"
+    )?;
+    writeln!(out, "First executable: {:?}", located.path)?;
+    writeln!(out, "Resolved path: {:?}", located.resolved)?;
+    writeln!(out, "Store entry: {root:?}\n")?;
+    out.write_all(&evidence)?;
     Ok(())
 }
 
@@ -258,4 +310,139 @@ fn omitted(out: &mut impl Write, count: usize, limit: usize) -> Result<()> {
         writeln!(out, "  {} more (use --all)", count - limit)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        ffi::OsStr,
+        fs,
+        os::unix::ffi::OsStrExt,
+        path::PathBuf,
+        time::{SystemTime, UNIX_EPOCH},
+    };
+
+    const ROOT: &str = "/nix/store/11111111111111111111111111111111-nixos-system-why-test";
+    const RG: &str = "/nix/store/99999999999999999999999999999999-ripgrep-15";
+
+    fn export_file(contents: serde_json::Value) -> (PathBuf, PathBuf) {
+        let dir = std::env::temp_dir().join(format!(
+            "pikanix-why-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("export.json");
+        fs::write(&path, contents.to_string()).unwrap();
+        (dir, path)
+    }
+
+    #[test]
+    fn program_observation_precedes_shared_export_evidence() {
+        let (dir, export) = export_file(serde_json::json!({
+            ROOT: {"narSize": 100, "references": [ROOT, RG]},
+            RG: {"narSize": 20, "references": []},
+        }));
+        let located = Located {
+            path: PathBuf::from("/tmp/first/rg"),
+            resolved: PathBuf::from(format!("{RG}/bin/rg")),
+        };
+        let mut out = Vec::new();
+        why_program_at(&mut out, &export, "rg", &located).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        for part in [
+            "Local observation for program \"rg\" on this process's PATH (target not run):",
+            "First executable: \"/tmp/first/rg\"",
+            &format!("Resolved path: \"{RG}/bin/rg\""),
+            &format!("Store entry: \"{RG}\""),
+            "Unverified NixOS export (no build or activation)",
+            "Reference edges: 1",
+        ] {
+            assert!(text.contains(part), "{text}");
+        }
+        assert!(
+            text.find("Local observation").unwrap() < text.find("Unverified NixOS export").unwrap()
+        );
+        assert_eq!(
+            text.lines()
+                .map(str::trim)
+                .filter(|line| line.starts_with("/nix/store/"))
+                .collect::<Vec<_>>(),
+            [ROOT, RG]
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn program_query_failure_keeps_output_empty() {
+        let (dir, export) = export_file(serde_json::json!({
+            ROOT: {"narSize": 100, "references": [ROOT]},
+        }));
+        let located = Located {
+            path: PathBuf::from("/tmp/first/rg"),
+            resolved: PathBuf::from(format!("{RG}/bin/rg")),
+        };
+        let mut out = Vec::new();
+        let error = why_program_at(&mut out, &export, "rg", &located).unwrap_err();
+        assert!(out.is_empty());
+        let message = format!("{error:#}");
+        assert!(
+            message.contains("not in this export") && message.contains(RG),
+            "{message}"
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn program_inside_store_without_entry_reports_that_reason_without_output() {
+        let (dir, export) = export_file(serde_json::json!({
+            ROOT: {"narSize": 100, "references": [ROOT, RG]},
+            RG: {"narSize": 20, "references": []},
+        }));
+        for resolved in ["/nix/store/.links/bin/rg", "/nix/store/test-dir/bin/rg"] {
+            let located = Located {
+                path: PathBuf::from(resolved),
+                resolved: PathBuf::from(resolved),
+            };
+            let mut out = Vec::new();
+            let error = why_program_at(&mut out, &export, "rg", &located).unwrap_err();
+            assert!(out.is_empty());
+            let message = format!("{error:#}");
+            assert!(
+                message.contains("inside /nix/store without a recognizable Store entry"),
+                "{message}"
+            );
+            assert!(!message.contains("outside /nix/store"), "{message}");
+            assert!(!message.contains("Reference edges"), "{message}");
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn program_observation_escapes_control_and_non_utf8_paths() {
+        let (dir, export) = export_file(serde_json::json!({
+            ROOT: {"narSize": 100, "references": [ROOT, RG]},
+            RG: {"narSize": 20, "references": []},
+        }));
+        let mut resolved = format!("{RG}/bin/rg").into_bytes();
+        resolved.extend(b"\n\x1b\xff");
+        let located = Located {
+            path: PathBuf::from(OsStr::from_bytes(b"/tmp/odd\n\x1b[31m\xff/rg")),
+            resolved: PathBuf::from(OsStr::from_bytes(&resolved)),
+        };
+        let mut out = Vec::new();
+        why_program_at(&mut out, &export, "rg", &located).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert!(
+            text.contains("\\n") && text.contains("\\u{1b}") && text.contains("\\xFF"),
+            "{text}"
+        );
+        assert!(!text.contains('\x1b'), "{text}");
+        assert!(!text.contains("odd\n"), "{text}");
+        fs::remove_dir_all(dir).unwrap();
+    }
 }

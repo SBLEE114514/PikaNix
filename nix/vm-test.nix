@@ -111,16 +111,21 @@
             return machine.succeed(user(name, 'XDG_STATE_HOME="$HOME/status-only" pikanix ' + cmd))
 
         report = overview("status --all --ping")
-        assert "Executor replied" in report and "NixOS permits 7 of 9" in report, report
+        assert "Executor replied" in report and "NixOS permits 7 of 10" in report, report
         assert "pikanix plan check --reuse\n" in report, report
         assert "nix.build-probe@1" in report and "pikanix env try" not in report, report
+        # The old configuration grants no permission for the new yq-go trial.
+        assert "nix.try-yq-go@1" in report and "tryYqGoUsers" in report, report
+        assert re.search(r"nix\.try-yq-go@1\s+no\s+", report), report
         assert "pikanix-broken.service" not in report and "demo.service" not in report, report
         ready_preview = overview("plan check --preview")
         assert "3 new owner tasks" in ready_preview and ready_preview.count("NixOS: yes   Manual: ask") == 3, ready_preview
         machine.succeed(user("alice", 'test ! -e "$HOME/status-only"'))
         limited = overview("status --ping", "bob")
-        assert "NixOS permits 1 of 9" in limited, limited
+        assert "NixOS permits 1 of 10" in limited, limited
         assert "pikanix plan check --reuse nixos.current-system@1" in limited, limited
+        bob_all = overview("status --all", "bob")
+        assert re.search(r"nix\.try-yq-go@1\s+no\s+", bob_all), bob_all
         limited_preview = overview("plan check --preview --reuse", "bob")
         assert limited_preview.count("NixOS: no") == 3 and "3 new owner tasks" in limited_preview, limited_preview
         machine.succeed(user("bob", 'test ! -e "$HOME/status-only"'))
@@ -582,5 +587,111 @@
         assert "Check #2 saved" in accepted and current in accepted, accepted
         history = machine.succeed(user("bob", "pikanix plan history"))
         assert "Check #1   0/3 verified   3 pending" in history and "Check #2   1/1 verified" in history, history
+
+    with subtest("single-check selection saves one task and resumes it without replaying the service query"):
+        machine.fail("systemctl start pikanix-broken.service")
+        try:
+            machine.succeed("systemctl is-failed --quiet pikanix-broken.service")
+            failed_invocation = machine.succeed(
+                "systemctl show pikanix-broken.service --property=InvocationID --value"
+            ).strip()
+            assert re.fullmatch(r"[a-f0-9]{32}", failed_invocation), failed_invocation
+
+            def pick_check(answers: str, expected: int) -> str:
+                command = "pikanix plan check --pick"
+                terminal = f"printf '%s\\n' {answers} | timeout 30 script -qec {shlex.quote(command)} /dev/null"
+                code, transcript = machine.execute(user("alice", terminal))
+                assert code == expected, transcript
+                return transcript
+
+            skipped = pick_check("2 yes no", 1)
+            assert "Create a new check as owner?" in skipped and "approval skipped" in skipped, skipped
+            before_text = alice("plan report --last --json")
+            before = json.loads(before_text)
+            assert before["progress"]["pending"] == 1, before
+            assert before["steps"][0]["finding"]["kind"] == "unverified", before
+            assert len(before["steps"]) == 1 and before["steps"][0]["capability"] == "systemd.failed-services", before
+            check = before["check"]
+
+            resumed = pick_check("2 yes yes", 0)
+            assert f"Resume check #{check}" in resumed and f"Resuming check #{check}" in resumed, resumed
+            after_text = alice("plan report --last --json")
+            after = json.loads(after_text)
+            assert after["check"] == check, after
+            assert len(after["steps"]) == 1, after
+            assert after["steps"][0]["task"] == before["steps"][0]["task"], after
+            assert after["steps"][0]["finding"]["kind"] == "failed_services", after
+            assert after["steps"][0]["finding"]["total"] == 1, after
+            assert after["progress"]["verified"] == 1, after
+            task = after["steps"][0]["task"]
+            receipt = alice(f"action show {task} services")
+            assert receipt.count("Attempt ") == 1, receipt
+            assert alice("plan report --last --json") == after_text
+            assert alice(f"action show {task} services") == receipt
+            assert machine.succeed(
+                "systemctl show pikanix-broken.service --property=InvocationID --value"
+            ).strip() == failed_invocation
+            machine.succeed("systemctl is-failed --quiet pikanix-broken.service")
+        finally:
+            machine.succeed("systemctl reset-failed pikanix-broken.service")
+
+    with subtest("previous check comparison reuses the same scope while --last stays adjacent"):
+        completed = json.loads(alice("plan report --last --json"))
+        assert completed["progress"]["verified"] == 1 and len(completed["steps"]) == 1, completed
+        previous_check = completed["check"]
+        previous_task = completed["steps"][0]["task"]
+        previous_receipt = alice(f"action show {previous_task} services")
+        assert previous_receipt.count("Attempt ") == 1, previous_receipt
+
+        def explicit_check(capability: str) -> str:
+            command = f"pikanix plan check {capability}"
+            terminal = f"printf '%s\\n' yes | timeout 30 script -qec {shlex.quote(command)} /dev/null"
+            code, transcript = machine.execute(user("alice", terminal))
+            assert code == 0, transcript
+            return transcript
+
+        other = explicit_check("nix.store-space@1")
+        other_check = json.loads(alice("plan report --last --json"))["check"]
+        assert f"Check #{other_check} saved" in other, other
+        same = explicit_check("systemd.failed-services@1")
+        same_report = json.loads(alice("plan report --last --json"))
+        same_check = same_report["check"]
+        assert same_check == other_check + 1, same_report
+        assert f"Check #{same_check} saved" in same, same
+        assert f"pikanix plan diff --previous {same_check}" in same, same
+
+        saved_tasks = machine.succeed(f"sha256sum {tasks_file}")
+        saved_receipt = alice(f"action show {previous_task} services")
+        previous = alice("plan diff --previous")
+        assert previous == alice(f"plan diff {previous_check} {same_check}"), previous
+        assert f"Check #{previous_check} -> Check #{same_check}" in previous, previous
+        assert alice(f"plan diff --previous {same_check}") == previous
+        last = alice("plan diff --last")
+        assert last == alice(f"plan diff {other_check} {same_check}"), last
+        assert f"Check #{other_check} -> Check #{same_check}" in last, last
+        assert machine.succeed(f"sha256sum {tasks_file}") == saved_tasks
+        assert alice(f"action show {previous_task} services") == saved_receipt
+        assert alice(f"action show {previous_task} services") == previous_receipt
+
+    with subtest("the workbench resumes an existing check through the real executor"):
+        alice("policy set systemd.failed-services --version 1 --decision ask")
+        command = "pikanix plan check systemd.failed-services@1"
+        terminal = f"printf '%s\\n' no | timeout 30 script -qec {shlex.quote(command)} /dev/null"
+        code, transcript = machine.execute(user("alice", terminal))
+        assert code == 1 and "approval skipped" in transcript, transcript
+        before = json.loads(alice("plan report --last --json"))
+        assert before["progress"]["pending"] == 1, before
+
+        # The most recent group is the first item. Select it, review
+        # resumption, confirm the group and separately approve the read.
+        command = "printf '1\\nc\\nyes\\nyes\\n\\n' | timeout 30 script -qec 'pikanix tui' /dev/null"
+        code, transcript = machine.execute(user("alice", command))
+        assert code == 0 and f"Resuming check #{before['check']}" in transcript, transcript
+        after = json.loads(alice("plan report --last --json"))
+        assert after["check"] == before["check"], after
+        assert after["steps"][0]["task"] == before["steps"][0]["task"], after
+        assert after["progress"]["verified"] == 1, after
+        receipt = alice(f"action show {after['steps'][0]['task']} services")
+        assert receipt.count("Attempt ") == 1, receipt
   '';
 }

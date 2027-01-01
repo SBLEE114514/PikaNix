@@ -34,6 +34,17 @@ pub fn respond(
     input: &str,
     during_review: impl FnOnce(),
 ) -> (std::process::ExitStatus, String) {
+    exchange(s, args, "", prompt, input, during_review)
+}
+
+pub fn exchange(
+    s: &State,
+    args: &[&str],
+    initial: &str,
+    prompt: &str,
+    input: &str,
+    during_review: impl FnOnce(),
+) -> (std::process::ExitStatus, String) {
     let (mut master, mut slave) = (-1, -1);
     // SAFETY: openpty writes two new descriptors on success. Each is owned
     // once by a File. Null optional arguments select normal terminal defaults.
@@ -57,6 +68,7 @@ pub fn respond(
         .unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
     rustix::io::ioctl_fionbio(&master, true).unwrap();
+    master.write_all(initial.as_bytes()).unwrap();
     let mut bytes = Vec::new();
     let mut before_input = Some(during_review);
     let status = loop {

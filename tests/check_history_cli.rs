@@ -635,3 +635,319 @@ fn verified_evidence_is_reused_when_resuming_a_partially_finished_check() {
     }
     assert_eq!(bytes, fs::read(s.file()).unwrap());
 }
+
+#[test]
+fn pick_saves_only_the_selected_check() {
+    for (choice, capability) in [
+        ("1", "nixos.system-generations"),
+        ("2", "systemd.failed-services"),
+        ("3", "nix.store-space"),
+    ] {
+        let s = State::new();
+        let _socket = local_socket(&s);
+        let (status, text) = terminal::run(
+            &s,
+            &["plan", "check", "--pick"],
+            &format!("{choice}\nyes\n"),
+        );
+        assert_eq!(status.code(), Some(1), "{choice}: {text}");
+        assert!(text.contains("Create a new check as owner?"), "{text}");
+        let report: serde_json::Value =
+            serde_json::from_str(&s.ok(&["plan", "report", "--last", "--json"])).unwrap();
+        assert_eq!(report["steps"].as_array().unwrap().len(), 1, "{report}");
+        assert_eq!(report["steps"][0]["capability"], capability, "{report}");
+        assert_eq!(report["steps"][0]["version"], "1", "{report}");
+        assert_eq!(report["progress"]["pending"], 1, "{report}");
+        assert_eq!(s.ok(&["task", "list"]).lines().count(), 1);
+    }
+}
+
+#[test]
+fn pick_rejects_ambiguous_input() {
+    let s = State::new();
+    let (read, mut write) = io::pipe().unwrap();
+    write.write_all(b"2\nyes\n").unwrap();
+    drop(write);
+    let piped = s
+        .cli(&["plan", "check", "--pick"])
+        .stdin(read)
+        .output()
+        .unwrap();
+    assert!(!piped.status.success(), "{piped:?}");
+    assert!(
+        String::from_utf8_lossy(&piped.stderr).contains("interactive terminal required"),
+        "{piped:?}"
+    );
+    assert!(!s.file().exists());
+
+    for args in [
+        &["plan", "check", "--pick", "--preview"][..],
+        &["plan", "check", "--pick", "nix.store-space@1"],
+    ] {
+        let (status, text) = terminal::run(&s, args, "2\nyes\nyes\n");
+        assert_eq!(status.code(), Some(2), "{args:?}: {text}");
+        assert!(!text.contains("Choose one"), "{args:?}: {text}");
+        assert!(!s.file().exists(), "{args:?}");
+    }
+
+    for input in ["0\n", "4\n", "yes\n", "2 3\n"] {
+        let s = State::new();
+        let _socket = local_socket(&s);
+        let (status, text) = terminal::run(&s, &["plan", "check", "--pick"], input);
+        assert_eq!(status.code(), Some(1), "{input:?}: {text}");
+        assert!(text.contains("enter one number from the list"), "{text}");
+        assert!(!text.contains("Create a new check"), "{input:?}: {text}");
+        assert!(!s.file().exists(), "{input:?}");
+    }
+
+    for input in ["\n", ""] {
+        let s = State::new();
+        let (status, text) = terminal::run(&s, &["plan", "check", "--pick"], input);
+        assert_eq!(status.code(), Some(0), "{input:?}: {text}");
+        assert!(text.contains("Choose one"), "{text}");
+        assert!(!s.file().exists(), "{input:?}");
+    }
+
+    let s = State::new();
+    let _socket = local_socket(&s);
+    let (status, text) = terminal::run(&s, &["plan", "check", "--pick"], "2\nno\n");
+    assert_eq!(status.code(), Some(0), "{text}");
+    assert!(text.contains("No tasks created."), "{text}");
+    assert!(!s.file().exists());
+}
+
+#[test]
+fn pick_reuses_only_exact_unfinished_groups() {
+    let s = State::new();
+    let _socket = local_socket(&s);
+    terminal(
+        &s,
+        &[
+            "plan",
+            "check",
+            "nix.store-space@1",
+            "systemd.failed-services@1",
+        ],
+        "",
+    );
+    let before = fs::read(s.file()).unwrap();
+    let (status, text) = terminal::run(&s, &["plan", "check", "--pick"], "2\nno\n");
+    assert_eq!(status.code(), Some(0), "{text}");
+    assert!(
+        text.contains("Create a new check")
+            && !text.contains("Resume check #")
+            && text.contains("No tasks created."),
+        "{text}"
+    );
+    assert_eq!(fs::read(s.file()).unwrap(), before);
+
+    terminal(&s, &["plan", "check", "systemd.failed-services@1"], "");
+    let before = fs::read(s.file()).unwrap();
+    let (status, text) = terminal::run(&s, &["plan", "check", "--pick", "--reuse"], "2\n\n");
+    assert_eq!(status.code(), Some(0), "{text}");
+    assert!(
+        text.contains("Resume check #2")
+            && text.contains("Check unchanged")
+            && !text.contains("Create a new check"),
+        "{text}"
+    );
+    assert_eq!(fs::read(s.file()).unwrap(), before);
+}
+
+#[test]
+fn pick_reports_blocked_single_checks_without_starting_another() {
+    for operation in ["revoke", "handoff"] {
+        let s = State::new();
+        let _socket = local_socket(&s);
+        terminal(&s, &["plan", "check", "systemd.failed-services@1"], "");
+        let report: serde_json::Value =
+            serde_json::from_str(&s.ok(&["plan", "report", "--last", "--json"])).unwrap();
+        let task = report["steps"][0]["task"].as_u64().unwrap().to_string();
+        if operation == "revoke" {
+            s.ok(&["task", "revoke", &task, "--after", "0"]);
+        } else {
+            s.ok(&["task", "handoff", &task, "--after", "0", "--to", "pika"]);
+        }
+        let before = fs::read(s.file()).unwrap();
+        let (status, text) = terminal::run(&s, &["plan", "check", "--pick"], "2\n");
+        assert_eq!(status.code(), Some(1), "{operation}: {text}");
+        assert!(
+            text.contains("Check #1")
+                && text.contains("1 blocked")
+                && !text.contains("Create a new check"),
+            "{operation}: {text}"
+        );
+        assert_eq!(fs::read(s.file()).unwrap(), before, "{operation}");
+    }
+}
+
+#[test]
+fn pick_hint_is_local_and_scope_preserving() {
+    use std::os::unix::{fs::PermissionsExt, net::UnixListener};
+    let s = State::new();
+    let plain = s.ok(&["plan", "check", "--preview"]);
+    assert!(
+        plain.contains("pikanix status --all")
+            && plain.contains("interactive terminal")
+            && plain.contains("local executor"),
+        "{plain}"
+    );
+    assert!(!s.file().exists());
+
+    for args in [
+        &["plan", "check", "--preview", "nix.store-space@1"][..],
+        &["plan", "check", "--preview", "--reuse"],
+    ] {
+        let text = s.ok(args);
+        assert!(
+            !text.contains("pikanix plan check --pick") && !text.contains("pikanix status --all"),
+            "{args:?}: {text}"
+        );
+        assert!(!s.file().exists(), "{args:?}");
+    }
+
+    fs::set_permissions(&s.0, fs::Permissions::from_mode(0o700)).unwrap();
+    let socket = UnixListener::bind(s.0.join("pikanix-executor.sock")).unwrap();
+    socket.set_nonblocking(true).unwrap();
+    let ready = s.ok(&["plan", "check", "--preview"]);
+    assert!(
+        ready.contains("pikanix plan check --pick")
+            && ready.contains("interactive terminal")
+            && ready.contains("local executor"),
+        "{ready}"
+    );
+    assert!(!ready.contains("pikanix status --all"), "{ready}");
+    assert!(!s.file().exists());
+    assert_eq!(
+        socket.accept().unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
+}
+
+#[test]
+fn previous_hint_is_pinned_to_the_reported_check() {
+    let s = State::new();
+    let _socket = local_socket(&s);
+    let (first_status, first) =
+        terminal::run(&s, &["plan", "check", "systemd.failed-services@1"], "");
+    assert_eq!(first_status.code(), Some(1), "{first}");
+    assert!(
+        first.contains("Check #1 saved") && !first.contains("plan diff --previous"),
+        "a single check has no earlier comparison: {first}"
+    );
+
+    let (second_status, second) =
+        terminal::run(&s, &["plan", "check", "systemd.failed-services@1"], "");
+    assert_eq!(second_status.code(), Some(1), "{second}");
+    assert!(
+        second.contains("Check #2 saved") && second.contains("pikanix plan diff --previous 2"),
+        "{second}"
+    );
+    let data: serde_json::Value = serde_json::from_slice(&fs::read(s.file()).unwrap()).unwrap();
+    let tasks = data["tasks"].as_array().unwrap();
+    assert_eq!(tasks.len(), 2);
+    for task in tasks {
+        assert_eq!(task["progress"]["actions"], serde_json::json!([]));
+        assert!(task["authority"]["approval"].is_null());
+        assert!(task["context"]["agent"].is_null());
+    }
+
+    // Following the hint only reads saved evidence: no new task, query or approval.
+    let saved = fs::read(s.file()).unwrap();
+    let copied = s.ok(&["plan", "diff", "--previous", "2"]);
+    assert_eq!(copied, s.ok(&["plan", "diff", "1", "2"]));
+    assert!(copied.contains("Check #1 -> Check #2"), "{copied}");
+    assert_eq!(fs::read(s.file()).unwrap(), saved);
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&fs::read(s.file()).unwrap()).unwrap(),
+        data
+    );
+
+    // A later group changes the default anchor but not the copied hint.
+    let (third_status, third) =
+        terminal::run(&s, &["plan", "check", "systemd.failed-services@1"], "");
+    assert_eq!(third_status.code(), Some(1), "{third}");
+    assert!(
+        third.contains("Check #3 saved") && third.contains("pikanix plan diff --previous 3"),
+        "{third}"
+    );
+    let saved = fs::read(s.file()).unwrap();
+    assert_eq!(
+        s.ok(&["plan", "diff", "--previous", "2"]),
+        s.ok(&["plan", "diff", "1", "2"])
+    );
+    assert_eq!(
+        s.ok(&["plan", "diff", "--previous"]),
+        s.ok(&["plan", "diff", "2", "3"])
+    );
+    assert_eq!(
+        s.ok(&["plan", "diff", "--last"]),
+        s.ok(&["plan", "diff", "2", "3"])
+    );
+    assert_eq!(s.ok(&["task", "list"]).lines().count(), 3);
+    let local = s.ok(&["plan", "report", "--last", "--json"]);
+    assert!(!local.contains("plan diff --previous"), "{local}");
+    assert_eq!(fs::read(s.file()).unwrap(), saved);
+}
+
+#[test]
+fn opening_and_leaving_the_workbench_never_creates_state() {
+    let state = State::new();
+    state.fails(&["tui"]);
+    let (status, transcript) = terminal::run(&state, &["tui"], "\n");
+    assert!(status.success(), "{transcript}");
+    assert!(
+        transcript.contains("No saved tasks or checks"),
+        "{transcript}"
+    );
+    assert!(!state.file().parent().unwrap().exists());
+}
+
+#[test]
+fn pausing_a_task_requires_a_separate_confirmation() {
+    let state = State::new();
+    state.ok(common::CREATE);
+    let before = std::fs::read(state.file()).unwrap();
+    let (status, transcript) = terminal::run(&state, &["tui"], "1\np\nno\n\n");
+    assert!(status.success(), "{transcript}");
+    assert_eq!(std::fs::read(state.file()).unwrap(), before);
+
+    let (status, transcript) = terminal::run(&state, &["tui"], "1\np\nyes\n\n");
+    assert!(status.success(), "{transcript}");
+    assert!(state.ok(&["task", "show", "1"]).contains("Status: Paused"));
+}
+
+#[test]
+fn workbench_reopens_the_selected_group_without_creating_a_replacement() {
+    let state = State::new();
+    let _socket = local_socket(&state);
+    terminal(&state, &["plan", "check", "nix.store-space@1"], "");
+    terminal(&state, &["plan", "check", "systemd.failed-services@1"], "");
+    let before = fs::read(state.file()).unwrap();
+
+    let (status, transcript) = terminal::run(&state, &["tui"], "2\nc\nno\n\n");
+    assert!(status.success(), "{transcript}");
+    assert!(transcript.contains("Resume check #1"), "{transcript}");
+    assert!(!transcript.contains("Resume check #2"), "{transcript}");
+    assert_eq!(fs::read(state.file()).unwrap(), before);
+}
+
+#[test]
+fn workbench_cannot_pause_a_task_in_a_replacement_state_directory() {
+    let state = State::new();
+    state.ok(common::CREATE);
+    let (status, transcript) = terminal::exchange(
+        &state,
+        &["tui"],
+        "1\np\n",
+        "Enter yes to confirm.",
+        "yes\n\n",
+        || {
+            fs::rename(state.file().parent().unwrap(), state.0.join("original")).unwrap();
+            state.ok(common::CREATE);
+        },
+    );
+    assert!(status.success(), "{transcript}");
+    assert!(transcript.contains("different task store"), "{transcript}");
+    assert!(state.ok(&["task", "show", "1"]).contains("Status: Created"));
+}

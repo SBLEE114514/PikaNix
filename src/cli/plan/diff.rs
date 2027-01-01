@@ -27,17 +27,53 @@ pub(super) enum Declarations<'a> {
     Store,
 }
 
+pub(super) enum Selection {
+    Pair(u64, u64),
+    Last,
+    Previous(Option<u64>),
+}
+
 pub(super) fn run(
     out: &mut impl Write,
-    pair: Option<(u64, u64)>,
+    selection: Selection,
     candidate: Option<&Path>,
     declarations: Option<Declarations<'_>>,
 ) -> Result<()> {
     let snapshot = Store::local()?.planning_snapshot()?;
-    let (before, after) = match (pair, snapshot.checks.as_slice()) {
-        (Some(ids), _) => ids,
-        (None, [.., first, second]) => (first.id, second.id),
-        _ => anyhow::bail!("need two saved checks; inspect pikanix plan history"),
+    let (before, after) = match selection {
+        Selection::Pair(before, after) => (before, after),
+        Selection::Last => match snapshot.checks.as_slice() {
+            [.., first, second] => (first.id, second.id),
+            _ => anyhow::bail!("need two saved checks; inspect pikanix plan history"),
+        },
+        Selection::Previous(anchor) => {
+            let anchor = match anchor {
+                Some(id) => snapshot
+                    .checks
+                    .iter()
+                    .find(|g| g.id == id)
+                    .with_context(|| {
+                        format!("unknown check #{id}; inspect pikanix plan history")
+                    })?,
+                None => snapshot
+                    .checks
+                    .last()
+                    .context("need two saved checks; inspect pikanix plan history")?,
+            };
+            ensure!(
+                anchor.tracking.is_none(),
+                "check #{} records a tracked change; inspect pikanix plan report --check {}",
+                anchor.id,
+                anchor.id
+            );
+            let previous = previous_ordinary(&snapshot.checks, anchor).with_context(|| {
+                format!(
+                    "no earlier ordinary check matches check #{}; inspect pikanix plan history",
+                    anchor.id
+                )
+            })?;
+            (previous, anchor.id)
+        }
     };
     ensure!(before != after, "choose two different checks");
     let group = |id| {
@@ -367,6 +403,18 @@ pub(super) fn previous(
         .iter()
         .rev()
         .find(|g| g.id < after && g.tracking.as_ref().is_some_and(|t| t.phase.follows(before)))
+}
+
+// Find the newest earlier ordinary check with the same ordered steps.
+// A tracked check pins its own baseline and boot, so it never supplies an
+// ordinary comparison point. The caller rejects a tracked anchor first.
+pub(super) fn previous_ordinary(groups: &[CheckGroup], anchor: &CheckGroup) -> Option<u64> {
+    groups
+        .iter()
+        .rev()
+        .filter(|g| g.id < anchor.id && g.tracking.is_none())
+        .find(|g| g.same_steps(anchor))
+        .map(|g| g.id)
 }
 
 fn compare_services(

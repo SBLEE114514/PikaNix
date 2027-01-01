@@ -1,5 +1,6 @@
 {
   pkgs,
+  source,
   package,
   module,
   environment,
@@ -28,6 +29,30 @@ let
   };
   off = evaluate { } { };
   empty = evaluate { enable = true; } { };
+  allEmpty = evaluate {
+    enable = true;
+    tryJqUsers = [ ];
+    tryRipgrepUsers = [ ];
+    tryYqGoUsers = [ ];
+  } { };
+  yqOnly = evaluate {
+    enable = true;
+    tryYqGoUsers = [ 1000 ];
+  } { };
+  trials = evaluate {
+    enable = true;
+    tryJqUsers = [ 1000 ];
+    tryRipgrepUsers = [ 1000 ];
+    tryYqGoUsers = [ 1000 ];
+  } { };
+  yqInvalid = evaluate {
+    enable = true;
+    tryYqGoUsers = [ 0 ];
+  } { };
+  yqTooLarge = evaluate {
+    enable = true;
+    tryYqGoUsers = [ 4294967295 ];
+  } { };
   settings = {
     enable = true;
     readers = [ 1000 ];
@@ -68,6 +93,7 @@ let
     spaceReaders = [ 1103 ];
     tryJqUsers = [ 1105 ];
     tryRipgrepUsers = [ 1106 ];
+    tryYqGoUsers = [ 1107 ];
     restartUsers = [ 1104 ];
     restartUnit = "backup@daily.service";
   } { };
@@ -81,11 +107,26 @@ let
   rejects =
     cfg:
     builtins.any (a: !a.assertion && pkgs.lib.hasPrefix "services.pikanix" a.message) cfg.assertions;
+  trialPackageInstalled =
+    cfg:
+    builtins.any (
+      package:
+      builtins.isAttrs package
+      && builtins.elem (package.pname or package.name or "") [
+        "jq"
+        "ripgrep"
+        "yq-go"
+      ]
+    ) cfg.environment.systemPackages;
   policy = cfg: cfg.environment.etc."pikanix/policy.json".source;
   probe = pkgs.callPackage ./probe.nix { };
 in
 {
   inherit package;
+  documentation = pkgs.runCommand "pikanix-documentation-check" { } ''
+    ${pkgs.python3}/bin/python3 ${source}/tools/check_docs.py ${package}/bin/pikanix
+    touch "$out"
+  '';
   environment = import ./environment-check.nix { inherit pkgs environment; };
   preview = import ./preview-check.nix {
     inherit
@@ -166,6 +207,35 @@ in
     assert !(rejects active);
     assert rejects unsafeBuild;
     assert !(rejects monitored);
+    assert !(rejects allEmpty);
+    assert !(rejects yqOnly);
+    assert !(rejects trials);
+    assert "${policy allEmpty}" == "${policy empty}";
+    assert !(trialPackageInstalled empty);
+    assert !(trialPackageInstalled yqOnly);
+    assert !(trialPackageInstalled trials);
+    assert
+      yqOnly.systemd.user.services.pikanix-executor.unitConfig.ConditionUser == [
+        "|1000"
+      ];
+    assert
+      trials.systemd.user.services.pikanix-executor.unitConfig.ConditionUser == [
+        "|1000"
+      ];
+    assert yqOnly.systemd.user.services.pikanix-executor.serviceConfig.PrivateNetwork;
+    assert trials.systemd.user.services.pikanix-executor.serviceConfig.PrivateNetwork;
+    assert
+      yqOnly.systemd.user.services.pikanix-executor.serviceConfig.RestrictAddressFamilies == [
+        "AF_UNIX"
+        "AF_NETLINK"
+      ];
+    assert
+      trials.systemd.user.services.pikanix-executor.serviceConfig.RestrictAddressFamilies == [
+        "AF_UNIX"
+        "AF_NETLINK"
+      ];
+    assert !(builtins.tryEval (builtins.stringLength "${policy yqInvalid}")).success;
+    assert !(builtins.tryEval (builtins.stringLength "${policy yqTooLarge}")).success;
     assert
       monitored.systemd.user.services.pikanix-executor.unitConfig.ConditionUser == [
         "|101"
@@ -190,6 +260,7 @@ in
         "|1104"
         "|1105"
         "|1106"
+        "|1107"
       ];
     assert
       active.systemd.user.services.pikanix-executor.serviceConfig.RestrictAddressFamilies
@@ -209,6 +280,7 @@ in
       }
       cmp ${policy empty} ${policy activated}
       cmp ${policy empty} ${policy boot}
+      cmp ${policy allEmpty} ${policy empty}
       grep -Fx '{"owners":[1000],"schema":1,"ttl":60,"version":"1"}' ${
         boot.environment.etc."pikanix/boot.json".source
       }
@@ -216,17 +288,29 @@ in
       grep -F '"currentSystem":{"users":[],"version":"1"}' ${policy empty}
       grep -F '"currentSystem":{"users":[1000],"version":"1"}' ${policy active}
       grep -F 'pikanix-probe-v1.drv' ${policy active}
-      if grep -E 'generationReaders|serviceReaders|criticalServices|spaceReaders|restartUserService|tryJq|tryRipgrep' ${policy empty} ${policy active}; then
+      if grep -E 'generationReaders|serviceReaders|criticalServices|spaceReaders|restartUserService|tryJq|tryRipgrep|tryYqGo' ${policy empty} ${policy active}; then
         exit 1
       fi
       grep -Fx '{"buildProbe":null,"criticalServices":{"units":["a.service","worker@daily.service"],"users":[101,1000],"version":"1"},"currentSystem":{"users":[],"version":"1"},"schema":1,"ttl":60}' ${policy monitored}
       grep -F '"currentSystem":{"users":[],"version":"1"}' ${policy diagnostics}
       grep -F '"output":"${pkgs.lib.getBin pkgs.jq}"' ${policy diagnostics}
       grep -F '"output":"${pkgs.lib.getBin pkgs.ripgrep}"' ${policy diagnostics}
+      grep -F '"output":"${pkgs.lib.getBin pkgs.yq-go}"' ${policy diagnostics}
       grep -F '"generationReaders":{"users":[1101],"version":"1"}' ${policy diagnostics}
       grep -F '"serviceReaders":{"users":[1102],"version":"1"}' ${policy diagnostics}
       grep -F '"spaceReaders":{"users":[1103],"version":"1"}' ${policy diagnostics}
       grep -F '"restartUserService":{"unit":"backup@daily.service","users":[1104],"version":"1"}' ${policy diagnostics}
+      grep -F '"tryYqGo":{"closure":' ${policy yqOnly}
+      grep -F '"output":"${pkgs.lib.getBin pkgs.yq-go}"' ${policy yqOnly}
+      if grep -E 'tryJq|tryRipgrep' ${policy yqOnly}; then
+        exit 1
+      fi
+      grep -F '"tryJq":' ${policy trials}
+      grep -F '"tryRipgrep":' ${policy trials}
+      grep -F '"tryYqGo":' ${policy trials}
+      grep -F '"output":"${pkgs.lib.getBin pkgs.jq}"' ${policy trials}
+      grep -F '"output":"${pkgs.lib.getBin pkgs.ripgrep}"' ${policy trials}
+      grep -F '"output":"${pkgs.lib.getBin pkgs.yq-go}"' ${policy trials}
       cp ${policy active} "$out"
     '';
   cli = pkgs.runCommand "pikanix-cli-check" { nativeBuildInputs = [ package ]; } ''

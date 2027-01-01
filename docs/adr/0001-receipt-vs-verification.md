@@ -6,7 +6,7 @@
 
 **决定**：B。`Attempt { receipt, verification }`（`src/domain/action.rs:47`），状态由 `step()` 只看 `verification` 推出（`:53-60`），而 `validate()` 要求核验必须引用一条已存在的回执，否则报 `missing receipt`（`:64-75`）。
 
-**后果**：回执存在但未核验一律是 `NeedsReview`，系统不会替你判成功；同一操作要写两次记录；核验不能为"没记录过的回执"背书；验收（`task complete`）仍需第三次记录。丢失回执时唯一的合法出路是交接后只读核对，不是重发。
+**后果**：回执存在但未核验一律是 `NeedsReview`，系统不会替你判成功；同一操作要写两次记录；核验不能为"没记录过的回执"背书；验收（`task complete`）仍需第三次记录。受管操作丢失回执时先查原作业。确认原执行器无法继续后，再交接并按原编号只读核对。
 
 > 来源：事实（`src/domain/action.rs:23-75`、`src/domain/task.rs:137-158`、`tests/progress_cli.rs:82`）；「选项」段为推断——代码只保留了胜出方案，A/C 是按同一问题重建的替代路径。
 

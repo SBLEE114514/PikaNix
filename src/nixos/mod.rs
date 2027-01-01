@@ -210,6 +210,10 @@ fn sample(tool: Tool) -> (&'static str, &'static [&'static str]) {
                 "-",
             ],
         ),
+        Tool::YqGo => (
+            "service:\n  port: 8080\n",
+            &["eval", "-o=json", ".service.port", "-"],
+        ),
     }
 }
 

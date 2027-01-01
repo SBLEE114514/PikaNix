@@ -49,9 +49,10 @@ let
     ++ cfg.restartUsers
     ++ cfg.tryJqUsers
     ++ cfg.tryRipgrepUsers
+    ++ cfg.tryYqGoUsers
   );
   building = cfg.builders != [ ];
-  trials = cfg.tryJqUsers != [ ] || cfg.tryRipgrepUsers != [ ];
+  trials = cfg.tryJqUsers != [ ] || cfg.tryRipgrepUsers != [ ] || cfg.tryYqGoUsers != [ ];
   activating = cfg.activationOwners != [ ];
   booting = cfg.bootOwners != [ ];
   loader = config.boot.loader.systemd-boot;
@@ -104,6 +105,9 @@ let
     // lib.optionalAttrs (cfg.tryRipgrepUsers != [ ]) {
       tryRipgrep = trial cfg.tryRipgrepUsers (pkgs.lib.getBin pkgs.ripgrep);
     }
+    // lib.optionalAttrs (cfg.tryYqGoUsers != [ ]) {
+      tryYqGo = trial cfg.tryYqGoUsers (pkgs.lib.getBin pkgs.yq-go);
+    }
     // lib.optionalAttrs (cfg.generationReaders != [ ]) {
       generationReaders = rule cfg.generationReaders;
     }
@@ -154,6 +158,7 @@ in
     builders = uidList "Local user IDs allowed to realise only the fixed PikaNix probe.";
     tryJqUsers = uidList "Local user IDs allowed to try the pinned jq on a built-in JSON sample.";
     tryRipgrepUsers = uidList "Local user IDs allowed to try the pinned ripgrep on a built-in text sample.";
+    tryYqGoUsers = uidList "Local user IDs allowed to try the pinned yq-go on a built-in YAML sample.";
     activationOwners = uidList ''
       Task owners for whom a local administrator may build and test a separately
       pinned NixOS candidate. Owners gain no privilege or automatic activation.

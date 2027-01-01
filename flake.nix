@@ -33,6 +33,7 @@
         vm-test = pkgs.testers.runNixOSTest (import ./nix/vm-test.nix { inherit module; });
       };
       checks.${system} = import ./nix/checks.nix {
+        source = self;
         inherit
           pkgs
           package

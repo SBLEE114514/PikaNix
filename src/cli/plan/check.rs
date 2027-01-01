@@ -20,6 +20,13 @@ use clap::ArgMatches;
 use std::io::{self, BufRead, IsTerminal, Write};
 
 pub(super) fn run(out: &mut impl Write, args: &ArgMatches) -> Result<()> {
+    if args.get_flag("pick") {
+        let Some(cap) = pick_one(out)? else {
+            return Ok(());
+        };
+        let store = Store::local()?;
+        return start(out, &store, vec![cap], true, None);
+    }
     let caps = match args.get_many::<String>("pin") {
         None => plan::HEALTH.to_vec(),
         Some(pins) => selection(pins, &plan::OPTIONS)?,
@@ -28,9 +35,68 @@ pub(super) fn run(out: &mut impl Write, args: &ArgMatches) -> Result<()> {
     let reuse = args.get_flag("reuse");
     if args.get_flag("preview") {
         require_read_only(&caps)?;
-        return super::history::preview_check(out, &store, &caps, reuse);
+        super::history::preview_check(out, &store, &caps, reuse)?;
+        if args.get_many::<String>("pin").is_none() && !reuse {
+            if crate::gateway::socket_present() {
+                writeln!(
+                    out,
+                    "To choose one check instead, run pikanix plan check --pick in an interactive terminal. It needs the local executor, and access and approval are checked after you select and confirm."
+                )?;
+            } else {
+                writeln!(
+                    out,
+                    "To choose one check instead, pikanix plan check --pick needs an interactive terminal and the local executor. Check the executor with pikanix status --all."
+                )?;
+            }
+        }
+        return Ok(());
     }
     start(out, &store, caps, reuse, None)
+}
+
+fn pick_one(out: &mut impl Write) -> Result<Option<Capability>> {
+    require_terminal()?;
+    writeln!(out, "Choose one read-only check:")?;
+    for (index, &cap) in plan::HEALTH.iter().enumerate() {
+        writeln!(
+            out,
+            "{}. {}@{}  {}\n   {}",
+            index + 1,
+            cap.name(),
+            cap.version(),
+            cap.resource(),
+            cap.description()
+        )?;
+    }
+    writeln!(
+        out,
+        "Read-only. Choosing one only starts review; tasks and results are saved after you confirm."
+    )?;
+    write!(
+        out,
+        "Enter one number [1-{}], or press Enter to exit: ",
+        plan::HEALTH.len()
+    )?;
+    out.flush()?;
+    let mut answer = String::new();
+    if io::stdin()
+        .lock()
+        .read_line(&mut answer)
+        .context("selection input failed")?
+        == 0
+        || answer.trim().is_empty()
+    {
+        return Ok(None);
+    }
+    let choice: usize = answer
+        .trim()
+        .parse()
+        .context("enter one number from the list")?;
+    ensure!(
+        (1..=plan::HEALTH.len()).contains(&choice),
+        "enter one number from the list"
+    );
+    Ok(Some(plan::HEALTH[choice - 1]))
 }
 
 pub(in crate::cli) fn workflow(

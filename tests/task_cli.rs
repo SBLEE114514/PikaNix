@@ -54,8 +54,12 @@ fn refuses_to_overwrite_invalid_or_newer_data() {
     for (bad, error) in [
         ("{", "invalid tasks.json"),
         (
-            r#"{"version":10,"tasks":[]}"#,
+            r#"{"version":11,"tasks":[]}"#,
             "unsupported task storage version",
+        ),
+        (
+            r#"{"version":10,"tasks":[]}"#,
+            "sessions do not match storage version",
         ),
         (
             r#"{"version":1,"tasks":[],"grants":[]}"#,

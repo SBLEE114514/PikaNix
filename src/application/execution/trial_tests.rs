@@ -64,18 +64,21 @@ fn trial_grants_bind_the_exact_tool_and_lost_receipts_cannot_authorize_keep() {
         })
     };
     assert!(reserve(&mut t, &[], 1000, &call, &TestHost).is_err());
-    assert!(
-        approve(
-            &mut t,
-            &[],
-            0,
-            Capability::Trial(Tool::Ripgrep),
-            &TestHost,
-            None,
-            None
-        )
-        .is_err()
-    );
+    for other in Tool::ALL.into_iter().filter(|&other| other != Tool::Jq) {
+        assert!(
+            approve(
+                &mut t,
+                &[],
+                0,
+                Capability::Trial(other),
+                &TestHost,
+                None,
+                None
+            )
+            .is_err(),
+            "{other:?}"
+        );
+    }
     approve(&mut t, &[], 0, cap, &TestHost, None, None).unwrap();
     assert!(authorize(&t, &[], cap, &format!("{SYSTEM} | trial={OUTPUT}2")).is_err());
     let grant = reserve(&mut t, &[], 1000, &call, &TestHost)

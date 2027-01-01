@@ -28,6 +28,10 @@ PikaNix keeps the goal, permissions and evidence for each task on your machine. 
 
 ## Try the CLI
 
+With Nix flakes enabled, run `nix run .# -- plan check --preview` from this checkout to see the three default checks and their permissions. For an example of the evidence left by a reboot and recovery, see the [quick demo](./docs/guide/quick-demo.md).
+
+Open the task workbench with `pikanix tui` in an interactive terminal. It can reopen saved work and review the next operation without a model.
+
 From the repository root, use Rust 1.89+ and Cargo to inspect a system check. This works without a running executor or a change to your NixOS configuration.
 
 ```sh
@@ -52,7 +56,7 @@ cargo build --locked
 
 ### Preview a saved plan
 
-Create three read-only tasks and inspect their plan in a fresh temporary directory. The example leaves the records and plan there for inspection. It stops before approval or execution.
+Create three read-only tasks and inspect their plan in a fresh temporary directory. The example stops before approval or execution. It leaves the records there and prints the path to the saved plan on the last line.
 
 ```sh
 (
@@ -66,7 +70,7 @@ Create three read-only tasks and inspect their plan in a fresh temporary directo
     systemd.failed-services@1 nix.store-space@1 > "$draft"
   "$p" plan show "$draft"
   "$p" task list
-  printf 'Plan: %s\n' "$draft"
+  printf '%s\n' "$draft"
 )
 ```
 
@@ -109,6 +113,10 @@ pikanix plan check
 
 The CLI checks **system generations**, **failed system services** and **disk space** in order. When prompted, type `yes` to approve one task or press Enter to skip it. A standing rule may already allow a check. Skipped or blocked checks show `Unknown` and the other checks continue. For disk space alone, run `pikanix plan check nix.store-space@1`.
 
+To check only failed services, run `pikanix plan check --pick` and select that entry. The CLI offers to resume the latest matching unfinished single-check group or create a new one. Confirming the group can start the check immediately if a standing rule or valid task approval covers it. Otherwise the CLI asks for approval if required.
+
+To return to a particular group, including a multi-step check, find its number with `pikanix plan history`. Use `pikanix plan resume GROUP` to continue it or `pikanix plan report --check GROUP` to review its saved results.
+
 Read **Saved findings** for the selected checks. The lines compare boot targets with the running system, count failed services and flag filesystems with less than 10% available. A verified check can still report a problem. `pikanix status` shows the latest saved findings without rerunning the checks.
 
 > [!NOTE]
@@ -124,6 +132,8 @@ To [save a routine](./docs/guide/plans.md#保存一次常用检查), run `pikani
 - **Before a change** · Use `pikanix plan preview current.json candidate.json` to see which Store paths were added or removed across [two Nix closure exports](./docs/system/changes.md#变更前预览和变更后对比).
 - **From local builds** · If both systems [publish declarations](./docs/system/changes.md#从本机系统产物读取声明), run `pikanix plan preview --from-store OLD_SYSTEM NEW_SYSTEM` with the full Store paths. After verification, `pikanix plan diff 1 2 --from-store` compares declared revisions, lock digests and relevant service changes for those check groups.
 - **After a change** · Run a fresh `pikanix plan check`, then use `pikanix plan diff --last` to compare the latest two groups. Add `--candidate candidate.json` to see whether the booted and running systems match the candidate.
+- **Same scope as last time** · If other checks ran in between, use `pikanix plan diff --previous` to compare the latest created check with the newest earlier ordinary check that has exactly the same ordered steps. Add a group number, such as `pikanix plan diff --previous 3`, to anchor on that check. `--last` still compares the two most recently created groups.
+- **Where a program comes from** · Run `pikanix env which rg` to see the first `rg` on this terminal's PATH, its resolved path and any Nix Store entry, without running it. To explain a closure export, run `pikanix plan why candidate.json --program rg` or pass an exact path with `pikanix plan why candidate.json /nix/store/0123456789abcdfghijklmnpqrsvwxyz-ripgrep-14.1.1`. The chain only describes references inside that export.
 
 To resume after a reboot, save a baseline with `pikanix plan track candidate.json`, then run `pikanix plan verify` on the next boot. Use `plan verify --live` after a temporary switch. If you completed verification before restoring the system on the same boot, run `plan verify --recovery`. After an emergency rollback with missing observations, follow the instructions for a separate check. The [tracking guide](./docs/system/changes.md) explains how to read the boot, runtime and service evidence.
 
@@ -138,7 +148,7 @@ Run `pikanix plan report --change 1` to review one change across runtime trials,
 
 ### Try a tool
 
-With [tool trials enabled](./docs/guide/environments.md), run `pikanix env try jq` or `pikanix env try ripgrep` in a terminal. An offline sandbox runs a built-in example. The result includes a command for opening your own ordinary shell with that exact tool.
+With [tool trials enabled](./docs/guide/environments.md), run `pikanix env try jq`, `pikanix env try ripgrep` or `pikanix env try yq-go` in a terminal. An offline sandbox runs a built-in example. The result includes a command for opening your own ordinary shell with that exact tool.
 
 In a terminal in your configuration directory, run `pikanix env keep 1`, replacing `1` with the trial task number. Choose `temporary` to finish without saving, or select `project`, `user` or `system` to preview a declaration. Scripts must specify a scope such as `--scope project`. Adding `--apply` asks to save **one new declaration**. A trusted Nix configuration can read it through `lib.environment`. Installation and activation are separate steps. Use `pikanix env verify 2` with the new declaration task number to check the original write receipt, declaration file and available executable separately.
 
@@ -148,7 +158,7 @@ Use `pikanix env history` to find trial and declaration numbers, or `pikanix env
 
 The [NixOS module](./nix/module.nix) defaults to off. An administrator selects eligible user IDs for each operation. With flakes enabled, `nix run .# -- capability list` lists the registry from this checkout even without the executor.
 
-The [capability registry](./docs/reference/capabilities.md) holds the single authoritative list of all nine operations, with each exact task scope, effect, limit and module option. The three checks in a default `plan check` are system generations, failed system services and disk space. Optional checks, the build probe, tool trials and the user-service restart are documented next to the guides that use them.
+The [capability registry](./docs/reference/capabilities.md) holds the single authoritative list of all ten operations, with each exact task scope, effect, limit and module option. The three checks in a default `plan check` are system generations, failed system services and disk space. Optional checks, the build probe, tool trials and the user-service restart are documented next to the guides that use them.
 
 > [!WARNING]
 > Restarting a service can interrupt work and change application data. It requires separate approval naming the unit each time. A standing allow rule cannot authorize it. The system services listed by diagnostics are outside this repair operation.
@@ -189,13 +199,13 @@ If a receipt is missing, inspect the original job before retrying. Follow [recon
 
 Tasks live in `$XDG_STATE_HOME/pikanix/tasks.json`. If the variable is unset or relative, the directory defaults to `~/.local/state/pikanix/`. Workflows use `workflows.json` there. Save plan files separately. Keep secrets out of arguments and evidence.
 
-Task storage upgrades on demand, up to v9. The [administrator journal](./docs/system/boot.md#日志与兼容) upgrades independently. Update the CLI, module and executor together for execution protocol v2. Before upgrading or rolling back, stop writes and preserve the entire state directory and plans. See the [format and rollback guide](./docs/guide/tasks.md#升级备份和回退) to inspect backup copies without replaying work.
+Task storage upgrades on demand, up to v10. Saving yq-go rules, approvals, managed trial records or declarations moves the store to v10; older clients cannot open that task store. The [administrator journal](./docs/system/boot.md#日志与兼容) upgrades independently. Update the CLI, module and executor together for execution protocol v2. Before upgrading or rolling back, stop writes and preserve the entire state directory and plans. See the [version and compatibility guide](./docs/reference/compat.md#回退时要知道的事) to inspect backup copies without replaying work.
 
 </details>
 
 ## Design
 
-PikaNix builds on NixOS modules, the Nix Store, derivations, flakes and generations. The [architecture draft](./docs/design/architecture.md) describes a shared path for direct commands and agent suggestions; [implementation status](./docs/status.md) states which parts are available. The diagram shows the target design, including future desktop interfaces.
+PikaNix builds on NixOS modules, the Nix Store, derivations, flakes and generations. The [architecture draft](./docs/design/architecture.md) describes a shared path for direct commands and agent suggestions. The diagram shows the target design, including future desktop interfaces.
 
 ```mermaid
 flowchart TD
@@ -226,8 +236,12 @@ Preview changes → Build a candidate → Approve activation → Resume verifica
 | P10 · [Controlled activation](./docs/system/activation.md) | Administrators can build a pinned candidate, try it live or change the boot default | Disabled by default. Persistent changes require a [supported UEFI layout](./docs/system/boot.md). Reboot is manual |
 | P11 · [Verification and recovery](./docs/system/changes.md) | Check the system and services across reboots, approve rollback separately and verify again | Application data needs separate recovery |
 | P12 · [Environments](./docs/guide/environments.md) | Try jq and ripgrep and save a project, user or system declaration | Trusted configuration must adopt the declaration. Installation and activation remain separate decisions |
+| P13 · [Previous checks](./docs/guide/diagnostics.md#回看同一组检查) | Compare the latest check with the newest earlier check that has the same ordered steps, even when other checks ran in between | Saved observations only; missing results stay unknown |
+| P14 · [Program origin](./docs/guide/environments.md#先看终端里的程序来自哪里) | Locate the first program on this terminal's PATH and its Store entry without running it | Does not prove who installed it or which configuration selected it |
+| P15 · [Closure explanation](./docs/system/changes.md#解释为什么包含某个输出) | Trace one exact Store path or a located program through a closure export's shortest reference chain | Export references only; not installation, module responsibility or runtime proof |
+| P16 · [YAML tool trial](./docs/guide/environments.md) | Try yq-go offline and save a project, user or system declaration | Separate authorization and explicit configuration adoption; saving uses task format v10 |
 
-**Ideas for the next capabilities** · Identify where software comes from, estimate reclaimable space and try more tools. Each operation should work with AI off, preserve permission boundaries and resume without repeating work. The order and dates are open.
+**P17 · Space study** · Candidate listing removed a dangling automatic GC root in an isolated guest. Diagnostics still report `reclaimable=unknown`. See the [reclaimable-space study](./docs/design/store-space-study.md).
 
 Longer-term goals include desktop integration, managed third-party clients, service automation, user-owned memory and an ISO installer with optional AI components.
 
@@ -250,7 +264,11 @@ cargo check --workspace --locked
 cargo test --workspace --locked
 ```
 
-Run `nix flake check` for the [six checks](./nix/checks.nix) covering the package, CLI, module, build probe, configuration previews and tool declarations. This command does not boot a VM.
+Run `nix flake check` for the [seven checks](./nix/checks.nix) covering the package, CLI, module, build probe, configuration previews, tool declarations and documentation. This command does not boot a VM.
+
+To check the docs separately, run `cargo build --locked` and then `python3 tools/check_docs.py ./target/debug/pikanix`. The check verifies local links, [regression test names](./docs/design/regressions.md) and the [capability registry](./docs/reference/capabilities.md). It runs the quick start and read-only plan commands in a temporary directory. It compares other documented commands and options against CLI help without running administrator actions.
+
+See the [architecture decisions](./docs/README.md#架构决策记录) for design trade-offs and the [first review](./docs/design/review-01.md) for examples of how the checks evolved.
 
 Run the relevant guest tests separately on a builder with `kvm` and `nixos-test`. Add `--rebuild` to rerun a cached test.
 

@@ -222,6 +222,7 @@ fn trial_policy_separates_users_and_binds_both_store_paths_to_each_tool() {
     for (key, tool, owner, package) in [
         ("tryJq", Tool::Jq, 2001, "jq-1.8.2-bin"),
         ("tryRipgrep", Tool::Ripgrep, 2002, "ripgrep-15.1.0"),
+        ("tryYqGo", Tool::YqGo, 2003, "yq-go-4.45.1"),
     ] {
         let cap = Capability::Trial(tool);
         assert!(parse(&policy).unwrap().rule(cap, &system).is_err());
@@ -241,7 +242,16 @@ fn trial_policy_separates_users_and_binds_both_store_paths_to_each_tool() {
             ("closure", serde_json::json!(output)),
             ("output", serde_json::json!(sandbox)),
             ("output", serde_json::json!(format!("{output}/bin"))),
+            (
+                "output",
+                serde_json::json!(format!("/nix/store/{HASH}-wrong-4.45.1")),
+            ),
             ("args", serde_json::json!(["--version"])),
+            ("stdin", serde_json::json!("service:\n  port: 8080\n")),
+            ("shell", serde_json::json!("sh")),
+            ("path", serde_json::json!("/bin/sh")),
+            ("env", serde_json::json!({"PATH": "/bin"})),
+            ("network", serde_json::json!(true)),
         ] {
             let mut changed = policy.clone();
             changed[key][field] = bad;
@@ -268,12 +278,36 @@ fn trial_policy_separates_users_and_binds_both_store_paths_to_each_tool() {
         assert!(!facts.matches(cap, &format!("{baseline}2"), false));
         assert!(!facts.matches(cap, &format!("unknown | trial={output}"), false));
         assert!(!cap.matches_untyped(&baseline, &output, false));
-        let wrong_tool = if tool == Tool::Jq {
-            Tool::Ripgrep
-        } else {
-            Tool::Jq
-        };
+        let wrong_tool = Tool::ALL.into_iter().find(|&other| other != tool).unwrap();
         assert!(!facts.matches(Capability::Trial(wrong_tool), &baseline, false));
+    }
+}
+
+#[test]
+fn yq_trial_uses_only_the_fixed_sample() {
+    assert_eq!(Tool::parse("yq-go").unwrap(), Tool::YqGo);
+    assert!(Tool::parse("yq").is_err());
+    assert_eq!(Tool::YqGo.name(), "yq-go");
+    assert_eq!(Tool::YqGo.binary(), "yq");
+    assert_eq!(Tool::YqGo.expected_sample(), "8080");
+    let cap = Capability::Trial(Tool::YqGo);
+    assert_eq!(cap.name(), "nix.try-yq-go");
+    assert_eq!(cap.version(), "1");
+    assert_eq!(cap.resource(), "nix:try-yq-go");
+    assert!(!cap.read_only());
+    assert!(cap.requires_receipt());
+    assert_eq!(Capability::lookup("nix.try-yq-go").unwrap(), cap);
+    let (input, args) = sample(Tool::YqGo);
+    assert_eq!(input, "service:\n  port: 8080\n");
+    assert_eq!(args, &["eval", "-o=json", ".service.port", "-"]);
+    assert!(Tool::YqGo.valid_output(&format!("/nix/store/{HASH}-yq-go-4.45.1")));
+    for bad in [
+        format!("/nix/store/{HASH}-yq-4.45.1"),
+        format!("/nix/store/{HASH}-ripgrep-15.1.0"),
+        format!("/nix/store/{HASH}-yq-go-4.45.1.drv"),
+        format!("/nix/store/{HASH}-yq-go"),
+    ] {
+        assert!(!Tool::YqGo.valid_output(&bad), "{bad}");
     }
 }
 
@@ -288,6 +322,7 @@ fn trials_bind_only_the_runtime_closure_and_never_rerun_on_recovery() {
     for (tool, package, binary) in [
         (Tool::Jq, "jq-1.8.2-bin", "jq"),
         (Tool::Ripgrep, "ripgrep-15.1.0", "rg"),
+        (Tool::YqGo, "yq-go-4.45.1", "yq"),
     ] {
         let output = format!("/nix/store/{HASH}-{package}");
         let pin = Trial {
@@ -307,6 +342,13 @@ fn trials_bind_only_the_runtime_closure_and_never_rerun_on_recovery() {
             args.iter()
                 .any(|s| *s == std::ffi::OsStr::new(&format!("{output}/bin/{binary}")))
         );
+        let (_, expected_args) = sample(tool);
+        for arg in expected_args {
+            assert!(
+                args.iter().any(|s| *s == std::ffi::OsStr::new(arg)),
+                "{tool:?} {arg:?}"
+            );
+        }
         assert!(trial_command(tool, &pin, "").is_err());
         assert!(trial_command(tool, &pin, &format!("{output}\n/home/user")).is_err());
         assert_eq!(

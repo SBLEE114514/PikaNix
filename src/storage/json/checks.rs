@@ -40,12 +40,16 @@ impl CheckGroup {
             .any(|s| s.1 == Capability::CriticalServices)
     }
 
+    pub(crate) fn same_steps(&self, other: &Self) -> bool {
+        self.steps
+            .iter()
+            .map(|s| s.1)
+            .eq(other.steps.iter().map(|s| s.1))
+    }
+
     fn require_same_steps(&self, previous: &Self) -> Result<()> {
         ensure!(
-            self.steps
-                .iter()
-                .map(|s| s.1)
-                .eq(previous.steps.iter().map(|s| s.1)),
+            self.same_steps(previous),
             "tracked check steps differ from baseline"
         );
         Ok(())

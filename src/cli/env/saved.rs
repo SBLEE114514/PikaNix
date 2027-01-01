@@ -1,4 +1,5 @@
-use super::{Executable, FileState, Scope, Store, VerifiedTrial, environment, tool};
+use super::{Executable, FileState, Scope, Store, environment, tool};
+use crate::application::environment::TrialEvidence;
 use crate::storage::json::environment::DirectoryMatch;
 use anyhow::{Result, ensure};
 use std::{collections::BTreeMap, fs::File, io::Write};
@@ -26,14 +27,18 @@ pub(super) fn list(out: &mut impl Write, store: &Store, filter: Option<&str>) ->
         }
         found = true;
         let id = task.id;
-        let (result, detail) = if VerifiedTrial::history(task).is_ok() {
-            ("verified", "env")
-        } else {
-            ("unverified", "task")
+        let (label, result, detail) = match TrialEvidence::classify(task) {
+            TrialEvidence::Verified => ("Trial task", "result verified", "env"),
+            TrialEvidence::Managed => ("Trial task", "result unverified", "task"),
+            TrialEvidence::ScopeOnly => (
+                "Same-scope task",
+                "unverified, no managed trial evidence",
+                "task",
+            ),
         };
         writeln!(
             out,
-            "Trial task {id}   {}   {:?}   result {result}   pikanix {detail} show {id}",
+            "{label} {id}   {}   {:?}   {result}   pikanix {detail} show {id}",
             tool.name(),
             task.status()
         )?;

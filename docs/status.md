@@ -4,7 +4,7 @@
 
 **本页是"现在到底实现了什么"的唯一权威。** [架构草案](./design/architecture.md)描述目标和原则，[路线图](../README.zh-CN.md#路线图)描述阶段划分，两者都不回答某一功能是否已经能用。凡本页与草案冲突，以本页为准；草案中未在本页列出的机制按设计目标阅读。
 
-当前版本 `0.1.0-dev.28`（`Cargo.toml`）。CLI、执行器、命令输出和持久记录以本仓库代码为准。
+本文描述当前开发工作区。包版本仍为 `0.1.0-dev.28`（`Cargo.toml`）。GitHub 快照 `b051fc3` 也使用该版本号，其能力与存储格式见该快照自己的状态页。
 
 ## 用户可直接使用的部分
 
@@ -13,14 +13,17 @@
 | 任务、操作、产物的手工记录与恢复 | 已实现。CLI 只校验记录之间的一致性，不能证明外部作业确实运行过。 | [任务进度与恢复](./guide/tasks.md) |
 | 会话、规划归属与显式移交 | 已实现。`pika` 是唯一内置规划身份，移交不启动推理、不签发授权。 | [会话与任务移交](./guide/tasks.md#会话与任务移交) |
 | 用户长期规则与单次任务批准 | 已实现。`deny` > `ask` > `allow`，无匹配时询问，无法解释的规则拒绝执行。 | [长期规则与任务批准](./system/execution.md#长期规则与任务批准) |
-| 九项受管能力 | 已实现，逐项登记在能力表。用户服务重启、关键服务检查、工具试用默认关闭，需管理员在模块中按 UID 开放。 | [能力登记表](./reference/capabilities.md) |
+| 十项受管能力 | 已登记。用户服务重启、关键服务检查和工具试用默认关闭，需管理员在模块中按 UID 开放。 | [能力登记表](./reference/capabilities.md) |
 | 默认三项系统检查与检查组历史 | 已实现。`plan check`、`plan history`、`plan report`、`plan resume`、`plan diff`，含离线 `--json` 摘要。 | [用 PikaNix 检查系统](./guide/diagnostics.md) |
+| 单项检查与同范围历史对比 | 本地已实现。用 `plan check --pick` 选择一项并接续匹配的未完成单项组，用 `plan diff --previous [GROUP]` 离线选择最近的同范围普通组。 | [系统检查](./guide/diagnostics.md) |
+| 程序位置与闭包引用链 | 本地已实现。`env which` 查看当前 PATH 的首个可执行文件，`plan why` 解释已有闭包导出中的一条最短引用链。 | [程序位置](./guide/environments.md#先看终端里的程序来自哪里) · [闭包引用链](./system/changes.md#解释为什么包含某个输出) |
+| PikaAgent 终端工作台 | 本地已实现行式菜单。可查看任务和变更、审阅接续、确认暂停单项任务。 | [快速演示](./guide/quick-demo.md#reopen-the-work) |
 | 本地计划与工作流 | 已实现。计划文件、`workflow register/show/start/check`，工作流格式 1。启动需手动执行命令，没有定时触发。 | [本地计划与工作流](./guide/plans.md) |
 | 第三方 JSON 提案审阅 | 已实现，仅限手工交换数据。没有受管接入、安装或隔离第三方客户端。 | [审阅第三方 Agent 的建议](./guide/proposals.md) |
 | 可选本地模型建议 | 已实现，须显式指定本地 GGUF。只预览建议或调整只读步骤顺序，不创建任务、不授予权限。 | [可选的本地模型排序](./guide/plans.md#可选的本地模型排序) |
 | 变更前预览与变更后对比 | 已实现三种离线路径：`lib.preview` 声明导出、`nix path-info` 闭包清单、本机系统产物中的已发布声明（默认关闭）。 | [预览与跟踪 NixOS 变更](./system/changes.md) |
 | 跨重启跟踪与核验 | 已实现。`plan track`、`plan verify`（含 `--live`、`--recovery`）、`plan report --change` 与 `saved_change` JSON。 | [变更后](./system/changes.md#变更后) |
-| 工具试用与范围声明 | 已实现。jq 与 ripgrep，`env try/keep/show/reconcile/verify`，声明需可信 Nix 配置用 `lib.environment` 采用。 | [工具试用与声明](./guide/environments.md) |
+| 工具试用与范围声明 | 本地已实现 jq、ripgrep 和 yq-go。yq-go 另设试用名单，可信配置需要显式设置 `includeYqGo = true` 才读取其声明。相关受管记录需要任务格式 v10。 | [工具试用与声明](./guide/environments.md) |
 
 ## 管理员可直接使用的部分
 
@@ -42,20 +45,24 @@
 - ISO 安装向导与 AI 组件选择页；安装镜像仍是规划项。
 - 自动恢复、应用数据迁移与配置源回滚。当前只核验并提示，恢复由用户或管理员另行操作。
 - 跨主机调度、多机队列、插件 ABI 与微服务拆分。首版明确只做单机模块化单体。
-- 软件来源查询、可回收空间估算与垃圾回收。`nix.store-space@1` 只报 `reclaimable=unknown`。
-- jq 与 ripgrep 之外的试用工具。
+- 安装者、配置来源与实际构建输入的证明。
+- 可回收空间估算与垃圾回收。`nix.store-space@1` 只报 `reclaimable=unknown`。
+- jq、ripgrep 和 yq-go 之外的试用工具。
 - 远程推理。默认不下载模型、不启用远程后端。
 
-## 验证依据
+## 验证入口
 
 | 范围 | 依据 |
 | --- | --- |
-| Rust 检查与测试 | `cargo fmt --all -- --check`、`cargo check --workspace`、`cargo test --workspace` |
+| Rust 检查与测试 | `cargo fmt --all -- --check`、`cargo check --workspace --locked`、`cargo test --workspace --locked` |
+| 文档与 CLI 示例 | `cargo build --locked` 后运行 `python3 tools/check_docs.py ./target/debug/pikanix` |
 | 模块、CLI、探针、配置预览、工具声明 | `nix flake check`（不启动虚拟机） |
 | 用户隔离、权限、检查接续、重启 | `nix build .#vm-test --no-link -L` |
 | 临时激活、运行时回退、中断的检查 | `nix build .#activation-test --no-link -L` |
 | UEFI 启动项、EFI 镜像核对、恢复 | `nix build .#boot-test --no-link -L` |
 | 试用、声明写入与接续 | `nix build .#environment-test --no-link -L` |
+
+本地复验结果见[进度记录](../PROGRESS.md#本轮验证)。P17 的候选列举暂缓，实验现象和未验证项见[空间研究](./design/store-space-study.md)。
 
 来宾测试需要 `kvm` 和 `nixos-test`，且执行构建的进程能访问 `/dev/kvm`。没有这些条件时不要声称相关场景已验证；只说明执行了哪些检查。
 

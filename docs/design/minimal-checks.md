@@ -2,7 +2,7 @@
 
 [文档索引](../README.md) · [实现状态](../status.md) · [任务状态表](../reference/task-states.md)
 
-改完一处代码或读完一段逻辑想确认「我没想错」时，按这张表走。全部在本机完成，不需要管理员权限、不需要网络、不需要 Nix。
+改完一处代码或读完一段逻辑想确认「我没想错」时，按这张表走。在本机运行需要 Rust 和 Cargo。依赖已缓存时可离线运行，无需管理员权限或 Nix。
 
 ## 五分钟路径
 
@@ -13,14 +13,14 @@ p=./target/debug/pikanix
 "$p" status                    # 读进度与执行器状态，首次运行不创建状态目录
 ```
 
-第三条命令若显示 `System: blocked or unavailable`，**不是出错**：它表示当前账号没有模块授权。这正是设计行为，说明权限检查在工作。
+预览显示 `System: blocked or unavailable` 时，先检查本账号的模块配置和系统许可。没有配置模块也可以查看检查范围。
 
 ## 每项看哪个字段
 
 | 跑什么 | 看什么 | 什么叫通过 | 什么叫 blocked / 未知 |
 | --- | --- | --- | --- |
 | `plan check --preview` | 三个检查的名称、`Scope`、`Effect`、当前许可 | 三项都能列出范围与许可 | 显示 `unknown` 表示无法核实权限，不代表检查失败 |
-| `status` | 最近一组检查的进度、执行器套接字 | 能读到 `pending` / `verified` 计数 | `blocked` 表示需要人工核对，不是系统坏了 |
+| `status` | 最近一组检查的进度、执行器套接字 | 空白账号显示 `No saved checks`，有历史时可回看上次结果 | `blocked` 表示需要人工核对 |
 | `plan report --last --json` | `progress.{verified,pending,blocked}` | 有出口码 0 且能解析 | 没有记录时返回非零且不输出报告 |
 | `task show N` | `Status`、`Handoff`、`Attempt` 行 | `Status` 与[状态表](../reference/task-states.md)对得上 | `NeedsReview` 表示结果未知，禁止重放 |
 | `action show N 操作名` | `Receipt:`、`Verification:`、`Source` | 核验行引用同一次尝试的回执 | `Receipt: Unknown` 且无核验行 = 待核实 |
@@ -57,7 +57,7 @@ p=./target/debug/pikanix
 | 计划、预览、工作流 | `cargo test --test plan_cli` |
 | 执行器与策略决策 | `cargo test --test executor_cli --test policy_cli` |
 | 模块选项与断言 | `nix flake check`（不启动虚拟机） |
-| 准备发版 | 再加 4 个 VM 测试，见[实现状态](../status.md#验证依据) |
+| 准备发版 | 再加 4 个 VM 测试，见[实现状态](../status.md#验证入口) |
 
 ## 三条容易搞错的判断
 

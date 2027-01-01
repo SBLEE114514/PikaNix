@@ -7,7 +7,7 @@ use serde::{
     de::{Error, IgnoredAny, MapAccess, Visitor},
 };
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     fmt,
     fs::File,
     io::Read,
@@ -25,6 +25,8 @@ struct Entry {
     nar_hash: Option<String>,
     references: Vec<String>,
     // Nix also includes signatures, timestamps and other local metadata.
+    // It is collected but unused; duplicate keys in this map are not
+    // detected. Known fields and top-level entry paths are rejected below.
     #[serde(flatten)]
     _metadata: BTreeMap<String, IgnoredAny>,
 }
@@ -139,5 +141,80 @@ impl Closure {
         }
         unique.sort_unstable_by_key(|&(bytes, path)| (std::cmp::Reverse(bytes), path));
         Ok(unique)
+    }
+
+    pub(crate) fn reference_chain(&self, target: &str) -> Result<Vec<&str>> {
+        ensure!(
+            self.entries.contains_key(target),
+            "target is not in this export; this does not show whether it is installed or what introduced it"
+        );
+        // Breadth-first from the root in sorted reference order. The first
+        // discovery of a node records its predecessor, so equal-length chains
+        // resolve by ascending full path at each layer regardless of JSON order.
+        let mut previous: BTreeMap<&str, &str> = BTreeMap::new();
+        let mut seen = BTreeSet::from([self.root.as_str()]);
+        let mut queue = VecDeque::from([self.root.as_str()]);
+        while let Some(path) = queue.pop_front() {
+            if path == target {
+                let mut chain = vec![path];
+                while let Some(&parent) = previous.get(chain.last().unwrap()) {
+                    chain.push(parent);
+                }
+                chain.reverse();
+                return Ok(chain);
+            }
+            for dep in &self.entries[path].references {
+                let dep = dep.as_str();
+                if seen.insert(dep) {
+                    previous.insert(dep, path);
+                    queue.push_back(dep);
+                }
+            }
+        }
+        anyhow::bail!("target is not reachable from the export root")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(nar_size: u64, mut references: Vec<&str>) -> Entry {
+        references.sort_unstable();
+        Entry {
+            nar_size,
+            nar_hash: None,
+            references: references.into_iter().map(str::to_owned).collect(),
+            _metadata: BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn reference_chain_is_shortest_sorted_and_cycle_safe() {
+        const ROOT: &str = "/nix/store/11111111111111111111111111111111-nixos-system-root";
+        const LEFT: &str = "/nix/store/22222222222222222222222222222222-left";
+        const RIGHT: &str = "/nix/store/33333333333333333333333333333333-right";
+        const TARGET: &str = "/nix/store/44444444444444444444444444444444-target";
+        let closure = Closure {
+            root: ROOT.into(),
+            entries: [
+                (ROOT, entry(100, vec![ROOT, LEFT, RIGHT])),
+                (LEFT, entry(20, vec![RIGHT, TARGET])),
+                (RIGHT, entry(20, vec![LEFT, TARGET])),
+                (TARGET, entry(10, vec![])),
+            ]
+            .into_iter()
+            .map(|(path, entry)| (path.to_owned(), entry))
+            .collect(),
+        };
+        assert_eq!(
+            closure.reference_chain(TARGET).unwrap(),
+            [ROOT, LEFT, TARGET]
+        );
+        assert_eq!(closure.reference_chain(ROOT).unwrap(), [ROOT]);
+        let error = closure
+            .reference_chain("/nix/store/55555555555555555555555555555555-target")
+            .unwrap_err();
+        assert!(error.to_string().contains("not in this export"));
     }
 }

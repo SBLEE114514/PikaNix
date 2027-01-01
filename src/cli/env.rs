@@ -56,7 +56,7 @@ pub(super) fn command() -> Command {
                 .arg(
                     Arg::new("tool")
                         .required(true)
-                        .value_parser(["jq", "ripgrep"]),
+                        .value_parser(Tool::ALL.map(Tool::name)),
                 ),
         )
         .subcommand(
@@ -67,7 +67,7 @@ pub(super) fn command() -> Command {
         .subcommand(
             Command::new("history")
                 .about("Find tool trials and their declaration tasks in local history")
-                .arg(Arg::new("tool").value_parser(["jq", "ripgrep"])),
+                .arg(Arg::new("tool").value_parser(Tool::ALL.map(Tool::name))),
         )
         .subcommand(
             Command::new("show")
@@ -75,6 +75,15 @@ pub(super) fn command() -> Command {
                     "Review a verified trial and its saved declarations without running anything",
                 )
                 .arg(trial()),
+        )
+        .subcommand(
+            Command::new("which")
+                .about("Show the first PROGRAM on this process's PATH without running it")
+                .arg(
+                    Arg::new("program")
+                        .required(true)
+                        .help("One program name such as rg, not a path or arguments"),
+                ),
         )
         .subcommand(
             Command::new("keep")
@@ -479,11 +488,41 @@ fn inspect(out: &mut impl Write, store: &Store, id: u64, verify: bool) -> Result
     Ok(())
 }
 
+fn which(out: &mut impl Write, program: &str) -> Result<()> {
+    writeln!(
+        out,
+        "Search: this process's PATH only. Trials, declarations, enabled modules and target programs are not consulted."
+    )?;
+    match environment::locate(program) {
+        Ok(located) => {
+            writeln!(out, "First executable: {:?}", located.path)?;
+            writeln!(out, "Resolved path: {:?}", located.resolved)?;
+            match located.store_entry() {
+                Ok(root) => writeln!(out, "Store entry: {root:?}")?,
+                Err(reason) => writeln!(out, "Store entry: none; resolved path is {reason}")?,
+            }
+            writeln!(
+                out,
+                "Only this observation: it does not prove who installed the program, which configuration selected it, which version or source it came from, or that it is trustworthy."
+            )?;
+            Ok(())
+        }
+        Err(error) => {
+            writeln!(out, "First executable: unverified ({error:#})")?;
+            writeln!(out, "Store entry: unknown")?;
+            Err(error)
+        }
+    }
+}
+
 pub(super) fn run(args: &ArgMatches) -> Result<()> {
     let (name, args) = args
         .subcommand()
         .context("expected an environment operation")?;
     let mut out = io::stdout().lock();
+    if name == "which" {
+        return which(&mut out, &string(args, "program"));
+    }
     let store = Store::local()?;
     match name {
         "try" => run_trial(&mut out, &store, None, args),

@@ -5,14 +5,18 @@ use anyhow::{Context, Result};
 pub enum Tool {
     Jq,
     Ripgrep,
+    YqGo,
 }
 
 impl Tool {
+    pub const ALL: [Self; 3] = [Self::Jq, Self::Ripgrep, Self::YqGo];
+
     pub fn parse(name: &str) -> Result<Self> {
         match name {
             "jq" => Ok(Self::Jq),
             "ripgrep" => Ok(Self::Ripgrep),
-            _ => anyhow::bail!("expected jq or ripgrep"),
+            "yq-go" => Ok(Self::YqGo),
+            _ => anyhow::bail!("expected jq, ripgrep or yq-go"),
         }
     }
 
@@ -20,6 +24,7 @@ impl Tool {
         match self {
             Self::Jq => "jq",
             Self::Ripgrep => "ripgrep",
+            Self::YqGo => "yq-go",
         }
     }
 
@@ -27,6 +32,7 @@ impl Tool {
         match self {
             Self::Jq => "jq",
             Self::Ripgrep => "rg",
+            Self::YqGo => "yq",
         }
     }
 
@@ -34,6 +40,7 @@ impl Tool {
         match self {
             Self::Jq => "pika",
             Self::Ripgrep => "2:ready: pika",
+            Self::YqGo => "8080",
         }
     }
 
@@ -60,7 +67,7 @@ pub enum Capability {
     Trial(Tool),
 }
 
-pub const REGISTRY: [Capability; 9] = [
+pub const REGISTRY: [Capability; 10] = [
     Capability::CurrentSystem,
     Capability::BuildProbe,
     Capability::Generations,
@@ -69,6 +76,7 @@ pub const REGISTRY: [Capability; 9] = [
     Capability::Restart,
     Capability::Trial(Tool::Jq),
     Capability::Trial(Tool::Ripgrep),
+    Capability::Trial(Tool::YqGo),
     Capability::CriticalServices,
 ];
 
@@ -171,6 +179,7 @@ impl Capability {
             Self::BuildProbe => "nix.build-probe",
             Self::Trial(Tool::Jq) => "nix.try-jq",
             Self::Trial(Tool::Ripgrep) => "nix.try-ripgrep",
+            Self::Trial(Tool::YqGo) => "nix.try-yq-go",
         }
     }
 
@@ -198,6 +207,7 @@ impl Capability {
             Self::BuildProbe => "nix:probe",
             Self::Trial(Tool::Jq) => "nix:try-jq",
             Self::Trial(Tool::Ripgrep) => "nix:try-ripgrep",
+            Self::Trial(Tool::YqGo) => "nix:try-yq-go",
         }
     }
 
@@ -223,6 +233,9 @@ impl Capability {
             }
             Self::Trial(Tool::Ripgrep) => {
                 "Search built-in text with pinned ripgrep in a temporary offline sandbox"
+            }
+            Self::Trial(Tool::YqGo) => {
+                "Extract a built-in YAML value with pinned yq-go in a temporary offline sandbox"
             }
         }
     }

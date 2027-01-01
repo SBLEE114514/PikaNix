@@ -48,7 +48,7 @@ impl Scope {
 }
 
 pub(crate) fn tool(task: &Task) -> Result<Tool> {
-    [Tool::Jq, Tool::Ripgrep]
+    Tool::ALL
         .into_iter()
         .find(|&tool| task.request.scope == Capability::Trial(tool).resource())
         .context("expected an environment trial task")
@@ -113,6 +113,48 @@ impl VerifiedTrial {
             "system or tool changed, review a new trial"
         );
         Ok(trial)
+    }
+}
+
+/// How much a task proves about a managed trial. A matching scope alone is not
+/// evidence: old manual tasks and unapproved `env try` tasks share it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TrialEvidence {
+    /// A complete verified trial receipt is recorded.
+    Verified,
+    /// A managed approval or action exists for the trial capability, but no
+    /// verified receipt.
+    Managed,
+    /// The task only has a matching scope; no managed trial record exists.
+    ScopeOnly,
+}
+
+impl TrialEvidence {
+    pub fn classify(task: &Task) -> Self {
+        if VerifiedTrial::history(task).is_ok() {
+            return Self::Verified;
+        }
+        let Ok(tool) = tool(task) else {
+            return Self::ScopeOnly;
+        };
+        let cap = Capability::Trial(tool);
+        let managed_action = task.actions.iter().any(|action| {
+            action.execution.as_ref().is_some_and(|execution| {
+                execution.resource == cap.resource()
+                    && action.intent.capability == cap.name()
+                    && action.intent.capability_version == cap.version()
+            })
+        });
+        let approved = task
+            .authority
+            .approval
+            .as_ref()
+            .is_some_and(|approval| approval.capability == cap);
+        if managed_action || approved {
+            Self::Managed
+        } else {
+            Self::ScopeOnly
+        }
     }
 }
 

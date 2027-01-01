@@ -93,7 +93,7 @@ impl<'a> Check<'a> {
         Ok(())
     }
 
-    fn summary(&self, out: &mut impl Write) -> Result<()> {
+    pub(super) fn summary(&self, out: &mut impl Write) -> Result<()> {
         self.progress(out)?;
         if let Some(tracking) = self.group.tracking.as_ref() {
             match &tracking.phase {
@@ -233,6 +233,16 @@ pub(super) fn show_result(
         "check history changed; inspect pikanix plan history"
     );
     check.findings(out)?;
+    if let Some(previous) = super::diff::previous_ordinary(&snapshot.checks, check.group) {
+        writeln!(
+            out,
+            "Previous matching check #{previous}: pikanix plan diff --previous {id}"
+        )?;
+        writeln!(
+            out,
+            "Resuming this check keeps its saved observations; run a new check to observe again."
+        )?;
+    }
     writeln!(out, "Details: pikanix plan report --check {id}")?;
     Ok(())
 }

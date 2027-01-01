@@ -315,6 +315,8 @@ fn ask_without_backend_never_parses_or_retains_input() {
     let s = State::new();
     for input in [
         "检查当前系统",
+        "帮我看一下当前系统",
+        "不要检查当前系统",
         "check system health",
         "先检查当前系统，再核验构建探针。",
         "private-line",
@@ -323,7 +325,10 @@ fn ask_without_backend_never_parses_or_retains_input() {
         let err = String::from_utf8_lossy(&out.stderr);
         assert!(!out.status.success() && out.stdout.is_empty(), "{out:?}");
         assert!(
-            err.contains("--local-model") && err.contains("plan check") && !err.contains(input),
+            err.contains("--local-model")
+                && err.contains("pikanix plan check --preview")
+                && err.contains("pikanix capability list")
+                && !err.contains(input),
             "{err}"
         );
     }

@@ -8,7 +8,7 @@
 
 模块选项写在 `services.pikanix` 下。所有 UID 名单默认留空；启用模块只安装 CLI 和拒绝全部调用的策略。
 
-## 九项受管能力
+## 十项受管能力
 
 ### 只读系统检查
 
@@ -33,7 +33,8 @@
 | 能力与版本 | 任务范围 | 效果 | 限制与未知 | 模块选项 | 用法 |
 | --- | --- | --- | --- | --- | --- |
 | `nix.try-jq@1` | `nix:try-jq` | 用固定的 jq 过滤内置 JSON 示例，预期得到 `pika`。 | 只运行固定的程序、参数和输入。沙箱只读挂载工具依赖，不挂载项目或家目录，不连接外部网络；沙箱无法建立时停止，不退回普通命令。 | `tryJqUsers` | [工具试用](../guide/environments.md) |
-| `nix.try-ripgrep@1` | `nix:try-ripgrep` | 用固定的 ripgrep 在内置文本中查找，预期得到 `2:ready: pika`。 | 同上。两项试用都不进入默认检查、模型建议或外部提案。 | `tryRipgrepUsers` | [工具试用](../guide/environments.md) |
+| `nix.try-ripgrep@1` | `nix:try-ripgrep` | 用固定的 ripgrep 在内置文本中查找，预期得到 `2:ready: pika`。 | 同上。试用操作都不进入默认检查、模型建议或外部提案。 | `tryRipgrepUsers` | [工具试用](../guide/environments.md) |
+| `nix.try-yq-go@1` | `nix:try-yq-go` | 用固定的 yq-go 从内置 YAML 读取 `.service.port`，预期得到 `8080`。 | 沿用离线沙箱。名单独立，默认不启用。二进制名为 `yq`，试用工具名为 `yq-go`。不进入默认检查、模型建议或外部提案。 | `tryYqGoUsers` | [工具试用](../guide/environments.md) |
 
 ### 受控修复
 

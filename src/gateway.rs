@@ -390,7 +390,7 @@ mod tests {
         })
         .to_string();
         assert!(decode(json.as_bytes()).is_ok());
-        for name in ["nix.try-jq", "nix.try-ripgrep"] {
+        for name in ["nix.try-jq", "nix.try-ripgrep", "nix.try-yq-go"] {
             let trial = json.replace("nixos.current-system", name);
             let (_, _, call) = decode(trial.as_bytes()).unwrap();
             assert_eq!(call.capability.name(), name);

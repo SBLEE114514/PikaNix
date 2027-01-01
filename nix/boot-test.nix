@@ -14,6 +14,7 @@ in
       imports = [ (import ./activation-guest.nix { inherit module candidate; }) ];
       virtualisation.useBootLoader = true;
       virtualisation.useEFIBoot = true;
+      virtualisation.fileSystems."/boot".options = [ "umask=0077" ];
       virtualisation.memorySize = 1024;
       boot.loader.systemd-boot.enable = true;
       boot.loader.efi.canTouchEfiVariables = true;
@@ -83,6 +84,9 @@ in
         machine.wait_for_unit("register-nix-paths.service")
         machine.wait_for_unit("pikanix-executor.service", user="alice")
         machine.wait_for_file("/run/user/1000/pikanix-executor.sock")
+        # The user executor must work without access to the ESP.
+        machine.succeed("test -s /boot/loader/random-seed && test -s /boot/loader/loader.conf")
+        machine.succeed(as_alice("test ! -r /boot/loader/random-seed && test ! -r /boot/loader/loader.conf"))
 
     def as_alice(command: str) -> str:
         return "su - alice -c " + shlex.quote("export XDG_RUNTIME_DIR=/run/user/1000; " + command)
@@ -443,6 +447,10 @@ in
         for index, row in enumerate(observations, 1):
             single = machine.succeed(as_alice(f"pikanix plan report --check {index} --json"))
             assert row["report"] == json.loads(single)
+            assert row["matches_candidate"]["boot_entry"] is None
+            targets = row["report"]["steps"][0]["finding"]
+            assert targets["kind"] == "boot_targets" and targets["candidate"] is None, targets
+            assert targets["booted_matches_running"] and targets["profile_matches_running"], targets
             assert row["critical_services_on_same_system"] and row["failed_services_on_same_system"]
             expected_states = {"inactive": 1, "running": 1} if index == 2 else {"running": 1}
             assert row["report"]["steps"][2]["finding"]["counts"] == expected_states

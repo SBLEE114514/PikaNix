@@ -27,6 +27,8 @@ pub(super) struct Policy {
     try_jq: Option<TrialPolicy>,
     #[serde(skip_serializing_if = "Option::is_none")]
     try_ripgrep: Option<TrialPolicy>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    try_yq_go: Option<TrialPolicy>,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -138,7 +140,11 @@ pub(super) fn parse_policy(bytes: &[u8]) -> Result<Policy> {
             "invalid critical service policy"
         );
     }
-    for (tool, trial) in [(Tool::Jq, &p.try_jq), (Tool::Ripgrep, &p.try_ripgrep)] {
+    for (tool, trial) in [
+        (Tool::Jq, &p.try_jq),
+        (Tool::Ripgrep, &p.try_ripgrep),
+        (Tool::YqGo, &p.try_yq_go),
+    ] {
         if let Some(t) = trial {
             ensure!(
                 valid_users(&t.users)
@@ -211,6 +217,7 @@ impl Policy {
                 let t = match tool {
                     Tool::Jq => &self.try_jq,
                     Tool::Ripgrep => &self.try_ripgrep,
+                    Tool::YqGo => &self.try_yq_go,
                 }
                 .as_ref()
                 .context("trial disabled by policy")?;

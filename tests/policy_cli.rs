@@ -28,6 +28,72 @@ fn create(s: &State) {
 }
 
 #[test]
+fn yq_rules_in_old_snapshots_are_rejected_and_fresh_rules_use_v10() {
+    let s = State::new();
+    s.ok(&[
+        "policy",
+        "set",
+        "nix.try-jq",
+        "--version",
+        "1",
+        "--decision",
+        "allow",
+    ]);
+    let mut state: Value = serde_json::from_slice(&fs::read(s.file()).unwrap()).unwrap();
+    assert_eq!(state["version"], 8);
+    for rule in state["policy"]["rules"].as_array_mut().unwrap() {
+        if rule["capability"] == "nix.try-jq" {
+            rule["capability"] = "nix.try-yq-go".into();
+            rule["resource"] = "nix:try-yq-go".into();
+        }
+    }
+    let forged = serde_json::to_vec(&state).unwrap();
+    fs::write(s.file(), &forged).unwrap();
+    for args in [
+        &["policy", "list"][..],
+        &["task", "list"][..],
+        &["status", "--all"][..],
+        &["policy", "remove", "nix.try-yq-go", "--version", "1"][..],
+    ] {
+        let out = s.cli(args).output().unwrap();
+        assert!(!out.status.success(), "{args:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("require v10"),
+            "{args:?}: {out:?}"
+        );
+        assert_eq!(fs::read(s.file()).unwrap(), forged);
+    }
+    let mut attempt = common::CREATE.to_vec();
+    attempt[5] = "nix:try-yq-go";
+    let out = s.cli(&attempt).output().unwrap();
+    assert!(!out.status.success(), "{out:?}");
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("require v10"),
+        "{out:?}"
+    );
+    assert_eq!(fs::read(s.file()).unwrap(), forged);
+
+    let fresh = State::new();
+    fresh.ok(&[
+        "policy",
+        "set",
+        "nix.try-yq-go",
+        "--version",
+        "1",
+        "--decision",
+        "allow",
+    ]);
+    let state: Value = serde_json::from_slice(&fs::read(fresh.file()).unwrap()).unwrap();
+    assert_eq!(state["version"], 10);
+    assert!(
+        fresh
+            .ok(&["policy", "list"])
+            .contains("nix.try-yq-go@1 nix:try-yq-go agent=any allow")
+    );
+    assert!(fresh.ok(&["status", "--all"]).contains("tryYqGoUsers"));
+}
+
+#[test]
 fn status_separates_manual_preferences_from_the_system_policy_and_agent_rules() {
     let s = State::new();
     s.ok(&[ALLOW, &["--agent", "pika"]].concat());

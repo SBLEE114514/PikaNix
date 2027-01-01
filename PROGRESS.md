@@ -1,37 +1,28 @@
-# PROGRESS
+# 开发进度
 
-> 这是进度锚点，不是文档。**每次会话结束前更新一次**，其他时候不要改。状态的事实来源是 [`docs/status.md`](./docs/status.md)，冲突以它为准。
+当前工作区包含 P13–P16 的本地实现和 P17 的研究记录。文档按 GitHub 快照 `b051fc3` 的结构维护。当前可用范围见[实现状态](./docs/status.md)，引入版本和持久格式见[版本与兼容](./docs/reference/compat.md)。
 
-## 已完成（可验收的单元）
+## 已有进展
 
-1. **9 项受管能力可用，逐项有精确范围**。验收方式：`nix run .# -- capability list` 输出九条 `能力名@版本 + scope`，与 [`docs/reference/capabilities.md`](./docs/reference/capabilities.md) 一致。
-2. **任务状态机与回执/核验分离**。验收方式：`cargo test --test progress_cli` 通过；其中 `task_needs_both_verification_and_explicit_acceptance` 覆盖 `Created → InProgress → NeedsReview → ReadyForAcceptance → Completed`。
-3. **检查组可以离线回看**。验收方式：`plan report --last --json` 输出 `kind=saved_check, schema=1`，含 `verified/pending/blocked` 三个计数，不需要执行器。
-4. **变更跟踪与跨重启核验**。验收方式：`plan track` 建基线、`plan report --change N --json` 输出 `saved_change`，四类字段（`boot`、`matches_candidate`、`running_matches_baseline`、`failed_services_on_same_system`）齐全。
-5. **管理员入口默认关闭**。验收方式：`nix/module.nix` 的 assertion 使 `enable=true` 但名单为空时执行器只装不授权；`nix flake check` 覆盖模块断言。
-6. **文档权威分工**。验收方式：[`docs/README.md`](./docs/README.md) 的「权威分工」表覆盖全部现行页面，状态/能力/版本/反例各有唯一归属页。
+- 单项检查可通过 `plan check --pick` 接续原任务。P13 的 `plan diff --previous` 按能力、版本及顺序选择上一组普通检查。
+- P14 的 `env which` 定位当前 PATH 命中的程序。P15 的 `plan why` 从已有导出读取引用链。
+- P16 新增受管的 yq-go 试用及显式声明采用。相关受管记录使用 v10，旧格式中的同名规则不能获得新授权。
+- P17 暂缓接入候选列举，继续显示 `reclaimable=unknown`。隔离来宾的实测范围见[空间研究](./docs/design/store-space-study.md)。
 
-> 说明：以上 6 条由 AI 依据代码与测试文件整理，**在当前环境没有运行过 `cargo test`**（沙箱无 cargo）。第一次在有工具链的机器上请先跑 `cargo test --workspace` 再确认这 6 条。
+## 本轮验证
 
-## 下一步
+| 检查 | 当前工作区结果 |
+| --- | --- |
+| Rust 格式、编译检查、构建和严格 Clippy | 通过。 |
+| `cargo test --workspace --locked` | 宿主与 Nix 发布构建各通过 410 项。 |
+| `python3 tools/check_docs.py ./target/debug/pikanix` | 42 份文档和 31 条回归测试引用通过检查。双语上手示例、只读计划、53 种命令形式和 10 项能力登记均已核对。 |
+| 本地操作走查与离线复验 | 临时状态目录中的手工任务走完四个预期状态。P13 复验 40 个历史锚点，P15 复验 80 张合成引用图。 |
+| yq-go 格式兼容 | 用支持九项能力的旧 CLI 和本轮构建复验 v8、v9 到 v10。旧格式中的同名规则被拒绝，备份匹配后可接续，旧程序拒绝读写 v10。 |
+| Flake 检查 | 完整命令因内存压力中止。同一源码快照的 7 个检查目标均已分项构建通过。 |
+| 工具环境与执行器 VM | 环境 VM 11 个场景通过，执行器 VM 22 个场景通过。 |
+| UEFI 启动 VM | 14 个场景通过，包括初始闭包核对、启动目标修改和恢复。 |
+| 临时激活 VM | 默认运行方式会因测试环境中的 Store 属主失败。用同一快照构建的驱动在项目既有的隔离 UID 映射下复跑，10 个场景通过。 |
 
-1. 在有 cargo 的机器上跑 `cargo test --workspace` 和 4 个 VM 测试，把 [`docs/status.md`](./docs/status.md) 的「验证依据」逐条打勾，或删掉不成立的条目。
-2. 决定坏案例要不要变成可运行测试（`tests/bad_plans.rs`）。现在的 [`docs/design/bad-plans.md`](./docs/design/bad-plans.md) 靠 8 条既有测试复现，够用但会随测试改名而失效。
-3. 加一个文档自检（相对链接 + 锚点），避免每次改标题就静默断链。
+Nix 初次打包在直接执行测试脚本夹具时遇到 `Text file busy`。两处对照步骤改由 `/bin/sh` 读取脚本，仍核对目标程序能写出标记和查询命令没有运行它。相关测试套件并行复跑 8 次均通过。
 
-## 未决问题
-
-- **术语双轨**：「临时切换」与「临时激活」并存（13 处 / 8 处），第二篇 ADR 之后的文档统一还没做。
-- **第 3 篇 ADR 缺依据**：`deny > ask > allow` 只用枚举序实现，弃选方案在代码里没有痕迹，写成 ADR 有一段会是重建的，暂不写。
-- **`docs/guide/diagnostics.md` 章节顺序**仍是「先讲怎么读结果、再讲怎么产生结果」，读者顺序反了，改动面较大，押后。
-- **中英 README 双份全文**：任何规则改动要写四遍，尚未定合并策略。
-
-## 我理解到哪了
-
-- 系统不判断"作业成功没成功"，它只保证**记录不撒谎**：回执是外部作业的说法，核验是我的判断，两者分开存，缺一个就是 `NeedsReview`。[待你确认：这条是不是你现在最不放心的地方]
-- `blocked` 不是错误码，是"系统拒绝替你决定"。判据只有四个：没核验 → `pending`；已结束没核验 → `closed_without_verification`；其余 → `blocked`。[待你确认：能否不看文档讲出这四个分支]
-- 授权不能复用：预览通过≠能执行，批准了也可能因为基线变了被拒，换了交接序号旧实例就永远进不来。[待你确认：这条我只看懂了 `check()` 一处，`reserve()` 那一段还没吃透]
-- 我现在能自己说清的只有状态机；执行器那一层（`src/application/execution.rs` 553 行）只能跟到 `check()`，后面的 `submit()` 与 `record()` 还没读。[待你确认：这是不是真实进度]
-- 坏案例里我最没把握的是 0008（声明 ≠ 可复现）：它不是代码问题，而是"证据能证明什么"的问题，我不确定该归到设计还是文档。[待你确认]
-
-> 来源：事实（代码、测试与 `docs/status.md` 的对应关系）+ 推断（「我理解到哪了」是依据你已提出的问题重建的草稿，每句已标 `[待你确认]`，请改成你自己的话）。
+[本地自检](./docs/design/minimal-checks.md)列出无需 Nix 的操作路径。[参与贡献](./README.zh-CN.md#参与贡献)列出文档命令和隔离来宾入口。旧的来宾结果只适用于各自的输入快照。
