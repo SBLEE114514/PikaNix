@@ -147,11 +147,13 @@ pub(crate) fn difference<'a>(before: &'a Facts, after: &'a Facts) -> Result<Diff
                 root: x,
                 store: p,
                 allocated: g,
+                ..
             },
             Facts::Space {
                 root: y,
                 store: q,
                 allocated: h,
+                ..
             },
         ) => Difference::Space {
             root: [*x, *y],

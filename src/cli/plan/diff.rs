@@ -754,6 +754,7 @@ mod tests {
             }),
             store: None,
             allocated,
+            gc_roots: None,
         };
         let text = render(&space(u128::MAX, Some(10)), &space(0, None));
         assert!(text.contains("340282366920938463463374607431768211455 -> 0"));

@@ -33,11 +33,11 @@
 - P6 E2 英文 README 首屏提供单命令只读演示 → `cargo run --quiet --locked -- plan check --preview` 在无策略的新账号下复核三项操作、许可和原样输出，不创建状态目录。
 - P3 [ADR 0003](./docs/adr/0003-diagnostic-evidence.md) 确定诊断观测的兼容边界 → 核对旧库只读、按需升级、原字节备份、中断恢复和回退条件。
 - P3 N2 本机失败服务详情显示结果、重启次数与主进程退出时间 → `cargo test --locked --test check_diff_cli service_` 核对旧记录、离线详情、脱敏摘要与中断备份。
+- P3 N1 空间详情按不同 Store 目标统计持久 GC 根，保留 `reclaimable=unknown` → `cargo test --locked --lib gc_roots` 和 `cargo test --locked --test check_diff_cli root` 核对去重、未知、零值、旧库直升和备份。
 
 ## 下一步
 
-- N2 的 CI 通过后实施 N1，仅统计可核实的持久 GC 根，保持 `reclaimable=unknown`。
-- N3 先提交软件来源查询 ADR，等待作者批准后再实现。禁止进入 P7。
+- N1 的 CI 通过后仅提交 N3 软件来源查询 ADR，等作者批准后再实现。禁止进入 P7。
 
 ## 未决问题
 
@@ -45,7 +45,7 @@
 
 ## 本轮验证
 
-N2 用 `cargo test --locked --lib failure_metrics` 核对数值缺失、身份错配和状态变化，在隔离执行器中对照 systemd 并核对 v10 备份。下表仅记录 P13–P17 的验证结果。
+N1 的隔离执行器验收核对两个系统根的去重、权限不足与悬空链接的保留。工作区测试另覆盖 v10 直接升 v12、v11 升级中断和对外摘要。下表仅记录 P13–P17 的验证结果。
 
 | 检查 | 当前工作区结果 |
 | --- | --- |

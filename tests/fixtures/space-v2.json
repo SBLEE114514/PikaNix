@@ -1,0 +1,10 @@
+{
+  "v2": {
+    "space": {
+      "root": {"total": "101", "available": "10"},
+      "store": {"total": "100", "available": "10"},
+      "allocated": "500",
+      "gc_roots": 0
+    }
+  }
+}

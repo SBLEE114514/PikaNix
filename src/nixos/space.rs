@@ -1,5 +1,6 @@
 //! Fixed, read-only disk diagnostics. A filesystem's usage includes data
 //! outside the Store. An inode's allocated blocks need not be reclaimable.
+mod roots;
 use crate::domain::evidence::{Capacity, Facts};
 use anyhow::{Result, ensure};
 use rustix::fs::{
@@ -30,7 +31,7 @@ fn capacity(total: u64, available: u64, unit: u64) -> Option<Capacity> {
 fn inspect_at(root: &Path, store: &Path, deadline: Instant, limit: usize) -> Result<Facts> {
     ensure!(Instant::now() < deadline, "space inspection expired");
     let fs = statvfs(root)?;
-    let root = capacity(fs.f_blocks, fs.f_bavail, fs.f_frsize);
+    let capacity_root = capacity(fs.f_blocks, fs.f_bavail, fs.f_frsize);
     let mut filesystem = None;
     let mut allocated = None;
     if let Ok(fd) = openat2(
@@ -56,11 +57,13 @@ fn inspect_at(root: &Path, store: &Path, deadline: Instant, limit: usize) -> Res
             allocated = Some(blocks * 512);
         }
     }
+    let gc_roots = roots::count(root, deadline);
     ensure!(Instant::now() < deadline, "space inspection expired");
     Ok(Facts::Space {
-        root,
+        root: capacity_root,
         store: filesystem,
         allocated,
+        gc_roots,
     })
 }
 
@@ -172,6 +175,7 @@ mod tests {
             root: Some(_),
             store: Some(_),
             allocated,
+            gc_roots: None,
         } = report
         else {
             panic!("missing filesystem capacity");
@@ -184,7 +188,8 @@ mod tests {
             Facts::Space {
                 root: Some(_),
                 store: Some(_),
-                allocated: None
+                allocated: None,
+                gc_roots: None
             }
         ));
         let bad = inspect_at(&root, &link, deadline, 10).unwrap();
@@ -193,7 +198,8 @@ mod tests {
             Facts::Space {
                 root: Some(_),
                 store: None,
-                allocated: None
+                allocated: None,
+                gc_roots: None
             }
         ));
         assert!(inspect_at(&root, &store, Instant::now(), 4).is_err());

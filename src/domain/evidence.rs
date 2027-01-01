@@ -2,6 +2,7 @@
 //! deliberately absent. Storage gives this vocabulary its own version.
 pub(crate) const MAX_FAILED_UNITS: usize = 10;
 pub(crate) const MAX_CRITICAL_UNITS: usize = 8;
+pub(crate) const MAX_GC_ROOTS: usize = 4096;
 
 use super::{action::Intent, capability::Capability};
 use anyhow::{Context, Result, ensure};
@@ -29,6 +30,7 @@ pub(crate) enum Facts {
         root: Option<Capacity>,
         store: Option<Capacity>,
         allocated: Option<u128>,
+        gc_roots: Option<usize>,
     },
     Restart {
         unit: String,
@@ -144,6 +146,16 @@ impl Capacity {
 }
 
 impl Facts {
+    pub(crate) fn has_gc_root_count(&self) -> bool {
+        matches!(
+            self,
+            Self::Space {
+                gc_roots: Some(_),
+                ..
+            }
+        )
+    }
+
     pub(crate) fn has_service_metrics(&self) -> bool {
         matches!(self, Self::FailedServices { units, .. } if units.iter().any(|(_, f)| f.has_metrics()))
     }
@@ -230,10 +242,21 @@ impl Facts {
                                 ))
                     })
             }
-            (Capability::Space, Self::Space { root, store, .. }) => root
-                .iter()
-                .chain(store)
-                .all(|c| c.total > 0 && c.available <= c.total),
+            (
+                Capability::Space,
+                Self::Space {
+                    root,
+                    store,
+                    gc_roots,
+                    ..
+                },
+            ) => {
+                gc_roots.is_none_or(|n| n <= MAX_GC_ROOTS)
+                    && root
+                        .iter()
+                        .chain(store)
+                        .all(|c| c.total > 0 && c.available <= c.total)
+            }
             (
                 Capability::Restart,
                 Self::Restart {
@@ -359,7 +382,8 @@ mod tests {
             !Facts::Space {
                 root: Some(invalid),
                 store: None,
-                allocated: None
+                allocated: None,
+                gc_roots: None,
             }
             .matches(Capability::Space, "system", false)
         );

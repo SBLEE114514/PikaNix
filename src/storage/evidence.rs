@@ -15,7 +15,17 @@ pub(super) enum RecordedFacts {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub(super) enum Details {
-    FailedServices { total: usize, units: Vec<Unit> },
+    FailedServices {
+        total: usize,
+        units: Vec<Unit>,
+    },
+    Space {
+        root: Option<Capacity>,
+        store: Option<Capacity>,
+        #[serde(with = "optional_bytes")]
+        allocated: Option<u128>,
+        gc_roots: usize,
+    },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -44,6 +54,17 @@ impl From<Facts> for RecordedFacts {
                         .collect(),
                 })
             }
+            Facts::Space {
+                root,
+                store,
+                allocated,
+                gc_roots: Some(gc_roots),
+            } => Self::V2(Details::Space {
+                root,
+                store,
+                allocated,
+                gc_roots,
+            }),
             other => Self::V1(other),
         }
     }
@@ -53,6 +74,17 @@ impl RecordedFacts {
     pub(super) fn decode(self) -> anyhow::Result<Facts> {
         match self {
             Self::V1(facts) => Ok(facts),
+            Self::V2(Details::Space {
+                root,
+                store,
+                allocated,
+                gc_roots,
+            }) => Ok(Facts::Space {
+                root,
+                store,
+                allocated,
+                gc_roots: Some(gc_roots),
+            }),
             Self::V2(Details::FailedServices { total, units }) => {
                 let facts = Facts::FailedServices {
                     total,
@@ -122,6 +154,8 @@ enum FactsV1 {
         store: Option<Capacity>,
         #[serde(with = "optional_bytes")]
         allocated: Option<u128>,
+        #[serde(skip)]
+        gc_roots: Option<usize>,
     },
     Restart {
         unit: String,
@@ -289,6 +323,7 @@ mod tests {
             }),
             store: None,
             allocated: Some(bytes),
+            gc_roots: None,
         };
         let record = RecordedFacts::V1(facts.clone());
         let json = serde_json::to_vec(&record).unwrap();

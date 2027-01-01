@@ -215,6 +215,13 @@ impl Host for TestHost<'_> {
                 total: 0,
                 units: Vec::new(),
             })
+        } else if rule.capability == Capability::Space {
+            Report::Facts(Facts::Space {
+                root: None,
+                store: None,
+                allocated: None,
+                gc_roots: Some(0),
+            })
         } else if rule.capability == Capability::CriticalServices {
             use crate::domain::evidence::CriticalState;
             Report::Facts(Facts::CriticalServices {
@@ -238,6 +245,34 @@ impl Host for TestHost<'_> {
             }
         })
     }
+}
+
+#[test]
+fn zero_gc_roots_upgrade_v10_directly_and_preserve_the_reserved_operation() {
+    use crate::domain::capability::Tool;
+    let f = Fixture::for_cap(false, Capability::Space);
+    f.store
+        .set_rule(Capability::Trial(Tool::YqGo), None, Some(Decision::Deny))
+        .unwrap();
+    let path = f.root.join("tasks.json");
+    let pending = Cell::new(Vec::new());
+    let mut host = TestHost::new(&f);
+    host.after_start = Some(Box::new(|| pending.set(fs::read(&path).unwrap())));
+    f.approve(1, 0, Capability::Space, &host).unwrap();
+    f.run(&host).unwrap();
+    assert_eq!(
+        fs::read(f.root.join("tasks.v10.json.bak")).unwrap(),
+        pending.take()
+    );
+    assert!(!f.root.join("tasks.v11.json.bak").exists());
+    let data: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(data["version"], 12);
+    assert_eq!(
+        data["tasks"][0]["progress"]["actions"][0]["execution"]["facts"]["v2"]["space"]["gc_roots"],
+        0
+    );
+    assert_eq!(f.task().actions.len(), 1);
+    assert_eq!(host.calls.get(), 1);
 }
 
 #[test]

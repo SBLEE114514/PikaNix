@@ -222,7 +222,9 @@ impl Capability {
             Self::CriticalServices => {
                 "Check the states of up to eight system services selected by the running NixOS configuration, without reading logs"
             }
-            Self::Space => "Check disk space and estimate Store usage without removing anything",
+            Self::Space => {
+                "Check disk space, estimate Store usage and count GC roots without cleanup"
+            }
             Self::Restart => {
                 "Restart the pinned user service once, interrupting its work, and check its new invocation"
             }

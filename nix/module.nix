@@ -180,7 +180,7 @@ in
         .service. The executor reads only identity, load and activity states.
       '';
     };
-    spaceReaders = uidList "Local user IDs allowed to inspect filesystem and Nix Store usage.";
+    spaceReaders = uidList "Local user IDs allowed to inspect filesystem usage, Store usage and persistent GC root counts.";
     restartUsers = uidList "Local user IDs allowed to restart the specified user service.";
     restartUnit = lib.mkOption {
       type = lib.types.nullOr lib.types.str;

@@ -163,7 +163,11 @@ criticalServices = [ "sshd.service" "systemd-journald.service" ];
 
 系统代际检查读取 `/run/booted-system`、`/run/current-system` 和 `/nix/var/nix/profiles/system`。若能读到符合要求的 systemd-boot 条目，优先列出 EFI 一次性选择，缺少一次性变量时再查 `/boot/loader/loader.conf` 的精确默认项。固件选择、实际启动分区和人工覆盖无法由这些证据确定，因此下次实际启动目标仍标为 `unknown`。常见的受限启动分区可能只返回未知。不要为了诊断扩大启动分区的读取权限。
 
-Store 占用按已分配的块数估算，硬链接去重，不跟随符号链接。最多扫描 30 万项、32 层目录，遍历预算最多一秒，在元数据调用之间检查。扫描期间的并发写入、压缩和共享物理块都会影响估算。可回收量另列为 `reclaimable=unknown`，本版不分析 GC 根，也不做垃圾回收。
+Store 占用按已分配的块数估算，硬链接去重，不跟随符号链接。最多扫描 30 万项、32 层目录，遍历预算最多一秒，在元数据调用之间检查。扫描期间的并发写入、压缩和共享物理块都会影响估算。可回收量始终为 `reclaimable=unknown`。检查不会运行 GC 或删除悬空链接。
+
+本机详情里的 `gc_roots` 统计 `/nix/var/nix/gcroots` 下指向不同 Store 对象的持久根。两个链接指向同一对象时计一个。只核对直接指向现有 Store 对象的链接，以及经 `/run/current-system` 和 `/run/booted-system` 指向这些对象的链接。计数基于文件系统，不查 Nix 数据库，不涵盖独立的 profiles 目录、运行进程和临时根，无法据此推算可回收字节。
+
+只有完整确认范围内没有根才显示 `gc_roots=0`。两轮扫描各限 4096 项、16 层，共用最多 250 毫秒的预算。旧记录、权限不足、其他间接根、悬空链接、超限或两轮观测不一致时显示 `gc_roots=unknown`。本地仅保存计数，`plan report --json` 仍只给出两处空间是否低于阈值。
 
 ## 脚本与计划
 

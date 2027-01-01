@@ -445,6 +445,19 @@
 
     with subtest("space diagnosis distinguishes available and reclaimable space"):
         space = diagnostic("nix.store-space")
+        targets = machine.succeed("readlink /run/booted-system /run/current-system").splitlines()
+        assert len(targets) == 2 and f"gc_roots={len(set(targets))} | reclaimable=unknown" in space, space
+        assert json.loads(machine.succeed(f"cat {tasks_file}"))["version"] == 12
+        backup = tasks_file.removesuffix(".json") + ".v11.json.bak"
+        assert json.loads(machine.succeed(f"cat {backup}"))["version"] == 11
+        private = "/nix/var/nix/gcroots/test-private"
+        machine.succeed(f"mkdir -m 0700 {private}")
+        assert "gc_roots=unknown" in diagnostic("nix.store-space")
+        machine.succeed(f"rmdir {private}")
+        stale = "/nix/var/nix/gcroots/auto/test-dangling"
+        machine.succeed(f"mkdir -p /nix/var/nix/gcroots/auto && ln -s /missing-target {stale}")
+        assert "gc_roots=unknown" in diagnostic("nix.store-space")
+        machine.succeed(f"test -L {stale}")
         assert re.search(r"Filesystem / total=[0-9]+ B available=[0-9]+ B", space), space
         assert "Filesystem /nix/store" in space and "reclaimable=unknown" in space, space
 

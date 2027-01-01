@@ -245,10 +245,8 @@ fn group_findings_show_typed_observations_before_details_without_live_queries() 
     assert_eq!(bytes, fs::read(s.file()).unwrap());
 }
 
-#[test]
-fn group_findings_do_not_round_up_low_capacity_or_claim_cleanup_savings() {
-    let s = State::new();
-    let mut data = verified_groups(&s);
+fn space_group(s: &State) -> Value {
+    let mut data = verified_groups(s);
     let space = &mut data["tasks"][4];
     space["scope"] = "nix:store-space".into();
     let action = &mut space["progress"]["actions"][0];
@@ -261,6 +259,13 @@ fn group_findings_do_not_round_up_low_capacity_or_claim_cleanup_savings() {
     }});
     action["execution"]["facts"]["v1"] = facts;
     data["checks"][1]["steps"][1]["capability"] = "nix.store-space".into();
+    data
+}
+
+#[test]
+fn group_findings_do_not_round_up_low_capacity_or_claim_cleanup_savings() {
+    let s = State::new();
+    let data = space_group(&s);
     let bytes = save(&s, &data);
     let text = s.ok(&["status"]);
     let summary: Value =
@@ -1004,12 +1009,23 @@ fn failed_service_details_are_versioned_local_and_preserved_on_edit() {
 
 #[test]
 fn interrupted_service_upgrade_reuses_only_a_matching_v10_backup() {
+    interrupted_diagnostic_upgrade(10);
+}
+
+#[test]
+fn interrupted_root_count_upgrade_reuses_only_a_matching_v11_backup() {
+    interrupted_diagnostic_upgrade(11);
+}
+
+fn interrupted_diagnostic_upgrade(version: u32) {
     let s = State::new();
     let mut data = verified_groups(&s);
-    data["version"] = 10.into();
+    data["version"] = version.into();
     data["declarations"] = json!([]);
     let bytes = save(&s, &data);
-    let backup = s.file().with_file_name("tasks.v10.json.bak");
+    let backup = s
+        .file()
+        .with_file_name(format!("tasks.v{version}.json.bak"));
     fs::copy(s.file(), &backup).unwrap();
     fs::write(&backup, b"changed").unwrap();
     s.fails(common::CREATE);
@@ -1018,10 +1034,57 @@ fn interrupted_service_upgrade_reuses_only_a_matching_v10_backup() {
     fs::write(&backup, &bytes).unwrap();
     s.ok(common::CREATE);
     let upgraded: Value = serde_json::from_slice(&fs::read(s.file()).unwrap()).unwrap();
-    assert_eq!(upgraded["version"], 11);
+    assert_eq!(upgraded["version"], version + 1);
     assert_eq!(upgraded["tasks"].as_array().unwrap().len(), 6);
     assert_eq!(bytes, fs::read(&backup).unwrap());
     fs::remove_file(s.file()).unwrap();
     s.fails(common::CREATE);
     assert!(!s.file().exists());
+}
+
+#[test]
+fn gc_roots_keep_unknown_distinct_from_zero_and_stay_out_of_json() {
+    let s = State::new();
+    let mut data = space_group(&s);
+    let legacy = save(&s, &data);
+    let show = ["action", "show", "5", "inspect"];
+    let report = ["plan", "report", "--last", "--json"];
+    let public = s.ok(&report);
+    assert!(
+        s.ok(&show)
+            .contains("gc_roots=unknown | reclaimable=unknown")
+    );
+    assert_eq!(fs::read(s.file()).unwrap(), legacy);
+
+    let facts = &mut data["tasks"][4]["progress"]["actions"][0]["execution"]["facts"];
+    *facts = serde_json::from_str(include_str!("fixtures/space-v2.json")).unwrap();
+    let path = "/tasks/4/progress/actions/0/execution/facts/v2/space/gc_roots";
+    data["declarations"] = json!([]);
+    for version in [10, 11] {
+        data["version"] = version.into();
+        let forged = save(&s, &data);
+        s.fails(&show);
+        s.fails(common::CREATE);
+        assert_eq!(fs::read(s.file()).unwrap(), forged);
+    }
+    data["version"] = 12.into();
+    for count in [0, 3] {
+        *data.pointer_mut(path).unwrap() = count.into();
+        save(&s, &data);
+        let detail = format!("estimate=500 B | gc_roots={count} | reclaimable=unknown");
+        assert!(s.ok(&show).contains(&detail));
+        assert!(s.ok(&["plan", "report", "--last"]).contains(&detail));
+        assert_eq!(public, s.ok(&report));
+        s.ok(common::CREATE);
+        let saved: Value = serde_json::from_slice(&fs::read(s.file()).unwrap()).unwrap();
+        assert_eq!(saved["version"], 12);
+        assert_eq!(saved["tasks"][4], data["tasks"][4]);
+    }
+    for bad in [Value::Null, json!("1"), json!(-1), json!(4097)] {
+        *data.pointer_mut(path).unwrap() = bad;
+        let malformed = save(&s, &data);
+        s.fails(&show);
+        s.fails(common::CREATE);
+        assert_eq!(fs::read(s.file()).unwrap(), malformed);
+    }
 }

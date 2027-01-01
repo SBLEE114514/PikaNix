@@ -148,12 +148,14 @@ fn body(baseline: &str, facts: &Facts) -> String {
             root,
             store,
             allocated,
+            gc_roots,
         } => {
             let root = capacity(root.as_ref());
             let store = capacity(store.as_ref());
             let estimate = allocated.map_or_else(|| "unknown".into(), |n| format!("{n} B"));
+            let roots = gc_roots.map_or_else(|| "unknown".into(), |n| n.to_string());
             format!(
-                "Filesystem / {root} | Filesystem /nix/store {store} | Store allocated estimate={estimate} | reclaimable=unknown"
+                "Filesystem / {root} | Filesystem /nix/store {store} | Store allocated estimate={estimate} | gc_roots={roots} | reclaimable=unknown"
             )
         }
         Facts::Trial { output, sample } => match sample {
@@ -314,6 +316,7 @@ mod tests {
             }),
             store: None,
             allocated: None,
+            gc_roots: None,
         };
         let available = summary("a", &boundary);
         assert!(!available.contains("Less than 10%"));
@@ -325,6 +328,7 @@ mod tests {
             }),
             store: None,
             allocated: None,
+            gc_roots: None,
         };
         assert!(summary("a", &root_low).contains("Less than 10%"));
         let low = Facts::Space {
@@ -334,10 +338,11 @@ mod tests {
                 available: 9,
             }),
             allocated: Some(512),
+            gc_roots: Some(0),
         };
         assert_eq!(
             detail("a", &low),
-            "running=a | Filesystem / unknown | Filesystem /nix/store total=100 B available=9 B low-space=yes | Store allocated estimate=512 B | reclaimable=unknown"
+            "running=a | Filesystem / unknown | Filesystem /nix/store total=100 B available=9 B low-space=yes | Store allocated estimate=512 B | gc_roots=0 | reclaimable=unknown"
         );
         let warning = summary("a", &low);
         assert!(warning.contains("Less than 10%") && warning.contains("reclaimable=unknown"));
