@@ -24,6 +24,8 @@ pikanix env try jq
 
 按提示核对任务号、操作和固定的 Store 路径。默认输入 `yes` 批准一次，已有匹配的长期允许规则时可免去询问。工具使用不同的权限。试用会保存本地任务和观察结果，默认不分配 Agent。
 
+两项试用能力与各自的模块选项登记在[能力登记表](../reference/capabilities.md)。
+
 | 命令 | 受管能力 | 固定示例和预期结果 |
 | --- | --- | --- |
 | `pikanix env try jq` | `nix.try-jq@1` | 从内置 JSON 中取出已就绪的名字，得到 `pika` |

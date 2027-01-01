@@ -144,17 +144,7 @@ pikanix plan check
 
 [NixOS 模块](./nix/module.nix)默认关闭。管理员按操作分别配置允许使用的本地用户 ID。启用 Nix Flakes 后，在仓库根目录运行 `nix run .# -- capability list` 就能查看能力列表，无需启动执行器。
 
-| 能力与版本 | 任务的精确范围 | 作用与限制 |
-| --- | --- | --- |
-| `nixos.system-generations@1` | `nixos:system-generations` | 对比本次启动的系统、当前运行系统和系统配置档。下次实际启动目标可能仍为未知。 |
-| `systemd.failed-services@1` | `systemd:failed-services` | 列出失败的系统服务和可读到的结果码，不采集服务日志。 |
-| `systemd.critical-services@1` | `systemd:critical-services` | 核对管理员指定的最多八个系统服务。用 `plan check systemd.critical-services@1` 单独检查。 |
-| `nix.store-space@1` | `nix:store-space` | 查看文件系统容量、估算 Store 占用，不清理文件。 |
-| `nixos.current-system@1` | `nixos:current-system` | 核验当前运行系统在 Nix Store 中的路径。 |
-| `nix.build-probe@1` | `nix:probe` | 构建或复用固定的本地探针，核验输出、来源派生及内容。仅限测试配方，无法构建任意项目。 |
-| `nix.try-jq@1` | `nix:try-jq` | 用固定版本的 jq 筛选内置 JSON。 |
-| `nix.try-ripgrep@1` | `nix:try-ripgrep` | 用固定版本的 ripgrep 在内置文本中查找匹配行。 |
-| `systemd.restart-user-service@1` | `systemd:restart-user-service` | 重启一个预先指定的**用户服务**，核实新实例已在运行。 |
+九项能力的名称、版本、精确范围、效果、限制和模块选项统一登记在[能力登记表](./docs/reference/capabilities.md)。默认 `plan check` 只包含系统代际、失败的系统服务和磁盘空间三项；其余可选检查、固定探针、工具试用和用户服务重启写在各自的操作指南里。
 
 > [!WARNING]
 > 重启服务可能中断工作或改变应用数据。每次都需按任务单独批准并明确指定单元名，长期允许规则不能代替批准。诊断中列出的系统服务不属于这项修复的范围。
@@ -201,7 +191,7 @@ pikanix plan check
 
 ## 设计理念
 
-PikaNix 直接复用 NixOS 模块、Nix Store、派生、Flake 和系统代际。[架构草案](./docs/design/architecture.md)希望让用户直接选择操作或采纳 Agent 建议时，都能沿用同一组任务、授权与恢复记录。下图展示目标架构，包含规划中的桌面入口。
+PikaNix 直接复用 NixOS 模块、Nix Store、派生、Flake 和系统代际。[架构草案](./docs/design/architecture.md)希望让用户直接选择操作或采纳 Agent 建议时，都能沿用同一组任务、授权与恢复记录；哪些部分已经可用见[实现状态](./docs/status.md)。下图展示目标架构，包含规划中的桌面入口。
 
 ```mermaid
 flowchart TD
@@ -239,11 +229,12 @@ flowchart TD
 
 ## 文档导航
 
-[完整文档索引](./docs/README.md)按任务列出使用步骤、权限要求和恢复入口。
+[完整文档索引](./docs/README.md)说明每个主题由哪一页负责，并按角色列出使用步骤、权限要求和恢复入口。
 
+- **现在能做什么** · [实现状态](./docs/status.md) · [能力登记表](./docs/reference/capabilities.md) · [版本与兼容](./docs/reference/compat.md)
 - **日常使用** · [系统检查](./docs/guide/diagnostics.md) · [计划与工作流](./docs/guide/plans.md) · [工具试用](./docs/guide/environments.md)
 - **系统变更** · [预览与核验](./docs/system/changes.md) · [临时激活](./docs/system/activation.md) · [启动与回退](./docs/system/boot.md)
-- **设计与维护** · [架构草案](./docs/design/architecture.md) · [任务记录与迁移](./docs/guide/tasks.md#升级备份和回退)
+- **设计与维护** · [架构草案](./docs/design/architecture.md) · [反例集](./docs/design/anti-patterns.md) · [任务记录与迁移](./docs/guide/tasks.md#升级备份和回退)
 
 ## 参与贡献
 
