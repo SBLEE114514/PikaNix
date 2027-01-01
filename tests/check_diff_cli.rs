@@ -851,3 +851,83 @@ fn candidate_uses_only_second_groups_verified_generation_and_separates_boot_from
     let bad = s.cli(&args).output().unwrap();
     assert!(!bad.status.success() && bad.stdout.is_empty());
 }
+
+fn status_header(s: &State) -> String {
+    s.ok(&["status"])
+        .lines()
+        .take(3)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[test]
+fn status_counts_nothing_before_the_first_saved_check() {
+    let s = State::new();
+    let empty = "Steps with issues: 0\nSteps without issues: 0\nSteps with unknowns: 0";
+    assert_eq!(status_header(&s), empty);
+    assert!(!s.file().parent().unwrap().exists());
+    s.ok(common::CREATE);
+    assert_eq!(status_header(&s), empty);
+}
+
+#[test]
+fn status_counts_only_the_latest_check_and_distinguishes_verification_from_health() {
+    let s = State::new();
+    let mut data = verified_groups(&s);
+    // Both verified, but a service failed and the boot candidate is absent.
+    save(&s, &data);
+    assert_eq!(
+        status_header(&s),
+        "Steps with issues: 1\nSteps without issues: 0\nSteps with unknowns: 1"
+    );
+    let progress = legacy_progress();
+    observe_task(
+        &mut data["tasks"][3],
+        &progress,
+        "systemd.failed-services",
+        failed_services_facts(&[]),
+    );
+    let action = &mut data["tasks"][4]["progress"]["actions"][0];
+    action["execution"]["facts"]["v1"]["generations"]["candidate"] =
+        json!(["one-shot", action["baseline"]]);
+    let bytes = save(&s, &data);
+    let clear = "Steps with issues: 0\nSteps without issues: 2\nSteps with unknowns: 0";
+    assert_eq!(status_header(&s), clear);
+    assert!(s.ok(&["status", "--all"]).starts_with(clear));
+    assert_eq!(fs::read(s.file()).unwrap(), bytes);
+}
+
+#[test]
+fn status_preserves_gaps_alongside_known_issues_and_skipped_steps() {
+    let s = State::new();
+    let mut data = grouped(
+        &s,
+        &[&[
+            "nix.store-space@1",
+            "nixos.system-generations@1",
+            "systemd.failed-services@1",
+            "nixos.current-system@1",
+        ]],
+    );
+    let progress = legacy_progress();
+    observe_task(
+        &mut data["tasks"][1],
+        &progress,
+        "nix.store-space",
+        json!({"space":{"root":{"total":"101","available":"10"},"store":null,"allocated":null}}),
+    );
+    data["tasks"][2]["progress"] = progress.clone();
+    data["tasks"][2]["status"] = "ReadyForAcceptance".into();
+    observe_task(
+        &mut data["tasks"][3],
+        &progress,
+        "systemd.failed-services",
+        failed_services_facts(&[]),
+    );
+    let bytes = save(&s, &data);
+    assert_eq!(
+        status_header(&s),
+        "Steps with issues: 1\nSteps without issues: 1\nSteps with unknowns: 3"
+    );
+    assert_eq!(fs::read(s.file()).unwrap(), bytes);
+}

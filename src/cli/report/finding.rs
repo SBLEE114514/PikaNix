@@ -3,10 +3,17 @@
 use super::{matches_running, source_name, state_code};
 use crate::domain::{
     capability::Capability,
-    evidence::{BootSource, Capacity, Facts, system_output},
+    evidence::{BootSource, Capacity, CriticalState, Facts, system_output},
 };
 use serde::{Serialize, Serializer};
 use std::collections::BTreeMap;
+
+// A step can expose both a problem and a gap in the evidence.
+#[derive(Clone, Copy, Default)]
+pub(in crate::cli) struct Assessment {
+    issue: bool,
+    unknown: bool,
+}
 
 #[derive(Serialize)]
 pub(in crate::cli) struct Candidate {
@@ -39,6 +46,8 @@ pub(in crate::cli) enum Finding {
     },
     CriticalServices {
         counts: BTreeMap<&'static str, usize>,
+        #[serde(skip)]
+        assessment: Assessment,
     },
     Space {
         root_below_ten_percent: Option<bool>,
@@ -82,11 +91,18 @@ impl Finding {
                 unlisted: total - units.len(),
             },
             Facts::CriticalServices { units } => {
+                use CriticalState::*;
                 let mut counts = BTreeMap::new();
+                let mut assessment = Assessment::default();
                 for (_, state) in units {
                     *counts.entry(state_code(*state)).or_insert(0) += 1;
+                    match state {
+                        Running | Exited => {}
+                        Inactive | Failed | Missing | Masked => assessment.issue = true,
+                        Changing | Unknown => assessment.unknown = true,
+                    }
                 }
-                Self::CriticalServices { counts }
+                Self::CriticalServices { counts, assessment }
             }
             Facts::Space { root, store, .. } => Self::Space {
                 root_below_ten_percent: root.as_ref().map(Capacity::low),
@@ -96,6 +112,63 @@ impl Finding {
                 Self::Unverified
             }
         }
+    }
+
+    fn assessment(&self) -> Assessment {
+        match self {
+            Self::Unverified | Self::LegacyText => Assessment {
+                issue: false,
+                unknown: true,
+            },
+            Self::RunningSystem => Assessment::default(),
+            Self::BootTargets {
+                booted_matches_running,
+                profile_matches_running,
+                candidate,
+            } => {
+                let targets = [
+                    *booted_matches_running,
+                    *profile_matches_running,
+                    candidate.as_ref().map(|c| c.matches_running),
+                ];
+                Assessment {
+                    issue: targets.contains(&Some(false)),
+                    unknown: targets.contains(&None),
+                }
+            }
+            Self::FailedServices { total, .. } => Assessment {
+                issue: *total > 0,
+                unknown: false,
+            },
+            Self::CriticalServices { assessment, .. } => *assessment,
+            Self::Space {
+                root_below_ten_percent,
+                store_below_ten_percent,
+            } => {
+                let low = [*root_below_ten_percent, *store_below_ten_percent];
+                Assessment {
+                    issue: low.contains(&Some(true)),
+                    unknown: low.contains(&None),
+                }
+            }
+        }
+    }
+
+    pub(in crate::cli) fn write_counts(
+        out: &mut impl std::io::Write,
+        findings: &[Self],
+    ) -> std::io::Result<()> {
+        let (mut issues, mut clear, mut unknowns) = (0, 0, 0);
+        for finding in findings {
+            let Assessment { issue, unknown } = finding.assessment();
+            issues += usize::from(issue);
+            unknowns += usize::from(unknown);
+            clear += usize::from(!issue && !unknown);
+        }
+        writeln!(
+            out,
+            "Steps with issues: {issues}\nSteps without issues: {clear}\nSteps with unknowns: {unknowns}"
+        )
     }
 
     pub(in crate::cli) fn text(&self, cap: Capability) -> String {
@@ -150,7 +223,7 @@ impl Finding {
                 }
                 summary
             }
-            Self::CriticalServices { counts } => {
+            Self::CriticalServices { counts, .. } => {
                 let states = counts
                     .iter()
                     .map(|(s, n)| format!("{n} {s}"))
@@ -198,6 +271,7 @@ mod tests {
         .collect();
         let facts = Facts::CriticalServices { units };
         let saved = Finding::read(Capability::CriticalServices, Some((SYSTEM, Some(&facts))));
+        assert!(saved.assessment().issue && saved.assessment().unknown);
         assert_eq!(
             to_value(saved).unwrap(),
             json!({
@@ -207,6 +281,31 @@ mod tests {
                 }
             })
         );
+    }
+
+    #[test]
+    fn critical_service_counts_describe_systemd_states_only() {
+        for (state, issue, unknown) in [
+            (Running, false, false),
+            (Exited, false, false),
+            (Inactive, true, false),
+            (Failed, true, false),
+            (Missing, true, false),
+            (Masked, true, false),
+            (Changing, false, true),
+            (Unknown, false, true),
+        ] {
+            let facts = Facts::CriticalServices {
+                units: vec![("demo.service".into(), state)],
+            };
+            let saved = Finding::read(Capability::CriticalServices, Some((SYSTEM, Some(&facts))));
+            let result = saved.assessment();
+            assert_eq!(
+                (result.issue, result.unknown),
+                (issue, unknown),
+                "{state:?}"
+            );
+        }
     }
 
     #[test]

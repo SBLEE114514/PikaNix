@@ -342,10 +342,10 @@ pub(in crate::cli) fn overview(
     denied: impl Fn(Capability) -> bool,
 ) -> Result<bool> {
     let Some(snapshot) = snapshot.filter(|s| !s.checks.is_empty()) else {
+        Finding::write_counts(out, &[])?;
         writeln!(out, "No saved checks.")?;
         return Ok(false);
     };
-    writeln!(out, "Saved progress (historical observations)")?;
     let boot = std::cell::LazyCell::new(|| crate::nixos::boot_id().ok());
     for (index, group) in snapshot.checks.iter().rev().enumerate() {
         let saved = Check::read(snapshot, group)?;
@@ -364,6 +364,10 @@ pub(in crate::cli) fn overview(
             && saved.pending.iter().all(|(_, cap)| denied(*cap));
         if index > 0 && all_denied && saved.blocked == 0 {
             continue;
+        }
+        if index == 0 {
+            Finding::write_counts(out, &saved.observations().0)?;
+            writeln!(out, "Saved progress (historical observations)")?;
         }
         saved.progress(out)?;
         if index == 0 {
