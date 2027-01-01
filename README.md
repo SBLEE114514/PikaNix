@@ -150,6 +150,8 @@ Run `pikanix plan report --change 1` to review one change across runtime trials,
 
 With [tool trials enabled](./docs/guide/environments.md), run `pikanix env try jq`, `pikanix env try ripgrep` or `pikanix env try yq-go` in a terminal. An offline sandbox runs a built-in example. The result includes a command for opening your own ordinary shell with that exact tool.
 
+For yq-go, an administrator must add your UID to `services.pikanix.tryYqGoUsers`. To read a saved yq-go declaration, the trusted configuration must also set `includeYqGo = true` when calling `lib.environment`. [Adopting declarations](./docs/guide/environments.md#由配置采用声明)
+
 In a terminal in your configuration directory, run `pikanix env keep 1`, replacing `1` with the trial task number. Choose `temporary` to finish without saving, or select `project`, `user` or `system` to preview a declaration. Scripts must specify a scope such as `--scope project`. Adding `--apply` asks to save **one new declaration**. A trusted Nix configuration can read it through `lib.environment`. Installation and activation are separate steps. Use `pikanix env verify 2` with the new declaration task number to check the original write receipt, declaration file and available executable separately.
 
 Use `pikanix env history` to find trial and declaration numbers, or `pikanix env history jq` to see just jq. Open `pikanix env show 1` for trial details and the original directories. In each directory, `pikanix env reconcile --here` checks all recorded declarations. Use `pikanix env verify --here` to check executable paths as well. Neither command retries a write.
