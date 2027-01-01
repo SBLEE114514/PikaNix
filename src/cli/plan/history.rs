@@ -468,6 +468,37 @@ pub(super) fn matching<'a>(
     Ok(None)
 }
 
+pub(super) fn preview_operation(
+    out: &mut impl Write,
+    store: &Store,
+    cap: Capability,
+) -> Result<()> {
+    if cap.read_only() {
+        return preview_check(out, store, &[cap], true);
+    }
+    let saved = store.existing_snapshot()?;
+    let access = crate::nixos::permitted_capabilities().ok();
+    writeln!(out, "Preview only. No task, approval or operation started.")?;
+    super::preview(out, &[cap])?;
+    preview_permission(out, saved.as_ref(), access.as_deref(), cap)
+}
+
+fn preview_permission(
+    out: &mut impl Write,
+    saved: Option<&PlanningSnapshot>,
+    access: Option<&[Capability]>,
+    cap: Capability,
+) -> Result<()> {
+    let rules = saved.map_or(&[][..], |s| s.rules.as_slice());
+    writeln!(
+        out,
+        "  NixOS: {}   Manual: {}",
+        crate::cli::capability::permission(access, cap),
+        crate::domain::policy::preference_for(rules, None, cap).name()
+    )?;
+    Ok(())
+}
+
 pub(super) fn preview_check(
     out: &mut impl Write,
     store: &Store,
@@ -503,7 +534,6 @@ pub(super) fn preview_check(
         "Read-only. Results would be saved locally. Access and approval are checked again at execution."
     )?;
     let access = crate::nixos::permitted_capabilities().ok();
-    let rules = snapshot.as_ref().map_or(&[][..], |s| s.rules.as_slice());
     for (index, &cap) in caps.iter().enumerate() {
         writeln!(
             out,
@@ -520,12 +550,7 @@ pub(super) fn preview_check(
                 continue;
             }
         }
-        writeln!(
-            out,
-            "  NixOS: {}   Manual: {}",
-            crate::cli::capability::permission(access.as_deref(), cap),
-            crate::domain::policy::preference_for(rules, None, cap).name()
-        )?;
+        preview_permission(out, snapshot.as_ref(), access.as_deref(), cap)?;
     }
     Ok(())
 }

@@ -123,3 +123,51 @@ fn unreadable_history_is_not_an_empty_dashboard() {
     assert!(String::from_utf8_lossy(&output.stderr).contains("invalid tasks.json"));
     assert_eq!(fs::read(state.file()).unwrap(), b"broken");
 }
+
+#[test]
+fn operation_frames_cover_the_registry_and_never_create_or_authorize_work() {
+    let state = State::new();
+    let menu = state.ok(&["tui", "--once", "--plain", "--operations"]);
+    for entry in state.ok(&["capability", "list"]).lines() {
+        let fields: Vec<_> = entry.split('\t').collect();
+        let pin = format!("{}@{}", fields[0], fields[1]);
+        assert!(menu.contains(&pin), "{menu}");
+        let frame = state.ok(&["tui", "--once", "--plain", "--preview", &pin]);
+        for expected in [
+            "Preview only",
+            &pin,
+            fields[2],
+            fields[3],
+            "NixOS:",
+            "Manual: ask",
+        ] {
+            assert!(frame.contains(expected), "missing {expected} in {frame}");
+        }
+        assert!(!frame.contains("Type yes") && !frame.contains('\x1b'));
+    }
+    for bad in ["nix.store-space", "nix.store-space@9", "other@1"] {
+        state.fails(&["tui", "--once", "--preview", bad]);
+    }
+    assert!(!state.file().parent().unwrap().exists());
+}
+
+#[test]
+fn selected_check_uses_the_same_preview_and_manual_decision_as_the_cli() {
+    let state = State::new();
+    state.ok(&[
+        "policy",
+        "set",
+        "nix.store-space",
+        "--version",
+        "1",
+        "--decision",
+        "deny",
+    ]);
+    let saved = fs::read(state.file()).unwrap();
+    let pin = "nix.store-space@1";
+    let expected = state.ok(&["plan", "check", "--reuse", "--preview", pin]);
+    let frame = state.ok(&["tui", "--preview", pin]);
+    assert_eq!(frame, expected);
+    assert!(frame.contains("Manual: deny"), "{frame}");
+    assert_eq!(fs::read(state.file()).unwrap(), saved);
+}

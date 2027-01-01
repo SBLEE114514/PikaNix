@@ -1,6 +1,7 @@
 use super::{change, check, history, verify};
 use crate::{
     application::plan::tracking::Phase,
+    cli::capability::REGISTRY,
     domain::{
         action::Outcome,
         task::{Change, Control, Status, Task},
@@ -16,38 +17,56 @@ pub(in crate::cli) fn command() -> Command {
         .about("Open the local task and change workbench")
         .arg(arg!(--once "Print the read-only dashboard once and exit"))
         .arg(arg!(--plain "Print one plain-text dashboard without prompting"))
+        .arg(arg!(--operations "List operations for preview and exit"))
+        .arg(
+            arg!(--preview <PIN> "Preview one capability@version and exit")
+                .conflicts_with("operations"),
+        )
 }
 
 pub(in crate::cli) fn run(out: &mut impl Write, args: &ArgMatches) -> Result<()> {
+    if args.get_flag("operations") {
+        return operations(out);
+    }
+    let store = Store::local()?;
+    if let Some(pin) = args.get_one::<String>("preview") {
+        let caps = super::selection([pin], &REGISTRY)?;
+        return history::preview_operation(out, &store, caps[0]);
+    }
     let once = args.get_flag("once") || args.get_flag("plain");
     if !once {
         check::require_terminal()?;
     }
-    let store = Store::local()?;
     loop {
         let saved = history::saved_tasks(&store)?;
         writeln!(out, "PikaAgent workbench - saved tasks and changes")?;
-        let Some(snapshot) = saved else {
+        let entries = if let Some(snapshot) = &saved {
+            entries(out, snapshot)?
+        } else {
             writeln!(
                 out,
                 "No saved tasks or checks. Preview with pikanix plan check --preview."
             )?;
-            return Ok(());
+            vec![]
         };
-        let entries = entries(out, &snapshot)?;
         if once {
             return Ok(());
         }
-        let answer = prompt(out, "Choose a number, or press Enter to quit: ")?;
+        let answer = prompt(out, "Choose a number, o: operations, Enter: quit: ")?;
         if answer.is_empty() {
             return Ok(());
         }
-        let Some(entry) = answer
-            .parse::<usize>()
-            .ok()
-            .and_then(|i| i.checked_sub(1))
-            .and_then(|i| entries.get(i))
-        else {
+        if answer == "o" {
+            operations(out)?;
+            let choice = prompt(out, "Preview a number, Enter: back: ")?;
+            if let Some(&cap) = selected(&REGISTRY, &choice) {
+                history::preview_operation(out, &store, cap)?;
+            } else if !choice.is_empty() {
+                writeln!(out, "Choose a number from the list.")?;
+            }
+            continue;
+        }
+        let Some((snapshot, entry)) = saved.as_ref().zip(selected(&entries, &answer)) else {
             writeln!(out, "Choose a number from the list.")?;
             continue;
         };
@@ -56,6 +75,28 @@ pub(in crate::cli) fn run(out: &mut impl Write, args: &ArgMatches) -> Result<()>
             writeln!(out, "Could not continue: {:?}", error.to_string())?;
         }
     }
+}
+
+fn selected<'a, T>(items: &'a [T], answer: &str) -> Option<&'a T> {
+    items.get(answer.parse::<usize>().ok()?.checked_sub(1)?)
+}
+
+fn operations(out: &mut impl Write) -> Result<()> {
+    writeln!(
+        out,
+        "Preview an operation with pikanix tui --preview NAME@VERSION"
+    )?;
+    for (index, cap) in REGISTRY.iter().enumerate() {
+        writeln!(
+            out,
+            "{}. {}@{}   {}",
+            index + 1,
+            cap.name(),
+            cap.version(),
+            cap.resource()
+        )?;
+    }
+    Ok(())
 }
 
 #[derive(Clone, Copy)]

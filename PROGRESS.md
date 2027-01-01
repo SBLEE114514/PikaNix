@@ -15,10 +15,11 @@
 - [PR #2](https://github.com/SBLEE114514/PikaNix/pull/2) 同步 yq-go 试用和声明采用的条件 → [合并后检查](https://github.com/SBLEE114514/PikaNix/actions/runs/53077917212)核对双语示例与十项能力登记。
 - P1 S1 可用 `pikanix tui --once --plain` 离线回看检查组和任务 → `cargo test --locked --test tui_cli --test progress_cli` 核对首次查看、逐项进度、未知回执和移交提示。
 - 按 [Git 交付规则](./AGENTS.md#git-交付)通过 SSH 将 S1 快进推送到 `feature/task-core` → [GitHub Actions](https://github.com/SBLEE114514/PikaNix/actions/runs/53080325347) 核对提交 `20a1a0c` 的测试与文档检查。
+- P1 S2 从登记表选择单项预览，复用检查组许可与手工规则 → `cargo test --locked --test tui_cli` 核对十个版本、拒绝规则以及零写入。
 
 ## 下一步
 
-- 从最新的 `origin/feature/task-core` 开始 P1 S2，复用计划预览显示所选操作的范围、效果和当前许可。
+- P1 S3 复用既有逐项审阅和派发路径，遇到待核实的操作只提示核对。
 
 ## 未决问题
 
@@ -26,7 +27,7 @@
 
 ## 本轮验证
 
-S1 的 419 项工作区测试通过。断网且没有模型和执行器时，单帧查看前后的历史文件逐字节一致。下表仅记录 P13–P17 的验证结果。
+S2 在没有执行器的临时状态目录复验了菜单和预览。下表仅记录 P13–P17 的验证结果。
 
 | 检查 | 当前工作区结果 |
 | --- | --- |

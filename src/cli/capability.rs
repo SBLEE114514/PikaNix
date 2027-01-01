@@ -1,5 +1,6 @@
 use super::{field, number, positive, string};
-use crate::domain::capability::{Capability, REGISTRY};
+use crate::domain::capability::Capability;
+pub(super) use crate::domain::capability::REGISTRY;
 use crate::{
     application::execution::{Call, Mode, boot_ms},
     gateway,
