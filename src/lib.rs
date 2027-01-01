@@ -12,6 +12,8 @@ mod storage {
     pub(crate) mod activation;
     mod context;
     mod evidence;
+    #[cfg(test)]
+    mod interruption;
     pub mod json;
     mod policy;
     mod progress;

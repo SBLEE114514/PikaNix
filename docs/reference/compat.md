@@ -71,6 +71,8 @@
 
 运行 `cargo test --locked --test migration_cli` 可核对[旧记录的读写往返](../../tests/migration_cli.rs)。测试在临时目录中将 v1–v5 样例直升 v10，比较原始备份、任务、会话、授权和进度，并验证非法记录不能被读写时悄悄修正。
 
+运行 `cargo test --locked --lib sigkill_mid_write` 可复现[写入中断](../../src/storage/interruption.rs)。测试分别在备份、操作意图和回执写到一半时终止子进程，检查旧记录仍能读取，按原编号重试后结果与无中断时逐字节一致。此项只覆盖进程被杀，未模拟断电。
+
 具体步骤见[升级、备份和回退](../guide/tasks.md#升级备份和回退)、[主机日志与兼容](../system/boot.md#日志与兼容)和[检查组的兼容与回退](../guide/diagnostics.md#兼容与回退)。
 
 ## 维护本页
