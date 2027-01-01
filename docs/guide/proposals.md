@@ -2,7 +2,7 @@
 
 [文档索引](../README.md)
 
-从 `0.1.0-dev.8` 起，用户可以在本地审阅外部工具生成的 JSON 提案。第三方只需要知道公开的能力名和版本。PikaNix 根据本机内置的定义展示效果、范围、约束和验收条件。即使已有长期允许规则，审阅也不会建立任务或派发操作。
+用户可以在本地审阅外部工具生成的 JSON 提案。第三方只需要知道公开的能力名和版本。PikaNix 根据本机内置的定义展示效果、范围、约束和验收条件。即使已有长期允许规则，审阅也不会建立任务或派发操作。
 
 ## 只接受查看系统的建议
 
@@ -20,11 +20,11 @@ printf '%s\n' '{"protocol":1,"operations":["nixos.current-system@1","nix.build-p
   pikanix proposal review --only nixos.current-system@1
 ```
 
-`--only` 由本地用户指定，限定本次审阅可接受的能力和版本，允许子集。省略时仅接受当前系统路径核对。从 `0.1.0-dev.11` 起，开发探针只在 `proposal catalog --include-probe` 中列出。审阅旧提案时须显式用 `--only` 列出 `nix.build-probe@1` 和其他允许的版本。该参数不会修改长期规则或批准任务，也不会限制外部程序自身的权限。
+`--only` 由本地用户指定，限定本次审阅可接受的能力和版本，允许子集。省略时仅接受当前系统路径核对。开发探针只在 `proposal catalog --include-probe` 中列出。审阅旧提案时须显式用 `--only` 列出 `nix.build-probe@1` 和其他允许的版本。该参数不会修改长期规则或批准任务，也不会限制外部程序自身的权限。
 
 ## 允许建议只读诊断
 
-从 `0.1.0-dev.12` 起，可用 `pikanix proposal catalog --include-diagnostics` 向客户端列出系统代际、失败的系统服务和磁盘空间。默认目录和默认审阅范围仍只有当前系统路径。下面只允许两项诊断。
+可用 `pikanix proposal catalog --include-diagnostics` 向客户端列出系统代际、失败的系统服务和磁盘空间。默认目录和默认审阅范围仍只有当前系统路径。下面只允许两项诊断。
 
 ```sh
 printf '%s\n' '{"protocol":1,"operations":["nixos.system-generations@1","nix.store-space@1"]}' |

@@ -148,17 +148,7 @@ Use `pikanix env history` to find trial and declaration numbers, or `pikanix env
 
 The [NixOS module](./nix/module.nix) defaults to off. An administrator selects eligible user IDs for each operation. With flakes enabled, `nix run .# -- capability list` lists the registry from this checkout even without the executor.
 
-| Capability | Exact task scope | Effect and limits |
-| --- | --- | --- |
-| `nixos.system-generations@1` | `nixos:system-generations` | Compare the booted system, running system and system profile. The actual next boot target can remain unknown. |
-| `systemd.failed-services@1` | `systemd:failed-services` | List failed system services and available result codes without collecting journal logs. |
-| `systemd.critical-services@1` | `systemd:critical-services` | Check the states of up to eight named system services selected by the administrator. Opt in with `plan check systemd.critical-services@1`. |
-| `nix.store-space@1` | `nix:store-space` | Report filesystem capacity and estimate Store usage. No cleanup. |
-| `nixos.current-system@1` | `nixos:current-system` | Verify the Store path of the running system. |
-| `nix.build-probe@1` | `nix:probe` | Realise a fixed local derivation and verify the output, deriver and contents. User projects are outside its scope. |
-| `nix.try-jq@1` | `nix:try-jq` | Filter a built-in JSON sample with a pinned jq. |
-| `nix.try-ripgrep@1` | `nix:try-ripgrep` | Find a line in built-in text using a pinned ripgrep. |
-| `systemd.restart-user-service@1` | `systemd:restart-user-service` | Restart one preconfigured **user** service and check for a new active instance. |
+The [capability registry](./docs/reference/capabilities.md) holds the single authoritative list of all nine operations, with each exact task scope, effect, limit and module option. The three checks in a default `plan check` are system generations, failed system services and disk space. Optional checks, the build probe, tool trials and the user-service restart are documented next to the guides that use them.
 
 > [!WARNING]
 > Restarting a service can interrupt work and change application data. It requires separate approval naming the unit each time. A standing allow rule cannot authorize it. The system services listed by diagnostics are outside this repair operation.
@@ -205,7 +195,7 @@ Task storage upgrades on demand, up to v9. The [administrator journal](./docs/sy
 
 ## Design
 
-PikaNix builds on NixOS modules, the Nix Store, derivations, flakes and generations. The [architecture draft](./docs/design/architecture.md) describes a shared path for direct commands and agent suggestions. The diagram shows the target design, including future desktop interfaces.
+PikaNix builds on NixOS modules, the Nix Store, derivations, flakes and generations. The [architecture draft](./docs/design/architecture.md) describes a shared path for direct commands and agent suggestions; [implementation status](./docs/status.md) states which parts are available. The diagram shows the target design, including future desktop interfaces.
 
 ```mermaid
 flowchart TD
@@ -243,11 +233,12 @@ Longer-term goals include desktop integration, managed third-party clients, serv
 
 ## Documentation
 
-The [documentation index](./docs/README.md) organizes the Chinese guides by task, permission and recovery path.
+The [documentation index](./docs/README.md) maps which page is authoritative for which question and organizes the Chinese guides by role. The guides themselves are written in Chinese.
 
+- **What works today** · [Implementation status](./docs/status.md) · [Capability registry](./docs/reference/capabilities.md) · [Versions and compatibility](./docs/reference/compat.md)
 - **Daily use** · [Diagnostics](./docs/guide/diagnostics.md) · [Plans and workflows](./docs/guide/plans.md) · [Tool trials](./docs/guide/environments.md)
 - **System changes** · [Preview and verify](./docs/system/changes.md) · [Runtime activation](./docs/system/activation.md) · [Boot and recovery](./docs/system/boot.md)
-- **Design and maintenance** · [Architecture](./docs/design/architecture.md) · [Task history and migration](./docs/guide/tasks.md#升级备份和回退)
+- **Design and maintenance** · [Architecture](./docs/design/architecture.md) · [Anti-patterns](./docs/design/anti-patterns.md) · [Task history and migration](./docs/guide/tasks.md#升级备份和回退)
 
 ## Contributing
 

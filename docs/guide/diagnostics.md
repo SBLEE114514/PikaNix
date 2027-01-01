@@ -140,12 +140,14 @@ criticalServices = [ "sshd.service" "systemd-journald.service" ];
 
 ## 按能力核对详情
 
+名称、版本、范围和限制的完整登记见[能力登记表](../reference/capabilities.md)。下表只列诊断时的判断要点。
+
 | 能力与任务范围 | 重点看什么 | 遇到未知怎么办 |
 | --- | --- | --- |
 | `nixos.system-generations@1` · `nixos:system-generations` | 比较本次启动的系统、当前运行系统和系统配置档。若不同，重启前先核对变更。 | 在操作详情中查看三个路径、能读到的代际编号和启动候选。 |
-| `systemd.failed-services@1` · `systemd:failed-services` | 统计首次查询时失败的系统服务，列出最多十个可安全识别的单元和 systemd 的 `Result`，例如 `exit-code`、`timeout`。 | 列表与详情间状态可能改变。用 `systemctl --system status 单元名` 在本机继续查。诊断不读完整日志，不保留或展示单元描述。 |
+| `systemd.failed-services@1` · `systemd:failed-services` | 先看失败总数，再逐个看 `Result`。`exit-code` 与 `timeout` 的处理不同，`unlisted` 数量非零时名单不完整。 | 列表与详情间状态可能改变。用 `systemctl --system status 单元名` 在本机继续查。诊断不读完整日志，不保留或展示单元描述。 |
 | `systemd.critical-services@1` · `systemd:critical-services` | 逐个查看[指定服务的状态](#检查指定的关键服务)，包括没有出现在失败列表中的服务。 | 核对当前代际的名单和单元全名，必要时单独复查。 |
-| `nix.store-space@1` · `nix:store-space` | 分别显示 `/` 和 `/nix/store` 所在文件系统的总量、普通用户可用量。可用不足 10% 标记 `low-space=yes`。 | 两个路径可能共用文件系统，不能把容量相加。Store 扫描未完成会显示 `unknown`，检查本身不会清理文件。 |
+| `nix.store-space@1` · `nix:store-space` | 分别看 `/` 和 `/nix/store` 的可用比例。`low-space=yes` 表示该文件系统可用不足 10%。 | 两个路径可能共用文件系统，不能把容量相加。Store 扫描未完成会显示 `unknown`，检查本身不会清理文件。 |
 
 系统代际检查读取 `/run/booted-system`、`/run/current-system` 和 `/nix/var/nix/profiles/system`。若能读到符合要求的 systemd-boot 条目，优先列出 EFI 一次性选择，缺少一次性变量时再查 `/boot/loader/loader.conf` 的精确默认项。固件选择、实际启动分区和人工覆盖无法由这些证据确定，因此下次实际启动目标仍标为 `unknown`。常见的受限启动分区可能只返回未知。不要为了诊断扩大启动分区的读取权限。
 
@@ -191,6 +193,6 @@ pikanix action show "$id" repair
 
 ## 兼容与回退
 
-从 `0.1.0-dev.12` 起，新建普通检查组至少需要任务格式 v6。升级前请同步更新 CLI、模块和执行器并[备份状态目录](./tasks.md#升级备份和回退)。旧检查不会自动分组。组内每项任务最多派发一次受管操作；换操作编号不能重新执行，需刷新时用 `plan check`。计划格式 1、工作流格式 1、执行协议 2 和模块策略 1 不变。
+新建普通检查组至少写任务格式 v6。升级前请同步更新 CLI、模块和执行器并[备份状态目录](./tasks.md#升级备份和回退)。旧检查不会自动分组。组内每项任务最多派发一次受管操作；换操作编号不能重新执行，需刷新时用 `plan check`。各协议与文件格式的当前版本见[版本与兼容](../reference/compat.md)。
 
-从 `0.1.0-dev.11` 起，诊断与重启观测写入[独立版本的结构化字段](./tasks.md#升级备份和回退)。旧客户端会拒绝含未知字段或能力的记录。回退前停止派发，保存完整状态目录和计划，先在副本中验证旧客户端能否读取。含新记录的目录请保留给兼容版本，避免删字段或覆盖未完成任务。恢复兼容版本后按原编号核对，不能用旧快照重放服务操作。
+诊断与重启观测写入[独立版本的结构化字段](./tasks.md#升级备份和回退)。旧客户端会拒绝含未知字段或能力的记录。回退前停止派发，保存完整状态目录和计划，先在副本中验证旧客户端能否读取。含新记录的目录请保留给兼容版本，避免删字段或覆盖未完成任务。恢复兼容版本后按原编号核对，不能用旧快照重放服务操作。

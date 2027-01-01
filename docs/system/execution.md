@@ -2,12 +2,7 @@
 
 [文档索引](../README.md)
 
-本版提供九项固定操作。本文以当前系统路径和固定构建探针为例，说明授权、执行和接续。默认三项诊断、可选的关键服务检查和单个用户服务重启见[系统诊断与修复](../guide/diagnostics.md)。jq 和 ripgrep 的权限、离线示例与持久化选择见[工具试用与声明](../guide/environments.md)。无需模型或 AI 服务。手工任务仍可单独使用，详见[任务进度与恢复](../guide/tasks.md)。
-
-| 能力 | 版本 | 创建任务时的 `--scope` | 操作与核验 |
-| --- | --- | --- | --- |
-| `nixos.current-system` | 1 | `nixos:current-system` | 读取并复核 `/run/current-system` 所指的 NixOS Store 路径。只反映当前系统，不能据此推断配置源、下次启动目标或服务健康。 |
-| `nix.build-probe` | 1 | `nix:probe` | 通过本机 Nix daemon 实现模块固定的[探针派生](../../nix/probe.nix)，核对派生的输出、Store 有效性、产物对应的派生及文件的完整内容。若已有有效产物，Nix 可直接复用。 |
+本版提供九项固定操作，名称、版本、任务范围、效果和模块选项以[能力登记表](../reference/capabilities.md)为准。本文以当前系统路径和固定构建探针为例，说明授权、执行和接续。默认三项诊断、可选的关键服务检查和单个用户服务重启见[系统诊断与修复](../guide/diagnostics.md)。jq 和 ripgrep 的权限、离线示例与持久化选择见[工具试用与声明](../guide/environments.md)。无需模型或 AI 服务。手工任务仍可单独使用，详见[任务进度与恢复](../guide/tasks.md)。
 
 探针只用 Nix 沙箱内的 `/bin/sh` 和内置 `printf` 写入一行固定文本，不需要输入派生或下载。执行器不接收源代码、路径参数、Flake URL、命令或环境变量设置。用户执行器不会构建任意项目、激活系统、切换启动项、回滚或外传任务数据。另有独立的[管理员临时激活入口](./activation.md)，默认关闭。
 
